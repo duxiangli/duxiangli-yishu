@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS schema_meta (
 
 INSERT OR IGNORE INTO schema_meta (key, value) VALUES
     ('schema_version', '1'),
-    ('fts_tokenizer', 'trigram');
+    ('fts_tokenizer', 'trigram'),
+    ('static_zone_version', '1');
 
 -- ============================================================================
 -- 2. 章节主表与生命周期状态机（映射本地 chapters/*.md）
@@ -246,6 +247,32 @@ AFTER UPDATE OF title, body_text ON chapter_contents BEGIN
     INSERT INTO chapter_fts(rowid, title, body_text)
     VALUES (new.doc_id, new.title, new.body_text);
 END;
+
+-- ============================================================================
+-- 9. 实体别名与中文泛称共现控噪检索表（P4-1 增量表）
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS entity_aliases (
+    id                   TEXT PRIMARY KEY,
+    entity_type          TEXT NOT NULL
+                         CHECK (entity_type IN ('character','location','item','faction','concept','setting')),
+    entity_id            TEXT NOT NULL,
+    alias_text           TEXT NOT NULL,
+    char_len             INTEGER NOT NULL,
+    is_primary           INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
+    is_generic           INTEGER NOT NULL DEFAULT 0 CHECK (is_generic IN (0, 1)),
+    is_stopword          INTEGER NOT NULL DEFAULT 0 CHECK (is_stopword IN (0, 1)),
+    require_cooccurrence INTEGER NOT NULL DEFAULT 0 CHECK (require_cooccurrence IN (0, 1)),
+    min_trigger_len      INTEGER NOT NULL DEFAULT 2 CHECK (min_trigger_len >= 1),
+    weight               REAL    NOT NULL DEFAULT 1.0,
+    created_at           TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (entity_type, alias_text),
+    CHECK (char_len = length(alias_text)),
+    CHECK (is_generic = 0 OR require_cooccurrence = 1)
+);
+
+CREATE INDEX IF NOT EXISTS idx_alias_lookup ON entity_aliases(alias_text);
+CREATE INDEX IF NOT EXISTS idx_alias_short ON entity_aliases(char_len, alias_text)
+    WHERE char_len <= 2 AND is_stopword = 0;
 
 COMMIT;
 `.trim();

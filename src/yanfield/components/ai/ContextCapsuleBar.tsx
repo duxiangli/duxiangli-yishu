@@ -49,6 +49,7 @@ export function ContextCapsuleBar({
   const tr = useT();
   const [collapsed, setCollapsed] = React.useState(false);
   const [expandedAll, setExpandedAll] = React.useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = React.useState(false);
 
   if (!memoryContext) return null;
 
@@ -61,6 +62,12 @@ export function ContextCapsuleBar({
   const activeCapsules = capsules.filter((c) => c.included);
   const visibleCapsules = expandedAll ? activeCapsules : activeCapsules.slice(0, COMPACT_CAPSULE_LIMIT);
   const hiddenCount = Math.max(0, activeCapsules.length - visibleCapsules.length);
+  const spilloverTotal = memoryContext.budget?.spilloverTotal ?? 0;
+  const droppedItems = memoryContext.dropped ?? [];
+  const unregisteredWarning = (memoryContext.warnings ?? []).find((w) => w.code === "UNREGISTERED_TERMS");
+  const unregisteredTerms =
+    unregisteredWarning && unregisteredWarning.code === "UNREGISTERED_TERMS" ? unregisteredWarning.terms : [];
+  const hasDiagnostics = droppedItems.length > 0 || unregisteredTerms.length > 0;
 
   return (
     <div
@@ -209,6 +216,83 @@ export function ContextCapsuleBar({
                 </button>
               ))
             : null}
+        </div>
+      ) : null}
+
+      {/* P4-1 四区缓存前缀 / Spillover / 裁剪与未登记专名轻指标行 */}
+      {!collapsed && (memoryContext.staticZoneVersion !== undefined || spilloverTotal > 0 || hasDiagnostics) ? (
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-line/60 pt-1.5 text-[10px] text-ink-3">
+          {memoryContext.staticZoneVersion !== undefined ? (
+            <span className="inline-flex items-center gap-1 rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-ink-2">
+              {tr("Zone A 缓存 v{version}", { version: memoryContext.staticZoneVersion })}
+              <span className="tabular-nums text-ink-3">
+                ({formatTokens(memoryContext.cachePrefixTokens ?? 0)})
+              </span>
+            </span>
+          ) : null}
+
+          {spilloverTotal > 0 ? (
+            <span className="inline-flex items-center rounded bg-accent-soft/70 px-1.5 py-0.5 font-mono text-[10px] text-accent">
+              Spillover +{formatTokens(spilloverTotal)} → C
+            </span>
+          ) : null}
+
+          {droppedItems.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setDiagnosticsOpen((v) => !v)}
+              className="inline-flex items-center gap-1 rounded border border-line bg-surface-2 px-1.5 py-0.5 text-[10px] text-ink-2 transition-colors hover:border-accent/40 hover:text-ink"
+            >
+              <span>{tr("已裁 {count} 项", { count: droppedItems.length })}</span>
+            </button>
+          ) : null}
+
+          {unregisteredTerms.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setDiagnosticsOpen((v) => !v)}
+              className="inline-flex items-center gap-1 rounded border border-gold/35 bg-gold/15 px-1.5 py-0.5 text-[10px] text-gold transition-colors hover:bg-gold/20"
+            >
+              <span>{tr("未登记专名 {count}", { count: unregisteredTerms.length })}</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {!collapsed && diagnosticsOpen && hasDiagnostics ? (
+        <div className="mt-1.5 space-y-1.5 rounded border border-line bg-surface-2/60 px-2 py-1.5 text-[10.5px] text-ink-2">
+          {droppedItems.length > 0 ? (
+            <div className="space-y-0.5">
+              <div className="font-medium text-ink-3">{tr("已按条目边界裁剪")}</div>
+              <div className="flex flex-wrap gap-1">
+                {droppedItems.slice(0, 8).map((item) => (
+                  <span
+                    key={`${item.zone}-${item.itemId}`}
+                    className="inline-flex max-w-full items-center gap-1 rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-ink-3"
+                  >
+                    <span>Z{item.zone}</span>
+                    <span className="max-w-[140px] truncate">{item.itemId}</span>
+                    <span className="tabular-nums">({formatTokens(item.tokens)})</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {unregisteredTerms.length > 0 ? (
+            <div className="space-y-0.5">
+              <div className="font-medium text-gold">{tr("检测到高频未登记专名")}</div>
+              <div className="flex flex-wrap gap-1">
+                {unregisteredTerms.map((term) => (
+                  <span
+                    key={term}
+                    className="inline-flex rounded border border-gold/30 bg-gold/10 px-1.5 py-0.5 text-[10px] text-gold"
+                  >
+                    {term}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>

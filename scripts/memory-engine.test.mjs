@@ -78,6 +78,7 @@ try {
     "hook_entities",
     "summaries",
     "chapter_contents",
+    "entity_aliases",
   ];
   const actualTables = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'chapter_fts%'")
@@ -86,7 +87,7 @@ try {
   for (const tbl of expectedRegularTables) {
     assert.equal(actualTables.includes(tbl), true, `Missing regular table: ${tbl}`);
   }
-  assert.equal(actualTables.length, 11, `Expected 11 regular tables, got ${actualTables.length}: ${actualTables.join(", ")}`);
+  assert.equal(actualTables.length, expectedRegularTables.length, `Expected ${expectedRegularTables.length} regular tables, got ${actualTables.length}: ${actualTables.join(", ")}`);
   const ftsTables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'chapter_fts'").all();
   assert.equal(ftsTables.length, 1, "Missing virtual table chapter_fts");
   const triggerNames = db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'").all().map((r) => r.name).sort();

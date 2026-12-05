@@ -115,6 +115,8 @@ export interface AgentRequest {
   excludedTagIds?: string[];
   /** 可选：显式指定的本章出场角色实体 ID 列表。 */
   castEntityIds?: string[];
+  /** 可选：划词局部改写模式（切换至 P4-1 local_rewrite 轻量装配通路）。 */
+  mode?: "character_epistemic_rewrite" | "local_rewrite";
 }
 export const ENTITY_LABEL: Record<EntityKind, string> = {
   chapter: "正文", blueprint: "章纲", character: "角色", world: "设定", location: "地点", foreshadow: "伏笔", outline: "总纲", "volume-outline": "卷纲",

@@ -27,6 +27,7 @@ import {
 import type {
   BackupMemoryBookPayload,
   BackupMemoryFileEntry,
+  MemoryAliasRecord,
   MemoryChapterLedgerFile,
   MemoryChapterState,
   MemoryEntityRecord,
@@ -89,7 +90,7 @@ export {
 const MAX_BACKUP_MEMORY_FILES = 20_000;
 const MAX_BACKUP_MEMORY_FILE_BYTES = 5 * 1024 * 1024;
 export const ALLOWED_MEMORY_BACKUP_PATH_RE =
-  /^(?:chapters\/[A-Za-z0-9_.-]+\.md|bible\/[A-Za-z0-9_.-]+\.md|ledger\/(?:manifest|entities|facts|hooks|summaries)\.json|ledger\/diffs\/[A-Za-z0-9_-]+\.json)$/;
+  /^(?:chapters\/[A-Za-z0-9_.-]+\.md|bible\/[A-Za-z0-9_.-]+\.md|ledger\/(?:manifest|entities|aliases|facts|hooks|summaries)\.json|ledger\/diffs\/[A-Za-z0-9_-]+\.json)$/;
 
 function sha256HexUtf8(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -317,6 +318,7 @@ export function rebuildBookMemoryFromDisk(
   const liveSeqByChapter = new Map<string, number>();
   const externalEditedChapterIds: string[] = [];
   let rebuiltEntities = 0;
+  let rebuiltAliases = 0;
   let rebuiltFacts = 0;
   let rebuiltHooks = 0;
   let rebuiltSummaries = 0;
@@ -414,6 +416,36 @@ export function rebuildBookMemoryFromDisk(
         knownEntityIds.add(entityId);
         rebuiltEntities += 1;
       }
+    }
+
+    const ledgerAliases = readOptionalJsonFile<MemoryAliasRecord[]>(resolveWithinRoot(ledgerDir, "aliases.json")) ?? [];
+    const insertAliasStmt = db.prepare(`
+      INSERT OR IGNORE INTO entity_aliases (
+        id, entity_type, entity_id, alias_text, char_len,
+        is_primary, is_generic, is_stopword, require_cooccurrence, min_trigger_len, weight, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const al of ledgerAliases) {
+      const aliasText = String(al.aliasText ?? "").trim();
+      if (!aliasText) continue;
+      const isGeneric = al.isGeneric ? 1 : 0;
+      const requireCooccurrence = isGeneric === 1 ? 1 : al.requireCooccurrence ? 1 : 0;
+      const res = insertAliasStmt.run(
+        al.id,
+        al.entityType,
+        al.entityId,
+        aliasText,
+        aliasText.length,
+        al.isPrimary ? 1 : 0,
+        isGeneric,
+        al.isStopword ? 1 : 0,
+        requireCooccurrence,
+        Math.max(1, Number(al.minTriggerLen ?? 2)),
+        Number(al.weight ?? 1.0),
+        al.createdAt ?? now,
+      );
+      if (Number(res.changes) > 0) rebuiltAliases += 1;
     }
 
     const ledgerFacts = readOptionalJsonFile<MemoryFactRecord[]>(resolveWithinRoot(ledgerDir, "facts.json")) ?? [];
@@ -673,6 +705,7 @@ export function rebuildBookMemoryFromDisk(
     novelId: safeNovelId,
     rebuiltChapters: chapterDocs.length,
     rebuiltEntities,
+    rebuiltAliases,
     rebuiltFacts,
     rebuiltHooks,
     rebuiltSummaries,
@@ -841,6 +874,11 @@ export function remapMemoryBookBackup(
       ensureMappedId(parsed.id, "ent");
     } else if (rel === "ledger/entities.json") {
       for (const ent of JSON.parse(file.content) as MemoryEntityRecord[]) ensureMappedId(ent.id, "ent");
+    } else if (rel === "ledger/aliases.json") {
+      for (const al of JSON.parse(file.content) as MemoryAliasRecord[]) {
+        ensureMappedId(al.id, "alias");
+        ensureMappedId(al.entityId, "ent");
+      }
     } else if (rel === "ledger/facts.json") {
       for (const fact of JSON.parse(file.content) as MemoryFactRecord[]) ensureMappedId(fact.id, "fact");
     } else if (rel === "ledger/hooks.json") {
@@ -904,6 +942,14 @@ export function remapMemoryBookBackup(
           baseState: remapIdsDeep(ent.baseState, effectiveIds) as Record<string, unknown>,
         };
       });
+      content = `${JSON.stringify(mapped, null, 2)}\n`;
+    } else if (rel === "ledger/aliases.json") {
+      const parsed = JSON.parse(content) as MemoryAliasRecord[];
+      const mapped = parsed.map((al) => ({
+        ...al,
+        id: assertSafeId(mapId(al.id), "aliasId"),
+        entityId: assertSafeId(mapId(al.entityId), "entityId"),
+      }));
       content = `${JSON.stringify(mapped, null, 2)}\n`;
     } else if (rel === "ledger/facts.json") {
       const parsed = JSON.parse(content) as MemoryFactRecord[];

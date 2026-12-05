@@ -10,7 +10,7 @@
  */
 import { BLUEPRINT_TENSION_LABEL, LOCATION_KIND_LABEL, type AssembledMemoryContext, type Chapter, type Character, type ContextConfig, type ID, type Location, type WorldSetting } from "@/lib/types";
 import { hasBookMemoryDb } from "@/lib/memory/db";
-import { buildDeterministicMemoryContext } from "@/lib/memory/context-builder";
+import { buildDeterministicMemoryContext, buildLocalRewriteMemoryContext } from "@/lib/memory/context-builder";
 import {
   getNovel,
   getChapter,
@@ -80,6 +80,9 @@ export interface AssembledContextInput {
   excludedTagIds?: string[];
   castEntityIds?: string[];
   contextWindow?: number;
+  budgetAbsCap?: number;
+  mode?: "chapter_write" | "local_rewrite";
+  sceneInputText?: string;
 }
 
 export const DEFAULT_CONTEXT_BUDGET = 6000;
@@ -571,15 +574,39 @@ export function assembleContext(input: AssembledContextInput): AssembledContext 
     const outlineHintText = bp
       ? [bp.goal, bp.conflict, bp.pov, bp.notes, ...bp.plotPoints, ...bp.hooks, ...bp.scenes.map((s) => `${s.title} ${s.summary}`)].filter(Boolean).join("\n")
       : "";
-    memoryContext = buildDeterministicMemoryContext({
-      novelId,
-      chapterId: currentChapter?.id ?? null,
-      targetSeq: chapterIndex ?? undefined,
-      contextWindow: input.contextWindow,
-      castEntityIds: input.castEntityIds,
-      excludedTagIds: input.excludedTagIds,
-      outlineHintText,
-    });
+    if (input.mode === "local_rewrite" && input.selection?.trim()) {
+      const plain = currentChapter ? stripTags(currentChapter.content) : "";
+      const sel = input.selection.trim();
+      const idx = plain ? plain.indexOf(sel) : -1;
+      const beforeContext = idx >= 0 ? plain.slice(Math.max(0, idx - 300), idx) : "";
+      const afterContext = idx >= 0 ? plain.slice(idx + sel.length, idx + sel.length + 300) : "";
+      memoryContext = buildLocalRewriteMemoryContext({
+        novelId,
+        chapterId: currentChapter?.id ?? null,
+        targetSeq: chapterIndex ?? undefined,
+        contextWindow: input.contextWindow,
+        targetCharacterIds: input.castEntityIds ?? [],
+        selectionText: sel,
+        beforeContext,
+        afterContext,
+      });
+    } else {
+      const explicitMentionEntityIds = (input.mentions ?? [])
+        .filter((m) => m.type === "character" || m.type === "location" || m.type === "world")
+        .map((m) => m.id);
+      memoryContext = buildDeterministicMemoryContext({
+        novelId,
+        chapterId: currentChapter?.id ?? null,
+        targetSeq: chapterIndex ?? undefined,
+        contextWindow: input.contextWindow,
+        budgetAbsCap: input.budgetAbsCap,
+        castEntityIds: input.castEntityIds,
+        explicitMentionEntityIds,
+        excludedTagIds: input.excludedTagIds,
+        outlineHintText,
+        sceneInputText: input.sceneInputText ?? input.selection,
+      });
+    }
   }
 
   return {

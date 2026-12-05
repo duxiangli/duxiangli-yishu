@@ -758,4 +758,10 @@ export const ai: Record<string, TranslateValue> = {
   "请填写单元标题": "Please enter an arc title",
   "归档摘要需在 120–900 字之间": "Arc summary must be between 120 and 900 characters",
   "关键节点需填写 2–6 条有效内容": "Provide 2 to 6 non-empty key turning points",
+  "Zone A 缓存 v{version}": "Zone A cache v{version}",
+  "已裁 {count} 项": "Trimmed {count}",
+  "未登记专名 {count}": "Unregistered terms {count}",
+  "已按条目边界裁剪": "Trimmed at item boundaries",
+  "检测到高频未登记专名": "Frequent unregistered terms detected",
+  "轻量模式（已跳过卷摘要与伏笔，保留角色认知隔离）": "Lightweight mode (volume summaries & hooks skipped; character epistemic isolation kept)",
 }

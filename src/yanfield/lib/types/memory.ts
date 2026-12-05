@@ -276,6 +276,7 @@ export interface MemoryRebuildReport {
   rebuiltSummaries: number;
   rebuiltDiffs: number;
   rebuiltEdges: number;
+  rebuiltAliases?: number;
   ftsRowCount: number;
   externalEditedCount: number;
   externalEditedChapterIds: string[];
@@ -320,6 +321,84 @@ export interface MemoryContextOverflowWarning {
   hardCapTokens: number;
 }
 
+export type MemoryAliasEntityType = MemoryEntityType | "setting";
+
+export interface MemoryAliasRecord {
+  id: string;
+  entityType: MemoryAliasEntityType;
+  entityId: string;
+  aliasText: string;
+  charLen: number;
+  isPrimary: boolean;
+  isGeneric: boolean;
+  isStopword: boolean;
+  requireCooccurrence: boolean;
+  minTriggerLen: number;
+  weight: number;
+  createdAt: string;
+}
+
+export type MemoryZoneId = "A" | "B" | "C" | "D";
+
+export interface MemoryZoneAssembly {
+  zone: MemoryZoneId;
+  cacheable: boolean;
+  tokens: number;
+  content: string;
+  itemIds: string[];
+}
+
+export interface MemorySpilloverBudget {
+  contextWindow: number;
+  maxOutputTokens: number;
+  h1: number;
+  h2: number;
+  hardCapTokens: number;
+  budgetRatioCap: number;
+  budgetAbsCap: number;
+  zoneATokens: number;
+  fixedTokens: number;
+  reserveTokens: number;
+  poolAfterReserve: number;
+  bMin: number;
+  cMin: number;
+  dMin: number;
+  bUsed: number;
+  cUsed: number;
+  dUsed: number;
+  spilloverFromB: number;
+  spilloverFromD: number;
+  spilloverTotal: number;
+  cCap: number;
+  totalUsed: number;
+  headroomUnused: number;
+}
+
+export interface MemoryDroppedContextItem {
+  itemId: string;
+  zone: MemoryZoneId;
+  priority: number;
+  tokens: number;
+  reason: string;
+  rankInZone: number;
+}
+
+export interface MemoryRetrievalTraceEntry {
+  entityType: MemoryAliasEntityType;
+  entityId: string;
+  entityName: string;
+  matchedBy: "alias" | "short_alias_fallback" | "explicit_ref";
+  aliasText: string;
+  cooccurrenceWith: string | null;
+  score: number;
+  zone: MemoryZoneId;
+}
+
+export type MemoryContextWarning =
+  | { code: "ZONE_QUOTA_TRUNCATED"; zone: MemoryZoneId; droppedCount: number }
+  | { code: "UNREGISTERED_TERMS"; terms: string[] }
+  | { code: "L2_EXCEEDS_CAP"; usedTokens: number; hardCapTokens: number };
+
 export interface AssembledMemoryContext {
   targetSeq: number;
   contextWindow: number;
@@ -332,6 +411,19 @@ export interface AssembledMemoryContext {
   capsules: MemoryContextCapsule[];
   systemConstraintBlock: string;
   contextBlocksMarkdown: string;
+  mode?: "chapter_write" | "local_rewrite";
+  staticZoneVersion?: number;
+  cachePrefixTokens?: number;
+  zones?: {
+    A: MemoryZoneAssembly;
+    B: MemoryZoneAssembly;
+    C: MemoryZoneAssembly;
+    D: MemoryZoneAssembly;
+  };
+  budget?: MemorySpilloverBudget;
+  dropped?: MemoryDroppedContextItem[];
+  retrievalTrace?: MemoryRetrievalTraceEntry[];
+  warnings?: MemoryContextWarning[];
 }
 
 /** 沉浸态正文实体 Hover 浮卡数据（由 /api/memory/snapshot 一次性下发，0 额外请求） */
