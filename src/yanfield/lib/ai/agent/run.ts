@@ -21,7 +21,8 @@ import { openWorkspace } from "./workspace"
 import { retrieveRag } from "@/lib/ai/rag-status"
 import { mcpReferencePrompt } from "@/lib/mcp/manager"
 import { hasBookMemoryDb } from "@/lib/memory/db"
-import { buildDeterministicMemoryContext } from "@/lib/memory/context-builder"
+import { buildDeterministicMemoryContext, buildLocalRewriteMemoryContext } from "@/lib/memory/context-builder"
+import { stripHtmlToPlainText } from "@/lib/memory/markdown"
 import { resolveAgentContextBudget } from "./context"
 
 export async function* runAgent(request: AgentRequest, signal?: AbortSignal): AsyncGenerator<AiStreamEvent> {
@@ -45,19 +46,62 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
   const memoryEnabled = hasBookMemoryDb(novel.id)
   const budget = resolveAgentContextBudget(novel.id, window, config.contextBudget, reserve)
   let memoryContext: ReturnType<typeof buildDeterministicMemoryContext> | undefined
+  const isLocalRewriteMode =
+    (request.mode === "character_epistemic_rewrite" || request.mode === "local_rewrite") &&
+    Boolean(selection?.trim())
   if (memoryEnabled) {
-    const bp = request.chapterId ? repo.getBlueprint(request.chapterId, false) : undefined
-    const outlineHintText = bp
-      ? [bp.goal, bp.conflict, bp.pov, bp.notes, ...bp.plotPoints, ...bp.hooks, ...bp.scenes.map((s) => `${s.title} ${s.summary}`)].filter(Boolean).join("\n")
-      : ""
-    memoryContext = buildDeterministicMemoryContext({
-      novelId: novel.id,
-      chapterId: request.chapterId ?? null,
-      contextWindow: window > 0 ? window : undefined,
-      castEntityIds: request.castEntityIds,
-      excludedTagIds: request.excludedTagIds,
-      outlineHintText,
-    })
+    if (isLocalRewriteMode && selection?.trim()) {
+      const chap = request.chapterId ? repo.getChapter(request.chapterId) : undefined
+      const plain = chap ? stripHtmlToPlainText(chap.content) : ""
+      const sel = selection.trim()
+      let idx = -1
+      if (plain && sel) {
+        if (typeof request.selectionReference?.from === "number") {
+          let bestIdx = -1
+          let bestDist = Number.POSITIVE_INFINITY
+          let searchFrom = 0
+          while (searchFrom < plain.length) {
+            const found = plain.indexOf(sel, searchFrom)
+            if (found < 0) break
+            const dist = Math.abs(found - request.selectionReference.from)
+            if (dist < bestDist) {
+              bestDist = dist
+              bestIdx = found
+            }
+            searchFrom = found + 1
+          }
+          idx = bestIdx
+        } else {
+          idx = plain.indexOf(sel)
+        }
+      }
+      const beforeContext = idx >= 0 ? plain.slice(Math.max(0, idx - 300), idx) : ""
+      const afterContext = idx >= 0 ? plain.slice(idx + sel.length, idx + sel.length + 300) : ""
+      memoryContext = buildLocalRewriteMemoryContext({
+        novelId: novel.id,
+        chapterId: request.chapterId ?? null,
+        contextWindow: window > 0 ? window : undefined,
+        targetCharacterIds: request.castEntityIds ?? [],
+        selectionText: sel,
+        beforeContext,
+        afterContext,
+        instruction: request.message,
+      })
+    } else {
+      const bp = request.chapterId ? repo.getBlueprint(request.chapterId, false) : undefined
+      const outlineHintText = bp
+        ? [bp.goal, bp.conflict, bp.pov, bp.notes, ...bp.plotPoints, ...bp.hooks, ...bp.scenes.map((s) => `${s.title} ${s.summary}`)].filter(Boolean).join("\n")
+        : ""
+      memoryContext = buildDeterministicMemoryContext({
+        novelId: novel.id,
+        chapterId: request.chapterId ?? null,
+        contextWindow: window > 0 ? window : undefined,
+        castEntityIds: request.castEntityIds,
+        excludedTagIds: request.excludedTagIds,
+        outlineHintText,
+        sceneInputText: request.message,
+      })
+    }
   }
   // 主记忆通路彻底移除自动向量 RAG；仅未启用记忆引擎的旧作品保留既有 RAG 兼容。
   const rag = memoryEnabled
@@ -120,8 +164,11 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
         ? "This model does not support native tool calling. Switched to a single-pass reply; no manuscript changes were applied.\n\n"
         : "当前模型不支持原生工具调用，已降级为单轮回复；不会自动改动书稿。\n\n"
       const chapter = request.chapterId ? repo.getChapter(request.chapterId) : undefined
+      const singlePassMemoryPrefix = memoryContext
+        ? `${memoryContext.zones?.A.content ? `${memoryContext.zones.A.content}\n\n` : ""}${memoryContext.systemConstraintBlock}\n\n`
+        : ""
       const messages: AiMessage[] = [
-        { role: "system", content: `${memoryContext ? `${memoryContext.systemConstraintBlock}\n\n` : ""}You are a writing assistant. This model has no tools: answer in one pass, be concrete, and never claim to have read or changed files. If the author asks for an edit, provide the proposed text inline for review.\n${styleAssetsPrompt(repo.getSettings())}` },
+        { role: "system", content: `${singlePassMemoryPrefix}You are a writing assistant. This model has no tools: answer in one pass, be concrete, and never claim to have read or changed files. If the author asks for an edit, provide the proposed text inline for review.\n${styleAssetsPrompt(repo.getSettings())}` },
         { role: "user", content: `作品：${novel.title}\n${chapter ? `当前章节：${chapter.title}\n` : ""}${selection ? `选中文字：${selection}\n` : ""}${memoryContext?.contextBlocksMarkdown ? `\n${memoryContext.contextBlocksMarkdown}\n` : ""}${ragText ? `\n${ragText}\n` : ""}\n作者请求：${request.message}` },
         ...(request.scenePackText ? [{ role: "user" as const, content: `[SCENE PACK — REFERENCE ONLY]\n${request.scenePackText}` }] : []),
       ]
@@ -145,7 +192,9 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
       const selectedToolInstruction = chapterTool
         ? `\n本轮作者在输入开头指定了章节操作。唯一可用的改动工具是 ${chapterTool}。可先查找和读取。缺少必要信息时请询问作者。`
         : ""
-      const memorySystemPrefix = memoryContext ? `${memoryContext.systemConstraintBlock}\n\n` : ""
+      const memorySystemPrefix = memoryContext
+        ? `${memoryContext.zones?.A.content ? `${memoryContext.zones.A.content}\n\n` : ""}${memoryContext.systemConstraintBlock}\n\n`
+        : ""
       const system: AiMessage = { role: "system", content: memorySystemPrefix + AGENT_INSTRUCTIONS + selectedToolInstruction + "\n" + agentPreamble(request.agentId, repo.getSettings()) + (mcpPrompt || "") }
       const context = {
         previousCandidates: priorRun?.changes.filter(change => change.state === "pending")

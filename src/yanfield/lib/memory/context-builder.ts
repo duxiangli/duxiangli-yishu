@@ -2,6 +2,7 @@
  * L1–L4 确定性上下文装配器、双封顶预算裁剪与三态认知隔离 System Prompt 渲染器（P1-1）
  * 严格遵循 L2（物理账本+认知边界，removable:false）→ L4（活跃伏笔）→ L3（滑动窗口）→ L1（静态设定卡）优先级。
  */
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import type {
@@ -9,13 +10,19 @@ import type {
   CharacterEpistemicView,
   MemoryContextCapsule,
   MemoryContextOverflowWarning,
+  MemoryContextWarning,
+  MemoryDroppedContextItem,
   MemoryEntityType,
   MemoryKnowledgeConfidence,
   MemoryKnowledgeSourceType,
+  MemorySpilloverBudget,
   MemorySummaryRecord,
+  MemoryZoneAssembly,
+  MemoryZoneId,
   RelevantHookItem,
 } from "@/lib/types";
 import { estimateTokens } from "@/lib/ui/cn";
+import { matchAliasesInText } from "./aliases";
 import { bookMemoryDir, getBookMemoryDb } from "./db";
 import { resolveWithinRoot } from "./fs-safe";
 import { parseBibleMarkdown } from "./markdown";
@@ -23,28 +30,294 @@ import { queryCharacterEpistemic, queryRelevantHooks, replayWorldState } from ".
 
 export const DEFAULT_MEMORY_CONTEXT_WINDOW = 32_000;
 export const MEMORY_HARD_CAP_MAX = 24_000;
+export const MEMORY_HARD_CAP_CONFIGURABLE_MAX = 32_000;
+export const LOCAL_REWRITE_HARD_CAP_MAX = 12_000;
+
+export interface MemoryBudgetOptions {
+  maxOutputTokens?: number;
+  budgetRatioCap?: number;
+  budgetAbsCap?: number;
+}
 
 export interface MemoryBudgetCalculation {
   contextWindow: number;
+  maxOutputTokens: number;
+  h1: number;
+  h2: number;
   rawWindow20Percent: number;
+  budgetRatioCap: number;
+  budgetAbsCap: number;
   hardCapTokens: number;
 }
 
 /**
- * 双封顶预算公式（Hard Invariant）：
- * hardCapTokens = Math.min(Math.floor(contextWindow * 0.20), 24000)
+ * P4-1 双封顶预算公式（向后兼容 P1-1 默认值 ratio=0.20, absCap=24000，支持配置上限至 32000）：
+ * h1 = Math.max(0, Math.floor(W - O - W * 0.05))
+ * h2 = Math.min(Math.floor(W * budgetRatioCap), budgetAbsCap)
+ * hardCapTokens = Math.min(h1, h2)
  */
-export function computeMemoryBudget(contextWindow?: number): MemoryBudgetCalculation {
+export function computeMemoryBudget(
+  contextWindow?: number,
+  options?: MemoryBudgetOptions,
+): MemoryBudgetCalculation {
   const safeWindow =
     typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0
       ? Math.floor(contextWindow)
       : DEFAULT_MEMORY_CONTEXT_WINDOW;
+  const maxOutputTokens =
+    typeof options?.maxOutputTokens === "number" && Number.isFinite(options.maxOutputTokens) && options.maxOutputTokens >= 0
+      ? Math.floor(options.maxOutputTokens)
+      : Math.min(4_000, Math.floor(safeWindow * 0.15));
+  const budgetRatioCap =
+    typeof options?.budgetRatioCap === "number" && Number.isFinite(options.budgetRatioCap) && options.budgetRatioCap > 0 && options.budgetRatioCap <= 1
+      ? options.budgetRatioCap
+      : 0.2;
+  const budgetAbsCap =
+    typeof options?.budgetAbsCap === "number" && Number.isFinite(options.budgetAbsCap) && options.budgetAbsCap > 0
+      ? Math.min(MEMORY_HARD_CAP_CONFIGURABLE_MAX, Math.floor(options.budgetAbsCap))
+      : MEMORY_HARD_CAP_MAX;
+
+  const h1 = Math.max(0, Math.floor(safeWindow - maxOutputTokens - safeWindow * 0.05));
   const rawWindow20Percent = Math.floor(safeWindow * 0.2);
-  const hardCapTokens = Math.min(rawWindow20Percent, MEMORY_HARD_CAP_MAX);
+  const h2 = Math.min(Math.floor(safeWindow * budgetRatioCap), budgetAbsCap);
+  const hardCapTokens = Math.min(h1, h2);
   return {
     contextWindow: safeWindow,
+    maxOutputTokens,
+    h1,
+    h2,
     rawWindow20Percent,
+    budgetRatioCap,
+    budgetAbsCap,
     hardCapTokens,
+  };
+}
+
+export interface StaticZoneASpec {
+  writingRules?: string;
+  styleGuide?: string;
+  worldConstitution?: string;
+  outputFormat?: string;
+  forbiddenWords?: readonly string[];
+}
+
+function canonicalStableJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item) => {
+    if (item && typeof item === "object" && !Array.isArray(item)) {
+      const obj = item as Record<string, unknown>;
+      return Object.fromEntries(Object.keys(obj).sort().map((k) => [k, obj[k]]));
+    }
+    return item;
+  });
+}
+
+/**
+ * Zone A 静态前缀序列化器（cacheable: true）：
+ * 严格字节级稳定——严禁包含时间戳、章节号、请求 ID、随机数或动态计数。
+ */
+export function serializeStaticZoneA(spec?: StaticZoneASpec): string {
+  const normalized = {
+    forbiddenWords: [...new Set((spec?.forbiddenWords ?? []).map((w) => w.trim()).filter(Boolean))].sort(),
+    outputFormat: (spec?.outputFormat ?? "严格遵守角色认知隔离与客观物理账本，不编造冲突事实，正文仅输出叙事文本。").trim(),
+    styleGuide: (spec?.styleGuide ?? "").trim(),
+    worldConstitution: (spec?.worldConstitution ?? "").trim(),
+    writingRules: (spec?.writingRules ?? "保持人物动作、空间位置、物品归属与时间线连续；绝不让角色流露其认知盲区。").trim(),
+  };
+  return `[ZONE_A_STATIC_RULES]\n${canonicalStableJson(normalized)}`;
+}
+
+/**
+ * 计算 Zone A 哈希并维护 schema_meta.static_zone_version（仅在 Zone A 内容发生变化时递增 1）。
+ */
+export function resolveStaticZoneVersion(db: DatabaseSync, zoneAContent: string): number {
+  const contentHash = createHash("sha256").update(zoneAContent, "utf8").digest("hex");
+  const verRow = db.prepare("SELECT value FROM schema_meta WHERE key = 'static_zone_version'").get() as
+    | { value: string }
+    | undefined;
+  const hashRow = db.prepare("SELECT value FROM schema_meta WHERE key = 'static_zone_hash'").get() as
+    | { value: string }
+    | undefined;
+
+  let version = verRow ? Math.max(1, Number.parseInt(verRow.value, 10) || 1) : 1;
+  const now = new Date().toISOString();
+
+  if (!hashRow) {
+    db.prepare(`
+      INSERT INTO schema_meta (key, value, updated_at)
+      VALUES ('static_zone_version', ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `).run(String(version), now);
+    db.prepare(`
+      INSERT INTO schema_meta (key, value, updated_at)
+      VALUES ('static_zone_hash', ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `).run(contentHash, now);
+    return version;
+  }
+
+  if (hashRow.value !== contentHash) {
+    version += 1;
+    db.prepare(`
+      INSERT INTO schema_meta (key, value, updated_at)
+      VALUES ('static_zone_version', ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `).run(String(version), now);
+    db.prepare(`
+      INSERT INTO schema_meta (key, value, updated_at)
+      VALUES ('static_zone_hash', ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `).run(contentHash, now);
+  }
+
+  return version;
+}
+
+export interface ZoneElasticItem {
+  id: string;
+  zone: "B" | "C" | "D";
+  priority: number;
+  tokens: number;
+  content: string;
+}
+
+export interface FourZoneSpilloverInput {
+  budgetCalc: MemoryBudgetCalculation;
+  zoneATokens: number;
+  fixedTokens: number;
+  reserveTokens: number;
+  itemsB: readonly ZoneElasticItem[];
+  itemsC: readonly ZoneElasticItem[];
+  itemsD: readonly ZoneElasticItem[];
+}
+
+export interface FourZoneSpilloverResult {
+  budget: MemorySpilloverBudget;
+  keptB: ZoneElasticItem[];
+  keptC: ZoneElasticItem[];
+  keptD: ZoneElasticItem[];
+  dropped: MemoryDroppedContextItem[];
+  warnings: MemoryContextWarning[];
+}
+
+/**
+ * P4-1 四区双封顶 + Spillover 溢出池确定性分配算法（纯条目边界裁剪，绝不在句中截断）
+ */
+export function allocateFourZoneSpillover(input: FourZoneSpilloverInput): FourZoneSpilloverResult {
+  const { budgetCalc, zoneATokens, fixedTokens, reserveTokens } = input;
+  const hardCapTokens = budgetCalc.hardCapTokens;
+  const fixedTotal = zoneATokens + fixedTokens + reserveTokens;
+  const poolAfterReserve = Math.max(0, hardCapTokens - fixedTotal);
+
+  const bMin = Math.floor(poolAfterReserve * 0.25);
+  const cMin = Math.floor(poolAfterReserve * 0.45);
+  const dMin = poolAfterReserve - bMin - cMin;
+
+  const keptB: ZoneElasticItem[] = [];
+  const keptC: ZoneElasticItem[] = [];
+  const keptD: ZoneElasticItem[] = [];
+  const dropped: MemoryDroppedContextItem[] = [];
+  const droppedByZone: Record<"B" | "C" | "D", number> = { B: 0, C: 0, D: 0 };
+
+  let bUsed = 0;
+  input.itemsB.forEach((item, idx) => {
+    if (bUsed + item.tokens <= bMin) {
+      bUsed += item.tokens;
+      keptB.push(item);
+    } else {
+      droppedByZone.B += 1;
+      dropped.push({
+        itemId: item.id,
+        zone: "B",
+        priority: item.priority,
+        tokens: item.tokens,
+        reason: "zone_b_quota_exceeded",
+        rankInZone: idx + 1,
+      });
+    }
+  });
+
+  let dUsed = 0;
+  input.itemsD.forEach((item, idx) => {
+    if (dUsed + item.tokens <= dMin) {
+      dUsed += item.tokens;
+      keptD.push(item);
+    } else {
+      droppedByZone.D += 1;
+      dropped.push({
+        itemId: item.id,
+        zone: "D",
+        priority: item.priority,
+        tokens: item.tokens,
+        reason: "zone_d_quota_exceeded",
+        rankInZone: idx + 1,
+      });
+    }
+  });
+
+  const spilloverFromB = bMin - bUsed;
+  const spilloverFromD = dMin - dUsed;
+  const spilloverTotal = spilloverFromB + spilloverFromD;
+  const cCap = cMin + spilloverTotal;
+
+  let cUsed = 0;
+  input.itemsC.forEach((item, idx) => {
+    if (cUsed + item.tokens <= cCap) {
+      cUsed += item.tokens;
+      keptC.push(item);
+    } else {
+      droppedByZone.C += 1;
+      dropped.push({
+        itemId: item.id,
+        zone: "C",
+        priority: item.priority,
+        tokens: item.tokens,
+        reason: "zone_c_quota_exceeded",
+        rankInZone: idx + 1,
+      });
+    }
+  });
+
+  const totalUsed = fixedTotal + bUsed + cUsed + dUsed;
+  const headroomUnused = Math.max(0, hardCapTokens - totalUsed);
+
+  const warnings: MemoryContextWarning[] = [];
+  for (const z of ["B", "C", "D"] as const) {
+    if (droppedByZone[z] > 0) {
+      warnings.push({ code: "ZONE_QUOTA_TRUNCATED", zone: z, droppedCount: droppedByZone[z] });
+    }
+  }
+
+  return {
+    budget: {
+      contextWindow: budgetCalc.contextWindow,
+      maxOutputTokens: budgetCalc.maxOutputTokens,
+      h1: budgetCalc.h1,
+      h2: budgetCalc.h2,
+      hardCapTokens,
+      budgetRatioCap: budgetCalc.budgetRatioCap,
+      budgetAbsCap: budgetCalc.budgetAbsCap,
+      zoneATokens,
+      fixedTokens,
+      reserveTokens,
+      poolAfterReserve,
+      bMin,
+      cMin,
+      dMin,
+      bUsed,
+      cUsed,
+      dUsed,
+      spilloverFromB,
+      spilloverFromD,
+      spilloverTotal,
+      cCap,
+      totalUsed,
+      headroomUnused,
+    },
+    keptB,
+    keptC,
+    keptD,
+    dropped,
+    warnings,
   };
 }
 
@@ -328,21 +601,39 @@ export interface BuildDeterministicMemoryContextInput {
   chapterId?: string | null;
   targetSeq?: number;
   contextWindow?: number;
+  maxOutputTokens?: number;
+  budgetRatioCap?: number;
+  budgetAbsCap?: number;
   castEntityIds?: readonly string[];
+  explicitMentionEntityIds?: readonly string[];
   excludedTagIds?: readonly string[];
   /** 可选：本章大纲/章纲纯文本，用于补充匹配 L1 关联实体 */
   outlineHintText?: string;
+  /** 可选：场景输入文本，用于别名控噪检索与未登记专名检测 */
+  sceneInputText?: string;
+  /** 可选：Zone A 静态规则配置（字节级稳定可缓存前缀） */
+  staticZoneSpec?: StaticZoneASpec;
 }
 
 /**
- * 确定性 L1–L4 上下文装配主入口。
+ * 确定性四区缓存安全分层 + Spillover 溢出池上下文装配主入口（P1-1 + P4-1）。
  */
 export function buildDeterministicMemoryContext(
   input: BuildDeterministicMemoryContextInput,
 ): AssembledMemoryContext {
   const db = getBookMemoryDb(input.novelId);
-  const { contextWindow, rawWindow20Percent, hardCapTokens } = computeMemoryBudget(input.contextWindow);
+  const budgetCalc = computeMemoryBudget(input.contextWindow, {
+    maxOutputTokens: input.maxOutputTokens,
+    budgetRatioCap: input.budgetRatioCap,
+    budgetAbsCap: input.budgetAbsCap,
+  });
+  const { contextWindow, rawWindow20Percent, hardCapTokens } = budgetCalc;
   const excludedSet = new Set(input.excludedTagIds ?? []);
+
+  // Zone A（静态可缓存前缀，严禁包含时间戳/章节号/请求ID/动态计数）
+  const zoneAContent = serializeStaticZoneA(input.staticZoneSpec);
+  const zoneATokens = estimateTokens(zoneAContent);
+  const staticZoneVersion = resolveStaticZoneVersion(db, zoneAContent);
 
   // 确定目标章节号 targetSeq
   let targetSeq = input.targetSeq;
@@ -386,7 +677,7 @@ export function buildDeterministicMemoryContext(
   const castCharacterEntities = castEntities.filter((e) => e.type === "character");
   const peripheralEntities = allEntities.filter((e) => !castIdSet.has(e.id));
 
-  // ===================== Priority 1: L2 物理账本 + 认知边界（强制必选，removable: false） =====================
+  // ===================== 固定必选槽：L2 物理账本 + 认知边界（removable: false） =====================
   const worldSnapshot = replayWorldState(db, targetSeq);
   const epistemicById = new Map<string, CharacterEpistemicView>();
   for (const ch of castCharacterEntities) {
@@ -408,8 +699,7 @@ export function buildDeterministicMemoryContext(
   const epistemicTokens = estimateTokens(epistemicSection);
   let peripheralTrimmed = false;
 
-  if (worldTokens + epistemicTokens > hardCapTokens && peripheralEntities.length > 0) {
-    // 第一步：先裁剪非本章出场的边缘实体，严禁触碰出场角色认知边界
+  if (zoneATokens + worldTokens + epistemicTokens > hardCapTokens && peripheralEntities.length > 0) {
     includedWorldEntities = [...castEntities];
     worldSection = renderWorldLedgerSection(worldSnapshot.timeCursor, includedWorldEntities, worldSnapshot.entities);
     worldTokens = estimateTokens(worldSection) + wrapperOverhead;
@@ -419,11 +709,11 @@ export function buildDeterministicMemoryContext(
   const systemConstraintBlock = renderSystemConstraintBlock(targetSeq, worldSection, epistemicSection);
   const l2UsedTokens = worldTokens + epistemicTokens;
   const overflowWarning: MemoryContextOverflowWarning | null =
-    l2UsedTokens > hardCapTokens
+    zoneATokens + l2UsedTokens > hardCapTokens
       ? {
           code: "L2_EXCEEDS_CAP",
           severity: "critical",
-          usedTokens: l2UsedTokens,
+          usedTokens: zoneATokens + l2UsedTokens,
           hardCapTokens,
         }
       : null;
@@ -452,70 +742,11 @@ export function buildDeterministicMemoryContext(
     },
   ];
 
-  let usedTokens = l2UsedTokens;
-  const markdownSections: string[] = [];
+  // ===================== 准备 Zone D 近景候选（并提取上一章末尾供别名检索） =====================
+  const itemsD: ZoneElasticItem[] = [];
+  const capsuleMetaById = new Map<string, { layer: "L1" | "L2" | "L3" | "L4"; label: string }>();
+  let prevTailPlain = "";
 
-  // ===================== Priority 2: L4 关联活跃伏笔（removable: true） =====================
-  const hooks = queryRelevantHooks(db, targetSeq, castIds);
-  const includedHookIds: string[] = [];
-  const l4Lines: string[] = [];
-  let l4BudgetExhausted = overflowWarning !== null;
-
-  for (const hook of hooks) {
-    const capsuleId = `l4:hook:${hook.id}`;
-    const text = formatHookBlock(hook);
-    const tok = estimateTokens(text);
-
-    if (excludedSet.has(capsuleId)) {
-      capsules.push({
-        id: capsuleId,
-        layer: "L4",
-        label: `伏笔：${hook.title}`,
-        tokens: tok,
-        removable: true,
-        included: false,
-        trimmed: false,
-        excludedByUser: true,
-        reason: "excluded_by_user",
-      });
-      continue;
-    }
-
-    if (!l4BudgetExhausted && usedTokens + tok <= hardCapTokens) {
-      usedTokens += tok;
-      includedHookIds.push(hook.id);
-      l4Lines.push(text);
-      capsules.push({
-        id: capsuleId,
-        layer: "L4",
-        label: `伏笔：${hook.title}`,
-        tokens: tok,
-        removable: true,
-        included: true,
-        trimmed: false,
-        excludedByUser: false,
-      });
-    } else {
-      l4BudgetExhausted = true;
-      capsules.push({
-        id: capsuleId,
-        layer: "L4",
-        label: `伏笔：${hook.title}`,
-        tokens: tok,
-        removable: true,
-        included: false,
-        trimmed: true,
-        excludedByUser: false,
-        reason: "budget_exceeded",
-      });
-    }
-  }
-  if (l4Lines.length > 0) {
-    markdownSections.push(`## 关联活跃伏笔（L4）\n${l4Lines.join("\n")}`);
-  }
-
-  // ===================== Priority 3: L3 分级滑动窗口（严格内部顺序） =====================
-  // 3.1 l3:prev-tail（最高：上一章末尾 ~1000 字，保底 400 字）
   if (targetSeq > 1) {
     const prevRow = db
       .prepare(`
@@ -527,16 +758,18 @@ export function buildDeterministicMemoryContext(
       .get(targetSeq - 1) as { title: string; body_text: string } | undefined;
 
     if (prevRow && prevRow.body_text.trim()) {
-      const fullTail = sliceNaturalParagraphTail(prevRow.body_text, 1000, 400);
-      const fullBlock = `## 上一章末尾原文（第${targetSeq - 1}章《${prevRow.title}》）\n${fullTail}`;
+      prevTailPlain = sliceNaturalParagraphTail(prevRow.body_text, 1000, 400);
+      const fullBlock = `## 上一章末尾原文（第${targetSeq - 1}章《${prevRow.title}》）\n${prevTailPlain}`;
       const fullTokens = estimateTokens(fullBlock);
       const capsuleId = "l3:prev-tail";
+      const label = `上章末尾原文（第${targetSeq - 1}章）`;
+      capsuleMetaById.set(capsuleId, { layer: "L3", label });
 
       if (excludedSet.has(capsuleId)) {
         capsules.push({
           id: capsuleId,
           layer: "L3",
-          label: `上章末尾原文（第${targetSeq - 1}章）`,
+          label,
           tokens: fullTokens,
           removable: true,
           included: false,
@@ -544,66 +777,11 @@ export function buildDeterministicMemoryContext(
           excludedByUser: true,
           reason: "excluded_by_user",
         });
-      } else if (usedTokens + fullTokens <= hardCapTokens) {
-        usedTokens += fullTokens;
-        markdownSections.push(fullBlock);
-        capsules.push({
-          id: capsuleId,
-          layer: "L3",
-          label: `上章末尾原文（第${targetSeq - 1}章）`,
-          tokens: fullTokens,
-          removable: true,
-          included: true,
-          trimmed: false,
-          excludedByUser: false,
-        });
       } else {
-        // 紧预算下尝试收缩至 800 / 600 / 400 字保底
-        let fittedBlock: string | null = null;
-        let fittedTokens = 0;
-        for (const chars of [800, 600, 400]) {
-          const shrunkTail = sliceNaturalParagraphTail(prevRow.body_text, chars, 400);
-          const candidate = `## 上一章末尾原文（第${targetSeq - 1}章《${prevRow.title}》）\n${shrunkTail}`;
-          const tok = estimateTokens(candidate);
-          if (usedTokens + tok <= hardCapTokens) {
-            fittedBlock = candidate;
-            fittedTokens = tok;
-            break;
-          }
-        }
-        if (fittedBlock) {
-          usedTokens += fittedTokens;
-          markdownSections.push(fittedBlock);
-          capsules.push({
-            id: capsuleId,
-            layer: "L3",
-            label: `上章末尾原文（第${targetSeq - 1}章）`,
-            tokens: fittedTokens,
-            removable: true,
-            included: true,
-            trimmed: true,
-            excludedByUser: false,
-            reason: "shrunk_to_budget",
-          });
-        } else {
-          capsules.push({
-            id: capsuleId,
-            layer: "L3",
-            label: `上章末尾原文（第${targetSeq - 1}章）`,
-            tokens: fullTokens,
-            removable: true,
-            included: false,
-            trimmed: true,
-            excludedByUser: false,
-            reason: "budget_exceeded",
-          });
-        }
+        itemsD.push({ id: capsuleId, zone: "D", priority: 100, tokens: fullTokens, content: fullBlock });
       }
     }
-  }
 
-  // 3.2 l3:recent-chapters（近 3 章细纲，最新一章优先）
-  if (targetSeq > 1) {
     const recentRows = db
       .prepare(`
         SELECT s.start_seq, s.content, c.title
@@ -622,18 +800,20 @@ export function buildDeterministicMemoryContext(
     }>;
 
     if (recentRows.length > 0) {
-      const capsuleId = "l3:recent-chapters";
       const allLines = recentRows.map(
         (r) => `- 第${r.start_seq}章${r.title ? `《${r.title}》` : ""}：${r.content.trim()}`,
       );
       const fullBlock = `## 近三章细纲（L3）\n${allLines.join("\n")}`;
       const fullTokens = estimateTokens(fullBlock);
+      const capsuleId = "l3:recent-chapters";
+      const label = "近三章细纲";
+      capsuleMetaById.set(capsuleId, { layer: "L3", label });
 
       if (excludedSet.has(capsuleId)) {
         capsules.push({
           id: capsuleId,
           layer: "L3",
-          label: "近三章细纲",
+          label,
           tokens: fullTokens,
           removable: true,
           included: false,
@@ -641,64 +821,42 @@ export function buildDeterministicMemoryContext(
           excludedByUser: true,
           reason: "excluded_by_user",
         });
-      } else if (usedTokens + fullTokens <= hardCapTokens) {
-        usedTokens += fullTokens;
-        markdownSections.push(fullBlock);
-        capsules.push({
-          id: capsuleId,
-          layer: "L3",
-          label: "近三章细纲",
-          tokens: fullTokens,
-          removable: true,
-          included: true,
-          trimmed: false,
-          excludedByUser: false,
-        });
       } else {
-        // 预算不足时保最新章，按近到远尽量装入
-        const kept: string[] = [];
-        for (const line of allLines) {
-          const candidate = `## 近三章细纲（L3）\n${[...kept, line].join("\n")}`;
-          if (usedTokens + estimateTokens(candidate) <= hardCapTokens) {
-            kept.push(line);
-          } else {
-            break;
-          }
-        }
-        if (kept.length > 0) {
-          const partialBlock = `## 近三章细纲（L3）\n${kept.join("\n")}`;
-          const tok = estimateTokens(partialBlock);
-          usedTokens += tok;
-          markdownSections.push(partialBlock);
-          capsules.push({
-            id: capsuleId,
-            layer: "L3",
-            label: "近三章细纲",
-            tokens: tok,
-            removable: true,
-            included: true,
-            trimmed: true,
-            excludedByUser: false,
-            reason: "partial_recent_chapters",
-          });
-        } else {
-          capsules.push({
-            id: capsuleId,
-            layer: "L3",
-            label: "近三章细纲",
-            tokens: fullTokens,
-            removable: true,
-            included: false,
-            trimmed: true,
-            excludedByUser: false,
-            reason: "budget_exceeded",
-          });
-        }
+        itemsD.push({ id: capsuleId, zone: "D", priority: 90, tokens: fullTokens, content: fullBlock });
       }
     }
   }
 
-  // 3.3 l3:volume（当前所属卷宏观卷纲）
+  // ===================== 准备 Zone B 半静态候选（L4 伏笔 + 卷纲 + 10章 Arc 归档） =====================
+  const itemsB: ZoneElasticItem[] = [];
+  const hooks = queryRelevantHooks(db, targetSeq, castIds);
+  const hookById = new Map<string, RelevantHookItem>();
+
+  hooks.forEach((hook, idx) => {
+    hookById.set(hook.id, hook);
+    const capsuleId = `l4:hook:${hook.id}`;
+    const label = `伏笔：${hook.title}`;
+    const text = formatHookBlock(hook);
+    const tok = estimateTokens(text);
+    capsuleMetaById.set(capsuleId, { layer: "L4", label });
+
+    if (excludedSet.has(capsuleId)) {
+      capsules.push({
+        id: capsuleId,
+        layer: "L4",
+        label,
+        tokens: tok,
+        removable: true,
+        included: false,
+        trimmed: false,
+        excludedByUser: true,
+        reason: "excluded_by_user",
+      });
+    } else {
+      itemsB.push({ id: capsuleId, zone: "B", priority: 100 - idx, tokens: tok, content: text });
+    }
+  });
+
   const volumeRow = db
     .prepare(`
       SELECT id, start_seq, end_seq, content
@@ -714,13 +872,16 @@ export function buildDeterministicMemoryContext(
 
   if (volumeRow && volumeRow.content.trim()) {
     const capsuleId = "l3:volume";
+    const label = "当前卷宏观卷纲";
     const block = `## 当前卷宏观卷纲（第${volumeRow.start_seq}–${volumeRow.end_seq}章${currentVolumeNo ? `·第${currentVolumeNo}卷` : ""}）\n${volumeRow.content.trim()}`;
     const tok = estimateTokens(block);
+    capsuleMetaById.set(capsuleId, { layer: "L3", label });
+
     if (excludedSet.has(capsuleId)) {
       capsules.push({
         id: capsuleId,
         layer: "L3",
-        label: "当前卷宏观卷纲",
+        label,
         tokens: tok,
         removable: true,
         included: false,
@@ -728,47 +889,25 @@ export function buildDeterministicMemoryContext(
         excludedByUser: true,
         reason: "excluded_by_user",
       });
-    } else if (usedTokens + tok <= hardCapTokens) {
-      usedTokens += tok;
-      markdownSections.push(block);
-      capsules.push({
-        id: capsuleId,
-        layer: "L3",
-        label: "当前卷宏观卷纲",
-        tokens: tok,
-        removable: true,
-        included: true,
-        trimmed: false,
-        excludedByUser: false,
-      });
     } else {
-      capsules.push({
-        id: capsuleId,
-        layer: "L3",
-        label: "当前卷宏观卷纲",
-        tokens: tok,
-        removable: true,
-        included: false,
-        trimmed: true,
-        excludedByUser: false,
-        reason: "budget_exceeded",
-      });
+      itemsB.push({ id: capsuleId, zone: "B", priority: 80, tokens: tok, content: block });
     }
   }
 
-  // 3.4 l3:arcs（历史 10 章单元归档摘要，由近到远装入）
   const { verifiedArcs, staleArcRanges } = getUnitSummariesForContext(db, targetSeq);
   if (verifiedArcs.length > 0) {
     const capsuleId = "l3:arcs";
+    const label = "历史十章单元归档";
     const arcLines = verifiedArcs.map((arc) => `- 第${arc.startSeq}–${arc.endSeq}章归档：${arc.content.trim()}`);
     const fullBlock = `## 历史十章单元归档（L3）\n${arcLines.join("\n")}`;
     const fullTokens = estimateTokens(fullBlock);
+    capsuleMetaById.set(capsuleId, { layer: "L3", label });
 
     if (excludedSet.has(capsuleId)) {
       capsules.push({
         id: capsuleId,
         layer: "L3",
-        label: "历史十章单元归档",
+        label,
         tokens: fullTokens,
         removable: true,
         included: false,
@@ -776,76 +915,25 @@ export function buildDeterministicMemoryContext(
         excludedByUser: true,
         reason: "excluded_by_user",
       });
-    } else if (usedTokens + fullTokens <= hardCapTokens) {
-      usedTokens += fullTokens;
-      markdownSections.push(fullBlock);
-      capsules.push({
-        id: capsuleId,
-        layer: "L3",
-        label: "历史十章单元归档",
-        tokens: fullTokens,
-        removable: true,
-        included: true,
-        trimmed: false,
-        excludedByUser: false,
-      });
     } else {
-      const kept: string[] = [];
-      for (const line of arcLines) {
-        const candidate = `## 历史十章单元归档（L3）\n${[...kept, line].join("\n")}`;
-        if (usedTokens + estimateTokens(candidate) <= hardCapTokens) {
-          kept.push(line);
-        } else {
-          break;
-        }
-      }
-      if (kept.length > 0) {
-        const partial = `## 历史十章单元归档（L3）\n${kept.join("\n")}`;
-        const tok = estimateTokens(partial);
-        usedTokens += tok;
-        markdownSections.push(partial);
-        capsules.push({
-          id: capsuleId,
-          layer: "L3",
-          label: "历史十章单元归档",
-          tokens: tok,
-          removable: true,
-          included: true,
-          trimmed: true,
-          excludedByUser: false,
-          reason: "partial_arcs",
-        });
-      } else {
-        capsules.push({
-          id: capsuleId,
-          layer: "L3",
-          label: "历史十章单元归档",
-          tokens: fullTokens,
-          removable: true,
-          included: false,
-          trimmed: true,
-          excludedByUser: false,
-          reason: "budget_exceeded",
-        });
-      }
+      itemsB.push({ id: capsuleId, zone: "B", priority: 70, tokens: fullTokens, content: fullBlock });
     }
   }
 
-  // ===================== Priority 4: L1 本章相关静态设定卡（最先让步） =====================
-  const l1EntityIdSet = new Set<string>(castIds);
-  const outlineHint = input.outlineHintText?.trim() ?? "";
-  if (outlineHint) {
-    for (const ent of allEntities) {
-      if (outlineHint.includes(ent.name) || ent.aliases.some((alias) => alias && outlineHint.includes(alias))) {
-        l1EntityIdSet.add(ent.id);
-      }
-    }
-  }
-  if (includedHookIds.length > 0) {
-    const marks = includedHookIds.map(() => "?").join(", ");
+  // ===================== 中文别名控噪检索 + 准备 Zone C 动态命中候选（L1 实体卡） =====================
+  const retrievalQueryText = [input.outlineHintText?.trim() ?? "", prevTailPlain, input.sceneInputText?.trim() ?? ""]
+    .filter(Boolean)
+    .join("\n\n");
+  const explicitIds = [...new Set([...castIds, ...(input.explicitMentionEntityIds ?? [])])];
+  const aliasMatch = matchAliasesInText(db, retrievalQueryText, explicitIds);
+
+  const l1EntityIdSet = new Set<string>([...castIds, ...aliasMatch.matchedEntityIds]);
+  if (hooks.length > 0) {
+    const hookIds = hooks.map((h) => h.id);
+    const marks = hookIds.map(() => "?").join(", ");
     const linkedRows = db
       .prepare(`SELECT DISTINCT entity_id FROM hook_entities WHERE hook_id IN (${marks})`)
-      .all(...includedHookIds) as Array<{ entity_id: string }>;
+      .all(...hookIds) as Array<{ entity_id: string }>;
     for (const row of linkedRows) {
       if (entityById.has(row.entity_id)) l1EntityIdSet.add(row.entity_id);
     }
@@ -855,6 +943,9 @@ export function buildDeterministicMemoryContext(
     .map((id) => entityById.get(id)!)
     .filter(Boolean)
     .sort((a, b) => {
+      const scoreA = aliasMatch.scoreByEntityId.get(a.id) ?? 0;
+      const scoreB = aliasMatch.scoreByEntityId.get(b.id) ?? 0;
+      if (scoreB !== scoreA) return scoreB - scoreA;
       const diff = L1_TYPE_PRIORITY[a.type] - L1_TYPE_PRIORITY[b.type];
       if (diff !== 0) return diff;
       const aCast = castIdSet.has(a.id) ? 0 : 1;
@@ -863,17 +954,19 @@ export function buildDeterministicMemoryContext(
       return a.id.localeCompare(b.id);
     });
 
-  const l1Blocks: string[] = [];
-  for (const ent of l1Candidates) {
+  const itemsC: ZoneElasticItem[] = [];
+  l1Candidates.forEach((ent, idx) => {
     const capsuleId = `l1:entity:${ent.id}`;
+    const label = `设定卡：${ent.name}`;
     const cardText = readEntityL1Markdown(input.novelId, ent);
     const tok = estimateTokens(cardText);
+    capsuleMetaById.set(capsuleId, { layer: "L1", label });
 
     if (excludedSet.has(capsuleId)) {
       capsules.push({
         id: capsuleId,
         layer: "L1",
-        label: `设定卡：${ent.name}`,
+        label,
         tokens: tok,
         removable: true,
         included: false,
@@ -881,40 +974,105 @@ export function buildDeterministicMemoryContext(
         excludedByUser: true,
         reason: "excluded_by_user",
       });
-      continue;
-    }
-
-    if (usedTokens + tok <= hardCapTokens) {
-      usedTokens += tok;
-      l1Blocks.push(cardText);
-      capsules.push({
-        id: capsuleId,
-        layer: "L1",
-        label: `设定卡：${ent.name}`,
-        tokens: tok,
-        removable: true,
-        included: true,
-        trimmed: false,
-        excludedByUser: false,
-      });
     } else {
-      capsules.push({
-        id: capsuleId,
-        layer: "L1",
-        label: `设定卡：${ent.name}`,
-        tokens: tok,
-        removable: true,
-        included: false,
-        trimmed: true,
-        excludedByUser: false,
-        reason: "budget_exceeded",
-      });
+      itemsC.push({ id: capsuleId, zone: "C", priority: 100 - idx, tokens: tok, content: cardText });
     }
-  }
-  if (l1Blocks.length > 0) {
-    markdownSections.push(`## 本章相关静态设定卡（L1）\n${l1Blocks.join("\n\n")}`);
+  });
+
+  // ===================== 执行四区双封顶 + Spillover 溢出池分配 =====================
+  const spillover = allocateFourZoneSpillover({
+    budgetCalc,
+    zoneATokens,
+    fixedTokens: l2UsedTokens,
+    reserveTokens: 0,
+    itemsB,
+    itemsC,
+    itemsD,
+  });
+
+  const keptIdSet = new Set([
+    ...spillover.keptB.map((i) => i.id),
+    ...spillover.keptC.map((i) => i.id),
+    ...spillover.keptD.map((i) => i.id),
+  ]);
+
+  for (const item of [...itemsB, ...itemsD, ...itemsC]) {
+    const meta = capsuleMetaById.get(item.id)!;
+    const isIncluded = keptIdSet.has(item.id);
+    capsules.push({
+      id: item.id,
+      layer: meta.layer,
+      label: meta.label,
+      tokens: item.tokens,
+      removable: true,
+      included: isIncluded,
+      trimmed: !isIncluded,
+      excludedByUser: false,
+      ...(isIncluded ? {} : { reason: "budget_exceeded" }),
+    });
   }
 
+  // 组装各区文本与向后兼容 markdownSections
+  const keptHookLines = spillover.keptB.filter((i) => i.id.startsWith("l4:hook:")).map((i) => i.content);
+  const keptBNonHook = spillover.keptB.filter((i) => !i.id.startsWith("l4:hook:")).map((i) => i.content);
+  const zoneBParts = [
+    ...(keptHookLines.length > 0 ? [`## 关联活跃伏笔（L4）\n${keptHookLines.join("\n")}`] : []),
+    ...keptBNonHook,
+  ];
+  const zoneBContent = zoneBParts.join("\n\n");
+
+  const keptL1Blocks = spillover.keptC.map((i) => i.content);
+  const zoneCL1Content = keptL1Blocks.length > 0 ? `## 本章相关静态设定卡（L1）\n${keptL1Blocks.join("\n\n")}` : "";
+  const zoneCContent = [systemConstraintBlock, zoneCL1Content].filter(Boolean).join("\n\n");
+
+  const zoneDContent = spillover.keptD.map((i) => i.content).join("\n\n");
+
+  const zones: { A: MemoryZoneAssembly; B: MemoryZoneAssembly; C: MemoryZoneAssembly; D: MemoryZoneAssembly } = {
+    A: {
+      zone: "A",
+      cacheable: true,
+      tokens: zoneATokens,
+      content: zoneAContent,
+      itemIds: ["zone:a:static-rules"],
+    },
+    B: {
+      zone: "B",
+      cacheable: false,
+      tokens: spillover.budget.bUsed,
+      content: zoneBContent,
+      itemIds: spillover.keptB.map((i) => i.id),
+    },
+    C: {
+      zone: "C",
+      cacheable: false,
+      tokens: l2UsedTokens + spillover.budget.cUsed,
+      content: zoneCContent,
+      itemIds: ["l2:world-ledger", "l2:epistemic", ...spillover.keptC.map((i) => i.id)],
+    },
+    D: {
+      zone: "D",
+      cacheable: false,
+      tokens: spillover.budget.dUsed,
+      content: zoneDContent,
+      itemIds: spillover.keptD.map((i) => i.id),
+    },
+  };
+
+  const markdownSections = [zoneBContent, zoneDContent, zoneCL1Content].filter(Boolean);
+
+  const warnings: MemoryContextWarning[] = [...spillover.warnings];
+  if (aliasMatch.unregisteredTerms.length > 0) {
+    warnings.push({ code: "UNREGISTERED_TERMS", terms: aliasMatch.unregisteredTerms });
+  }
+  if (overflowWarning) {
+    warnings.push({
+      code: "L2_EXCEEDS_CAP",
+      usedTokens: overflowWarning.usedTokens,
+      hardCapTokens: overflowWarning.hardCapTokens,
+    });
+  }
+
+  const usedTokens = spillover.budget.totalUsed;
   const usagePercent = hardCapTokens > 0 ? Math.round((usedTokens / hardCapTokens) * 100) : 100;
 
   return {
@@ -929,5 +1087,243 @@ export function buildDeterministicMemoryContext(
     capsules,
     systemConstraintBlock,
     contextBlocksMarkdown: markdownSections.join("\n\n"),
+    mode: "chapter_write",
+    staticZoneVersion,
+    cachePrefixTokens: zoneATokens,
+    zones,
+    budget: spillover.budget,
+    dropped: spillover.dropped,
+    retrievalTrace: aliasMatch.trace,
+    warnings,
+  };
+}
+
+export interface BuildLocalRewriteMemoryContextInput {
+  novelId: string;
+  chapterId?: string | null;
+  targetSeq?: number;
+  contextWindow?: number;
+  targetCharacterIds: readonly string[];
+  selectionText: string;
+  beforeContext?: string;
+  afterContext?: string;
+  instruction?: string;
+  staticZoneSpec?: StaticZoneASpec;
+}
+
+/**
+ * P4-1 `local_rewrite` 轻量局部改写装配器（供划词按角色认知重写等局部任务使用）：
+ * - Zone A：完整复用（保持缓存命中，staticZoneVersion 一致）；
+ * - Zone B：严格跳过（0 token，不注入卷纲、Arc 摘要、伏笔清单）；
+ * - Zone C：仅目标 POV 角色 L2 物理状态与三态认知边界 + 选中文本直接命中实体极简状态；
+ * - Zone D：选中文本 + 前后各 300 字上下文 + 局部改写硬约束指令；
+ * - 独立预算硬上限：Math.min(hardCapTokens, 12000)。
+ */
+export function buildLocalRewriteMemoryContext(
+  input: BuildLocalRewriteMemoryContextInput,
+): AssembledMemoryContext {
+  const db = getBookMemoryDb(input.novelId);
+  const baseBudget = computeMemoryBudget(input.contextWindow);
+  const localHardCap = Math.min(baseBudget.hardCapTokens, LOCAL_REWRITE_HARD_CAP_MAX);
+  const budgetCalc: MemoryBudgetCalculation = {
+    ...baseBudget,
+    hardCapTokens: localHardCap,
+  };
+
+  // Zone A：与主通路完全字节一致
+  const zoneAContent = serializeStaticZoneA(input.staticZoneSpec);
+  const zoneATokens = estimateTokens(zoneAContent);
+  const staticZoneVersion = resolveStaticZoneVersion(db, zoneAContent);
+
+  let targetSeq = input.targetSeq;
+  if (input.chapterId) {
+    const chap = db.prepare("SELECT seq_order FROM chapters WHERE id = ?").get(input.chapterId) as
+      | { seq_order: number }
+      | undefined;
+    if (chap) targetSeq = targetSeq ?? Number(chap.seq_order);
+  }
+  if (!targetSeq || !Number.isInteger(targetSeq) || targetSeq < 1) {
+    const maxRow = db.prepare("SELECT COALESCE(MAX(seq_order), 0) AS m FROM chapters").get() as { m: number };
+    targetSeq = Number(maxRow.m) + 1;
+  }
+
+  const rawEntities = db
+    .prepare("SELECT id, type, name, aliases_json, l1_doc_path, base_state_json, is_archived FROM entities WHERE is_archived = 0 ORDER BY id ASC")
+    .all() as unknown as EntityRow[];
+  const allEntities: ParsedEntity[] = rawEntities.map((row) => ({
+    id: row.id,
+    type: row.type,
+    name: row.name,
+    aliases: JSON.parse(row.aliases_json || "[]") as string[],
+    l1DocPath: row.l1_doc_path ?? null,
+    baseState: JSON.parse(row.base_state_json || "{}") as Record<string, unknown>,
+  }));
+  const entityById = new Map(allEntities.map((e) => [e.id, e]));
+
+  const targetIds = [...new Set(input.targetCharacterIds.filter((id) => entityById.has(id)))];
+  const targetCharacters = targetIds
+    .map((id) => entityById.get(id)!)
+    .filter((e) => e.type === "character");
+
+  // 仅检索选中文本中直接命中的实体
+  const aliasMatch = matchAliasesInText(db, input.selectionText, targetIds);
+  const selectionEntityIds = [...new Set([...targetIds, ...aliasMatch.matchedEntityIds])];
+  const selectionEntities = selectionEntityIds.map((id) => entityById.get(id)!).filter(Boolean);
+
+  const worldSnapshot = replayWorldState(db, targetSeq);
+  const epistemicById = new Map<string, CharacterEpistemicView>();
+  for (const ch of targetCharacters) {
+    epistemicById.set(ch.id, queryCharacterEpistemic(db, ch.id, targetSeq));
+  }
+
+  const worldSection = renderWorldLedgerSection(worldSnapshot.timeCursor, selectionEntities, worldSnapshot.entities);
+  const epistemicSection = renderEpistemicSection(targetCharacters, epistemicById);
+  const localGuardRules = [
+    "## 局部改写硬约束（local_rewrite 轻量模式）",
+    "1. 严禁引入选中片段之外的新事实或未发生事件；",
+    "2. 严禁改变目标角色当前的认知态（确知 / 存疑 / 被误导）；",
+    "3. 严禁让目标角色在动作、心理或台词中流露对【绝对认知盲区】的知晓；",
+    "4. 保持原文叙事视角、时态与相邻上下文的自然衔接。",
+  ].join("\n");
+
+  const systemConstraintBlock = `${renderSystemConstraintBlock(targetSeq, worldSection, epistemicSection)}\n\n${localGuardRules}`;
+  const worldTokens = estimateTokens(worldSection);
+  const epistemicTokens = estimateTokens(epistemicSection);
+  const l2UsedTokens = estimateTokens(systemConstraintBlock);
+
+  const before300 = (input.beforeContext ?? "").slice(-300).trim();
+  const after300 = (input.afterContext ?? "").slice(0, 300).trim();
+  const zoneDParts = [
+    ...(before300 ? [`### 选区前文（300字内）\n${before300}`] : []),
+    `### 待改写选中片段\n${input.selectionText.trim()}`,
+    ...(after300 ? [`### 选区后文（300字内）\n${after300}`] : []),
+    ...(input.instruction?.trim() ? [`### 局部改写指令\n${input.instruction.trim()}`] : []),
+  ];
+  const zoneDContent = zoneDParts.join("\n\n");
+  const zoneDTokens = estimateTokens(zoneDContent);
+
+  const totalUsed = zoneATokens + l2UsedTokens + zoneDTokens;
+  const headroomUnused = Math.max(0, localHardCap - totalUsed);
+  const overflowWarning: MemoryContextOverflowWarning | null =
+    totalUsed > localHardCap
+      ? {
+          code: "L2_EXCEEDS_CAP",
+          severity: "critical",
+          usedTokens: totalUsed,
+          hardCapTokens: localHardCap,
+        }
+      : null;
+
+  const warnings: MemoryContextWarning[] = [];
+  if (overflowWarning) {
+    warnings.push({
+      code: "L2_EXCEEDS_CAP",
+      usedTokens: overflowWarning.usedTokens,
+      hardCapTokens: overflowWarning.hardCapTokens,
+    });
+  }
+
+  const zones: { A: MemoryZoneAssembly; B: MemoryZoneAssembly; C: MemoryZoneAssembly; D: MemoryZoneAssembly } = {
+    A: {
+      zone: "A",
+      cacheable: true,
+      tokens: zoneATokens,
+      content: zoneAContent,
+      itemIds: ["zone:a:static-rules"],
+    },
+    B: {
+      zone: "B",
+      cacheable: false,
+      tokens: 0,
+      content: "",
+      itemIds: [],
+    },
+    C: {
+      zone: "C",
+      cacheable: false,
+      tokens: l2UsedTokens,
+      content: systemConstraintBlock,
+      itemIds: ["l2:world-ledger", "l2:epistemic"],
+    },
+    D: {
+      zone: "D",
+      cacheable: false,
+      tokens: zoneDTokens,
+      content: zoneDContent,
+      itemIds: ["local:selection-window"],
+    },
+  };
+
+  const budget: MemorySpilloverBudget = {
+    contextWindow: budgetCalc.contextWindow,
+    maxOutputTokens: budgetCalc.maxOutputTokens,
+    h1: budgetCalc.h1,
+    h2: Math.min(budgetCalc.h2, LOCAL_REWRITE_HARD_CAP_MAX),
+    hardCapTokens: localHardCap,
+    budgetRatioCap: budgetCalc.budgetRatioCap,
+    budgetAbsCap: Math.min(budgetCalc.budgetAbsCap, LOCAL_REWRITE_HARD_CAP_MAX),
+    zoneATokens,
+    fixedTokens: l2UsedTokens + zoneDTokens,
+    reserveTokens: 0,
+    poolAfterReserve: Math.max(0, localHardCap - zoneATokens - l2UsedTokens - zoneDTokens),
+    bMin: 0,
+    cMin: 0,
+    dMin: 0,
+    bUsed: 0,
+    cUsed: 0,
+    dUsed: 0,
+    spilloverFromB: 0,
+    spilloverFromD: 0,
+    spilloverTotal: 0,
+    cCap: 0,
+    totalUsed,
+    headroomUnused,
+  };
+
+  const capsules: MemoryContextCapsule[] = [
+    {
+      id: "l2:world-ledger",
+      layer: "L2",
+      label: "L2 选区相关物理状态",
+      tokens: worldTokens,
+      removable: false,
+      included: true,
+      trimmed: false,
+      excludedByUser: false,
+    },
+    {
+      id: "l2:epistemic",
+      layer: "L2",
+      label: "L2 目标角色认知边界",
+      tokens: epistemicTokens,
+      removable: false,
+      included: true,
+      trimmed: false,
+      excludedByUser: false,
+    },
+  ];
+
+  const usagePercent = localHardCap > 0 ? Math.round((totalUsed / localHardCap) * 100) : 100;
+
+  return {
+    targetSeq,
+    contextWindow: budgetCalc.contextWindow,
+    rawWindow20Percent: budgetCalc.rawWindow20Percent,
+    hardCapTokens: localHardCap,
+    usedTokens: totalUsed,
+    usagePercent,
+    overflowWarning,
+    staleArcRanges: [],
+    capsules,
+    systemConstraintBlock,
+    contextBlocksMarkdown: zoneDContent,
+    mode: "local_rewrite",
+    staticZoneVersion,
+    cachePrefixTokens: zoneATokens,
+    zones,
+    budget,
+    dropped: [],
+    retrievalTrace: aliasMatch.trace,
+    warnings,
   };
 }

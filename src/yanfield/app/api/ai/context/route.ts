@@ -15,6 +15,8 @@ interface ContextPreviewBody {
   excludedTagIds?: string[];
   castEntityIds?: string[];
   contextWindow?: number;
+  budgetAbsCap?: number;
+  mode?: "chapter_write" | "local_rewrite";
 }
 
 function parseStringList(raw: unknown): string[] | undefined {
@@ -35,6 +37,10 @@ export const GET = handle(async (req) => {
   const chapterId = params.get("chapterId")?.trim() || null;
   const rawWindow = params.get("contextWindow");
   const contextWindow = rawWindow ? Number(rawWindow) : undefined;
+  const rawAbsCap = params.get("budgetAbsCap");
+  const budgetAbsCap = rawAbsCap ? Number(rawAbsCap) : undefined;
+  const rawMode = params.get("mode");
+  const mode = rawMode === "local_rewrite" ? "local_rewrite" : "chapter_write";
   const assembled = assembleContext({
     novelId,
     chapterId,
@@ -42,6 +48,8 @@ export const GET = handle(async (req) => {
     excludedTagIds: parseQueryList(params, "excludedTagIds"),
     castEntityIds: parseQueryList(params, "castEntityIds"),
     contextWindow: typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : undefined,
+    budgetAbsCap: typeof budgetAbsCap === "number" && Number.isFinite(budgetAbsCap) && budgetAbsCap > 0 ? budgetAbsCap : undefined,
+    mode,
   });
   return Response.json(assembled);
 });
@@ -54,6 +62,10 @@ export const POST = handle(async (req) => {
     typeof body.contextWindow === "number" && Number.isFinite(body.contextWindow) && body.contextWindow > 0
       ? body.contextWindow
       : undefined;
+  const budgetAbsCap =
+    typeof body.budgetAbsCap === "number" && Number.isFinite(body.budgetAbsCap) && body.budgetAbsCap > 0
+      ? body.budgetAbsCap
+      : undefined;
   const assembled = assembleContext({
     novelId: body.novelId,
     chapterId: body.chapterId ?? null,
@@ -63,6 +75,8 @@ export const POST = handle(async (req) => {
     excludedTagIds: parseStringList(body.excludedTagIds),
     castEntityIds: parseStringList(body.castEntityIds),
     contextWindow,
+    budgetAbsCap,
+    mode: body.mode === "local_rewrite" ? "local_rewrite" : "chapter_write",
   });
   return Response.json(assembled);
 });

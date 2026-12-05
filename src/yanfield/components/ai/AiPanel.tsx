@@ -340,6 +340,7 @@ export function AiPanel({
         context: requestContext.context,
         excludedTagIds: panel.excludedTagIds.length > 0 ? panel.excludedTagIds : undefined,
         castEntityIds: panel.task?.castEntityIds?.length ? panel.task.castEntityIds : undefined,
+        mode: panel.task?.mode,
         writingPreset,
       }, {
         signal: controller.signal,
@@ -692,6 +693,13 @@ export function AiPanel({
       />
 
       <div className="shrink-0">
+        {panel.task?.mode === "character_epistemic_rewrite" ? (
+          <div className="mb-1.5 flex items-center gap-1.5 rounded border border-accent/25 bg-accent-soft/60 px-2.5 py-1 text-[10.5px] text-accent">
+            <span className="min-w-0 break-words">
+              {tr("轻量模式（已跳过卷摘要与伏笔，保留角色认知隔离）")}
+            </span>
+          </div>
+        ) : null}
         <ChatComposer
           value={panel.draft}
           onChange={panel.setDraft}

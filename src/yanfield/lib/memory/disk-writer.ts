@@ -7,6 +7,8 @@ import type { DatabaseSync } from "node:sqlite";
 import type {
   Character,
   Location,
+  MemoryAliasEntityType,
+  MemoryAliasRecord,
   MemoryChapterLedgerDiffEntry,
   MemoryChapterLedgerEdgeEntry,
   MemoryChapterLedgerFile,
@@ -438,6 +440,26 @@ export function flushBookLedgerFromDb(novelId: string, db: DatabaseSync): Memory
     edgesByChapter.set(cid, list);
   }
 
+  const aliasRows = db.prepare(`
+    SELECT * FROM entity_aliases
+    ORDER BY entity_type ASC, is_primary DESC, alias_text ASC, id ASC
+  `).all() as Array<Record<string, unknown>>;
+
+  const aliases: MemoryAliasRecord[] = aliasRows.map((row) => ({
+    id: String(row.id),
+    entityType: row.entity_type as MemoryAliasEntityType,
+    entityId: String(row.entity_id),
+    aliasText: String(row.alias_text),
+    charLen: Number(row.char_len),
+    isPrimary: Number(row.is_primary) === 1,
+    isGeneric: Number(row.is_generic) === 1,
+    isStopword: Number(row.is_stopword) === 1,
+    requireCooccurrence: Number(row.require_cooccurrence) === 1,
+    minTriggerLen: Number(row.min_trigger_len),
+    weight: Number(row.weight),
+    createdAt: String(row.created_at),
+  }));
+
   const manifest: MemoryLedgerManifest = {
     version: 1,
     novelId: assertSafeId(novelId, "novelId"),
@@ -447,6 +469,7 @@ export function flushBookLedgerFromDb(novelId: string, db: DatabaseSync): Memory
 
   atomicWriteJsonFile(resolveWithinRoot(ledgerDir, "manifest.json"), manifest);
   atomicWriteJsonFile(resolveWithinRoot(ledgerDir, "entities.json"), entities);
+  atomicWriteJsonFile(resolveWithinRoot(ledgerDir, "aliases.json"), aliases);
   atomicWriteJsonFile(resolveWithinRoot(ledgerDir, "facts.json"), facts);
   atomicWriteJsonFile(resolveWithinRoot(ledgerDir, "hooks.json"), hooks);
   atomicWriteJsonFile(resolveWithinRoot(ledgerDir, "summaries.json"), summaries);
