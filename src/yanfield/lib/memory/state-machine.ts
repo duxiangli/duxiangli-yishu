@@ -652,6 +652,17 @@ export function verifyAndMergeDiff(db: DatabaseSync, input: VerifyDiffInput): Ve
       }
     }
 
+    // 单章重入账时，同步将覆盖该章的既有 verified 级 arc 单元摘要标为 stale（保留原内容供重算对照）
+    db.prepare(`
+      UPDATE summaries
+      SET status = 'stale',
+          updated_at = ?
+      WHERE level = 'arc'
+        AND status = 'verified'
+        AND start_seq <= ?
+        AND end_seq >= ?
+    `).run(now, Number(chapter.seq_order), Number(chapter.seq_order));
+
     db.prepare(`
       UPDATE chapters
       SET state = 'verified',

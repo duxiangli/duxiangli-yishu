@@ -24,6 +24,7 @@ import { AgentPicker } from "./AgentPicker";
 import { AiPanelHeader } from "./AiPanelHeader";
 import { AiPanelMessages } from "./AiPanelMessages";
 import { AiPanelOverlays } from "./AiPanelOverlays";
+import { ArcCompactionCard } from "./ArcCompactionCard";
 import { BalanceIndicator } from "./BalanceIndicator";
 import { ChatComposer } from "./ChatComposer";
 import { ContextCapsuleBar } from "./ContextCapsuleBar";
@@ -120,6 +121,7 @@ export function AiPanel({
   const [diffReviewData, setDiffReviewData] = React.useState<ChapterDiffReviewResponse | null>(null);
   const [extractingMemory, setExtractingMemory] = React.useState(false);
   const [arcHint, setArcHint] = React.useState<{ needed: boolean; startSeq: number; endSeq: number } | null>(null);
+  const [activeArcRange, setActiveArcRange] = React.useState<{ startSeq: number; endSeq: number; isStale?: boolean } | null>(null);
 
   const refreshMemoryDiff = React.useCallback(async () => {
     if (!novelId || !chapterId) {
@@ -590,25 +592,56 @@ export function AiPanel({
         extracting={extractingMemory}
         canExtract={Boolean(chapterId)}
         loading={preview.loading}
+        onOpenArcCompaction={(range) => {
+          setArcHint(null);
+          setActiveArcRange(range);
+        }}
       />
 
       {arcHint?.needed ? (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-accent-soft/60 px-3 py-1.5 text-[11px] text-accent">
-          <span className="min-w-0 truncate">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-accent-soft/60 px-3 py-1.5 text-[11px] text-accent">
+          <span className="min-w-0 flex-1 truncate">
             {tr("第 {start}–{end} 章已全部核验，可归档为 10 章单元摘要", {
               start: arcHint.startSeq,
               end: arcHint.endSeq,
             })}
           </span>
-          <button
-            type="button"
-            onClick={() => setArcHint(null)}
-            aria-label={tr("关闭提示")}
-            className="shrink-0 rounded p-0.5 text-accent/80 hover:bg-surface/60 hover:text-accent"
-          >
-            <X className="size-3" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveArcRange({ startSeq: arcHint.startSeq, endSeq: arcHint.endSeq, isStale: false });
+                setArcHint(null);
+              }}
+              className="rounded border border-accent/35 bg-surface px-2 py-0.5 text-[10.5px] font-medium text-accent transition-colors hover:bg-accent-soft"
+            >
+              {tr("立即归档第 {start}–{end} 章", { start: arcHint.startSeq, end: arcHint.endSeq })}
+            </button>
+            <button
+              type="button"
+              onClick={() => setArcHint(null)}
+              aria-label={tr("关闭提示")}
+              className="shrink-0 rounded p-0.5 text-accent/80 hover:bg-surface/60 hover:text-accent"
+            >
+              <X className="size-3" />
+            </button>
+          </div>
         </div>
+      ) : null}
+
+      {activeArcRange ? (
+        <ArcCompactionCard
+          novelId={novelId}
+          startSeq={activeArcRange.startSeq}
+          endSeq={activeArcRange.endSeq}
+          isStale={activeArcRange.isStale}
+          onClose={() => setActiveArcRange(null)}
+          onConfirmed={() => {
+            setActiveArcRange(null);
+            setArcHint(null);
+            preview.refresh();
+          }}
+        />
       ) : null}
 
       {chapterId && diffReviewData?.diff ? (

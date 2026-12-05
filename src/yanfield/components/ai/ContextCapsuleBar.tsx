@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { AlertTriangle, ChevronDown, ChevronUp, Lock, RotateCcw, Sparkles, X } from "lucide-react";
+import { AlertTriangle, Archive, ChevronDown, ChevronUp, Lock, RotateCcw, Sparkles, X } from "lucide-react";
 import { useT } from "@/lib/i18n";
 import type { AssembledMemoryContext, MemoryContextCapsule } from "@/lib/types";
 import { cn } from "@/lib/ui/cn";
@@ -17,6 +17,7 @@ export interface ContextCapsuleBarProps {
   extracting?: boolean;
   canExtract?: boolean;
   loading?: boolean;
+  onOpenArcCompaction?: (range: { startSeq: number; endSeq: number; isStale?: boolean }) => void;
   className?: string;
 }
 
@@ -42,6 +43,7 @@ export function ContextCapsuleBar({
   extracting = false,
   canExtract = false,
   loading = false,
+  onOpenArcCompaction,
   className,
 }: ContextCapsuleBarProps) {
   const tr = useT();
@@ -188,6 +190,25 @@ export function ContextCapsuleBar({
               <span>{tr("恢复已剔除项")} ({excludedTagIds.length})</span>
             </button>
           ) : null}
+
+          {onOpenArcCompaction && memoryContext.staleArcRanges.length > 0
+            ? memoryContext.staleArcRanges.map((range) => (
+                <button
+                  key={`arc-${range.startSeq}-${range.endSeq}`}
+                  type="button"
+                  onClick={() =>
+                    onOpenArcCompaction({ startSeq: range.startSeq, endSeq: range.endSeq, isStale: true })
+                  }
+                  className="inline-flex items-center gap-1 rounded-full border border-gold/35 bg-gold/15 px-2 py-0.5 text-[10.5px] text-gold transition-colors hover:bg-gold/20"
+                  title={tr("点击展开 10 章单元归档审阅卡")}
+                >
+                  <Archive className="size-2.5" />
+                  <span>
+                    {tr("第 {start}–{end} 章待归档", { start: range.startSeq, end: range.endSeq })}
+                  </span>
+                </button>
+              ))
+            : null}
         </div>
       ) : null}
     </div>

@@ -256,3 +256,45 @@ export function toProposedHookOpInput(hookOp: ExtractionHookOp): ProposedHookOpI
     description: hookOp.evidence,
   };
 }
+
+/* ============================================================================
+ * P3-1 每 10 章 Arc 单元归档汇总 Zod v4 契约
+ * ============================================================================ */
+
+export const arcSummaryProposalSchema = z.object({
+  arc_title: z.string().trim().min(2).max(32),
+  summary_text: z.string().trim().min(120).max(900),
+  key_turning_points: z.array(z.string().trim().min(4).max(120)).min(2).max(6),
+  carry_over_hooks: z.array(z.string().trim().min(2).max(120)).max(10).default([]),
+});
+
+export type ArcSummaryProposal = z.infer<typeof arcSummaryProposalSchema>;
+
+export function parseArcSummaryProposal(input: unknown): ArcSummaryProposal {
+  const parsed = arcSummaryProposalSchema.safeParse(input);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const loc = issue?.path?.length ? issue.path.join(".") : "root";
+    throw new Error(`Invalid arc summary proposal at ${loc}: ${issue?.message ?? "validation failed"}`);
+  }
+  return parsed.data;
+}
+
+/**
+ * 将作者确认的 Arc 提案格式化为紧凑确定性纯文本，供 L3 `l3:arcs` 直接装配。
+ */
+export function formatArcSummaryContent(
+  startSeq: number,
+  endSeq: number,
+  proposal: ArcSummaryProposal,
+): string {
+  const lines = [
+    `【第 ${startSeq}–${endSeq} 章｜${proposal.arc_title}】`,
+    proposal.summary_text.trim(),
+    `关键节点：${proposal.key_turning_points.map((p) => p.trim()).join("；")}`,
+  ];
+  if (proposal.carry_over_hooks.length > 0) {
+    lines.push(`未收伏笔：${proposal.carry_over_hooks.map((h) => h.trim()).join("；")}`);
+  }
+  return lines.join("\n");
+}
