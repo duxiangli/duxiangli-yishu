@@ -277,6 +277,7 @@ export interface MemoryRebuildReport {
   rebuiltDiffs: number;
   rebuiltEdges: number;
   rebuiltAliases?: number;
+  rebuiltExtractionRuns?: number;
   ftsRowCount: number;
   externalEditedCount: number;
   externalEditedChapterIds: string[];
@@ -319,6 +320,41 @@ export interface MemoryContextOverflowWarning {
   severity: "critical";
   usedTokens: number;
   hardCapTokens: number;
+}
+
+export type MemoryExtractionRunStatus = "running" | "succeeded" | "failed" | "superseded";
+
+export interface MemoryExtractionRunRecord {
+  id: string;
+  chapterId: string;
+  contentHash: string;
+  promptVersion: string;
+  model: string;
+  status: MemoryExtractionRunStatus;
+  tokensIn: number | null;
+  tokensOut: number | null;
+  reviewDurationMs: number | null;
+  error: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export type MemoryRiskLevel = "high" | "medium" | "low";
+
+export interface MemoryEvidencePosition {
+  start: number;
+  end: number;
+  paragraphIndex: number;
+}
+
+export interface MemoryEvidenceAnchor {
+  quote: string;
+  paragraph_index?: number;
+  context_before?: string;
+  evidenceStart?: number;
+  evidenceEnd?: number;
+  candidateOffsets?: MemoryEvidencePosition[];
+  ambiguous?: boolean;
 }
 
 export type MemoryAliasEntityType = MemoryEntityType | "setting";

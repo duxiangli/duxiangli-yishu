@@ -123,13 +123,37 @@ export function parseEntityOpsJson(raw: string): MemoryEntityOp[] {
 
 export const NEW_FACT_REF_RE = /^NEW_FACT_[1-9]\d*$/;
 
+export const evidenceAnchorSchema = z.object({
+  quote: z.string().trim().min(1).max(300),
+  paragraph_index: z.number().int().min(0).optional(),
+  context_before: z.string().max(120).optional(),
+  evidenceStart: z.number().int().min(0).optional(),
+  evidenceEnd: z.number().int().min(0).optional(),
+  candidateOffsets: z
+    .array(z.object({ start: z.number().int().min(0), end: z.number().int().min(0), paragraphIndex: z.number().int().min(0) }))
+    .optional(),
+  ambiguous: z.boolean().optional(),
+});
+
+export const riskLevelSchema = z.enum(["high", "medium", "low"]);
+
 export const proposedNewFactSchema = z.object({
+  local_id: z.string().min(1).optional(),
+  depends_on: z.array(z.string().min(1)).optional(),
+  confidence_score: z.number().min(0).max(1).optional(),
+  risk: riskLevelSchema.optional(),
+  evidence_anchor: evidenceAnchorSchema.optional(),
   temp_key: z.string().regex(NEW_FACT_REF_RE),
   summary: z.string().trim().min(4).max(120),
   is_secret: z.boolean(),
 });
 
 export const extractionEntityOpSchema = z.object({
+  local_id: z.string().min(1).optional(),
+  depends_on: z.array(z.string().min(1)).optional(),
+  confidence_score: z.number().min(0).max(1).optional(),
+  risk: riskLevelSchema.optional(),
+  evidence_anchor: evidenceAnchorSchema.optional(),
   op: z.enum(["set", "unset", "add_item", "remove_item"]),
   entity_id: z.string().min(1),
   field: z.string().trim().min(1).max(64),
@@ -139,6 +163,11 @@ export const extractionEntityOpSchema = z.object({
 });
 
 export const extractionKnowledgeEdgeSchema = z.object({
+  local_id: z.string().min(1).optional(),
+  depends_on: z.array(z.string().min(1)).optional(),
+  confidence_score: z.number().min(0).max(1).optional(),
+  risk: riskLevelSchema.optional(),
+  evidence_anchor: evidenceAnchorSchema.optional(),
   character_id: z.string().min(1),
   fact_ref: z.string().min(1),
   source_type: z.enum(["initial", "witnessed", "heard", "deduced", "document"]),
@@ -149,6 +178,11 @@ export const extractionKnowledgeEdgeSchema = z.object({
 
 export const extractionHookOpSchema = z.discriminatedUnion("op", [
   z.object({
+    local_id: z.string().min(1).optional(),
+    depends_on: z.array(z.string().min(1)).optional(),
+    confidence_score: z.number().min(0).max(1).optional(),
+    risk: riskLevelSchema.optional(),
+    evidence_anchor: evidenceAnchorSchema.optional(),
     op: z.literal("plant"),
     title: z.string().trim().min(1).max(120),
     description: z.string().trim().min(2).max(200),
@@ -157,16 +191,31 @@ export const extractionHookOpSchema = z.discriminatedUnion("op", [
     entity_ids: z.array(z.string().min(1)).default([]),
   }),
   z.object({
+    local_id: z.string().min(1).optional(),
+    depends_on: z.array(z.string().min(1)).optional(),
+    confidence_score: z.number().min(0).max(1).optional(),
+    risk: riskLevelSchema.optional(),
+    evidence_anchor: evidenceAnchorSchema.optional(),
     op: z.literal("trigger"),
     hook_id: z.string().min(1),
     evidence: z.string().trim().min(1).max(200),
   }),
   z.object({
+    local_id: z.string().min(1).optional(),
+    depends_on: z.array(z.string().min(1)).optional(),
+    confidence_score: z.number().min(0).max(1).optional(),
+    risk: riskLevelSchema.optional(),
+    evidence_anchor: evidenceAnchorSchema.optional(),
     op: z.literal("close"),
     hook_id: z.string().min(1),
     evidence: z.string().trim().min(1).max(200),
   }),
   z.object({
+    local_id: z.string().min(1).optional(),
+    depends_on: z.array(z.string().min(1)).optional(),
+    confidence_score: z.number().min(0).max(1).optional(),
+    risk: riskLevelSchema.optional(),
+    evidence_anchor: evidenceAnchorSchema.optional(),
     op: z.literal("abandon"),
     hook_id: z.string().min(1),
     evidence: z.string().trim().min(1).max(200),

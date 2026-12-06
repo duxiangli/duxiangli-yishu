@@ -92,6 +92,7 @@ const FORBIDDEN_BROWSER_FILES = new Set([
   path.join(yanfieldRoot, "lib", "memory", "context-builder.ts"),
   path.join(yanfieldRoot, "lib", "memory", "db.ts"),
   path.join(yanfieldRoot, "lib", "memory", "disk-writer.ts"),
+  path.join(yanfieldRoot, "lib", "memory", "extraction-guards.ts"),
   path.join(yanfieldRoot, "lib", "memory", "extractor.ts"),
   path.join(yanfieldRoot, "lib", "memory", "fs-safe.ts"),
   path.join(yanfieldRoot, "lib", "memory", "ledger.ts"),

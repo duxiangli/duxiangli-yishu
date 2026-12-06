@@ -274,5 +274,30 @@ CREATE INDEX IF NOT EXISTS idx_alias_lookup ON entity_aliases(alias_text);
 CREATE INDEX IF NOT EXISTS idx_alias_short ON entity_aliases(char_len, alias_text)
     WHERE char_len <= 2 AND is_stopword = 0;
 
+-- ============================================================================
+-- 10. 抽取运行幂等与审阅耗时遥测表（P4-2 增量表，部分唯一索引确保失败不挡重试）
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS extraction_runs (
+    id                 TEXT PRIMARY KEY,
+    chapter_id         TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+    content_hash       TEXT NOT NULL,
+    prompt_version     TEXT NOT NULL,
+    model              TEXT NOT NULL,
+    status             TEXT NOT NULL
+                       CHECK (status IN ('running','succeeded','failed','superseded')),
+    tokens_in          INTEGER,
+    tokens_out         INTEGER,
+    review_duration_ms INTEGER,
+    error              TEXT,
+    started_at         TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at        TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_extraction_runs_chapter
+    ON extraction_runs(chapter_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_extraction_runs_idem
+    ON extraction_runs(chapter_id, content_hash, prompt_version)
+    WHERE status IN ('running','succeeded');
+
 COMMIT;
 `.trim();

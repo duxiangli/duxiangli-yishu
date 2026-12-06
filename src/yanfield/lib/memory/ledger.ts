@@ -32,6 +32,7 @@ import type {
   MemoryChapterState,
   MemoryEntityRecord,
   MemoryEntityType,
+  MemoryExtractionRunRecord,
   MemoryFactRecord,
   MemoryLedgerHookEntry,
   MemoryLedgerManifest,
@@ -90,7 +91,7 @@ export {
 const MAX_BACKUP_MEMORY_FILES = 20_000;
 const MAX_BACKUP_MEMORY_FILE_BYTES = 5 * 1024 * 1024;
 export const ALLOWED_MEMORY_BACKUP_PATH_RE =
-  /^(?:chapters\/[A-Za-z0-9_.-]+\.md|bible\/[A-Za-z0-9_.-]+\.md|ledger\/(?:manifest|entities|aliases|facts|hooks|summaries)\.json|ledger\/diffs\/[A-Za-z0-9_-]+\.json)$/;
+  /^(?:chapters\/[A-Za-z0-9_.-]+\.md|bible\/[A-Za-z0-9_.-]+\.md|ledger\/(?:manifest|entities|aliases|facts|hooks|summaries|extraction_runs)\.json|ledger\/diffs\/[A-Za-z0-9_-]+\.json)$/;
 
 function sha256HexUtf8(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -324,6 +325,7 @@ export function rebuildBookMemoryFromDisk(
   let rebuiltSummaries = 0;
   let rebuiltDiffs = 0;
   let rebuiltEdges = 0;
+  let rebuiltExtractionRuns = 0;
 
   memoryTx(db, () => {
     const insertChap = db.prepare(`
@@ -522,6 +524,34 @@ export function rebuildBookMemoryFromDisk(
       rebuiltSummaries += 1;
     }
 
+    const ledgerExtractionRuns =
+      readOptionalJsonFile<MemoryExtractionRunRecord[]>(resolveWithinRoot(ledgerDir, "extraction_runs.json")) ?? [];
+    const insertRunStmt = db.prepare(`
+      INSERT OR IGNORE INTO extraction_runs (
+        id, chapter_id, content_hash, prompt_version, model, status,
+        tokens_in, tokens_out, review_duration_ms, error, started_at, finished_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const runRow of ledgerExtractionRuns) {
+      if (!liveSeqByChapter.has(runRow.chapterId)) continue;
+      const res = insertRunStmt.run(
+        runRow.id,
+        runRow.chapterId,
+        runRow.contentHash,
+        runRow.promptVersion,
+        runRow.model,
+        runRow.status,
+        runRow.tokensIn ?? null,
+        runRow.tokensOut ?? null,
+        runRow.reviewDurationMs ?? null,
+        runRow.error ?? null,
+        runRow.startedAt ?? now,
+        runRow.finishedAt ?? null,
+      );
+      if (Number(res.changes) > 0) rebuiltExtractionRuns += 1;
+    }
+
     // 5. 逐章重放 ledger/diffs/<chapterId>.json 并检测磁盘外部编辑
     const insertDiffStmt = db.prepare(`
       INSERT INTO chapter_diffs (
@@ -711,6 +741,7 @@ export function rebuildBookMemoryFromDisk(
     rebuiltSummaries,
     rebuiltDiffs,
     rebuiltEdges,
+    rebuiltExtractionRuns,
     ftsRowCount,
     externalEditedCount: externalEditedChapterIds.length,
     externalEditedChapterIds,
@@ -885,6 +916,11 @@ export function remapMemoryBookBackup(
       for (const hook of JSON.parse(file.content) as MemoryLedgerHookEntry[]) ensureMappedId(hook.id, "hook");
     } else if (rel === "ledger/summaries.json") {
       for (const sum of JSON.parse(file.content) as MemorySummaryRecord[]) ensureMappedId(sum.id, "sum");
+    } else if (rel === "ledger/extraction_runs.json") {
+      for (const runRow of JSON.parse(file.content) as MemoryExtractionRunRecord[]) {
+        ensureMappedId(runRow.id, "erun");
+        ensureMappedId(runRow.chapterId, "ch");
+      }
     } else if (rel.startsWith("ledger/diffs/") && rel.endsWith(".json")) {
       const parsed = JSON.parse(file.content) as MemoryChapterLedgerFile;
       ensureMappedId(parsed.chapterId, "ch");
@@ -975,6 +1011,14 @@ export function remapMemoryBookBackup(
         ...sum,
         id: assertSafeId(mapId(sum.id), "summaryId"),
         chapterId: sum.chapterId ? mapId(sum.chapterId) : null,
+      }));
+      content = `${JSON.stringify(mapped, null, 2)}\n`;
+    } else if (rel === "ledger/extraction_runs.json") {
+      const parsed = JSON.parse(content) as MemoryExtractionRunRecord[];
+      const mapped = parsed.map((runRow) => ({
+        ...runRow,
+        id: assertSafeId(mapId(runRow.id), "runId"),
+        chapterId: assertSafeId(mapId(runRow.chapterId), "chapterId"),
       }));
       content = `${JSON.stringify(mapped, null, 2)}\n`;
     } else if (rel.startsWith("ledger/diffs/") && rel.endsWith(".json")) {

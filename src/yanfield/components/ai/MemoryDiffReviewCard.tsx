@@ -14,11 +14,22 @@ import {
 } from "lucide-react";
 import { ApiError, apiDelete, apiPost } from "@/lib/client/api";
 import { useT } from "@/lib/i18n";
-import type { MemoryHookPriority, MemoryKnowledgeConfidence, MemoryKnowledgeSourceType } from "@/lib/types";
+import type {
+  MemoryEvidenceAnchor,
+  MemoryHookPriority,
+  MemoryKnowledgeConfidence,
+  MemoryKnowledgeSourceType,
+  MemoryRiskLevel,
+} from "@/lib/types";
 import { cn } from "@/lib/ui/cn";
 import { Button, useToast } from "@/components/ui/kit";
 
 export interface ReviewEntityOp {
+  local_id?: string;
+  depends_on?: string[];
+  confidence_score?: number;
+  risk?: MemoryRiskLevel;
+  evidence_anchor?: MemoryEvidenceAnchor;
   op: "set" | "unset" | "add_item" | "remove_item";
   entity_id: string;
   field: string;
@@ -28,12 +39,22 @@ export interface ReviewEntityOp {
 }
 
 export interface ReviewNewFact {
+  local_id?: string;
+  depends_on?: string[];
+  confidence_score?: number;
+  risk?: MemoryRiskLevel;
+  evidence_anchor?: MemoryEvidenceAnchor;
   temp_key: string;
   summary: string;
   is_secret: boolean;
 }
 
 export interface ReviewKnowledgeEdge {
+  local_id?: string;
+  depends_on?: string[];
+  confidence_score?: number;
+  risk?: MemoryRiskLevel;
+  evidence_anchor?: MemoryEvidenceAnchor;
   character_id: string;
   fact_ref: string;
   source_type: MemoryKnowledgeSourceType;
@@ -44,6 +65,11 @@ export interface ReviewKnowledgeEdge {
 
 export type ReviewHookOp =
   | {
+      local_id?: string;
+      depends_on?: string[];
+      confidence_score?: number;
+      risk?: MemoryRiskLevel;
+      evidence_anchor?: MemoryEvidenceAnchor;
       op: "plant";
       title: string;
       description: string;
@@ -52,6 +78,11 @@ export type ReviewHookOp =
       entity_ids: string[];
     }
   | {
+      local_id?: string;
+      depends_on?: string[];
+      confidence_score?: number;
+      risk?: MemoryRiskLevel;
+      evidence_anchor?: MemoryEvidenceAnchor;
       op: "trigger" | "close" | "abandon";
       hook_id: string;
       evidence: string;
@@ -131,6 +162,8 @@ export function MemoryDiffReviewCard({
   const [submitting, setSubmitting] = React.useState(false);
   const [rejecting, setRejecting] = React.useState(false);
   const [staleTriggered, setStaleTriggered] = React.useState(false);
+  const [ambiguousIdx, setAmbiguousIdx] = React.useState<Record<string, number>>({});
+  const openedAtRef = React.useRef<number>(Date.now());
 
   // 可编辑状态（随 diff.id 重置）
   const [useTimeCursor, setUseTimeCursor] = React.useState(true);
@@ -145,6 +178,8 @@ export function MemoryDiffReviewCard({
     if (!diff) return;
     const p = diff.proposal;
     setStaleTriggered(diff.isStale);
+    setAmbiguousIdx({});
+    openedAtRef.current = Date.now();
     setUseTimeCursor(Boolean(p.time_cursor_delta));
     setTimeCursor(p.time_cursor_delta ?? "");
     setOpsState(p.entity_ops.map((item) => ({ checked: true, item: { ...item } })));
@@ -205,6 +240,7 @@ export function MemoryDiffReviewCard({
         knowledge_edges: selectedEdges,
         hook_ops: selectedHooks,
         summary_200: summaryText.trim(),
+        reviewDurationMs: Math.max(0, Date.now() - openedAtRef.current),
       });
 
       toast({ title: tr("记忆变更已合并入账"), tone: "success" });
@@ -246,6 +282,98 @@ export function MemoryDiffReviewCard({
     } finally {
       setRejecting(false);
     }
+  };
+
+  const jumpToEvidenceQuote = (quote: string, matchIndex = 0) => {
+    const clean = quote.trim();
+    if (!clean || typeof document === "undefined") return;
+    const editorRoot = document.querySelector(".ProseMirror");
+    if (!editorRoot) return;
+    const walker = document.createTreeWalker(editorRoot, NodeFilter.SHOW_TEXT);
+    const hits: Array<{ node: Text; offset: number }> = [];
+    let current = walker.nextNode();
+    while (current) {
+      const textNode = current as Text;
+      const val = textNode.nodeValue ?? "";
+      let pos = val.indexOf(clean);
+      while (pos >= 0) {
+        hits.push({ node: textNode, offset: pos });
+        pos = val.indexOf(clean, pos + 1);
+      }
+      current = walker.nextNode();
+    }
+    const targetHit = hits[matchIndex % Math.max(1, hits.length)];
+    if (!targetHit) return;
+    try {
+      const range = document.createRange();
+      range.setStart(targetHit.node, targetHit.offset);
+      range.setEnd(targetHit.node, Math.min(targetHit.node.length, targetHit.offset + clean.length));
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+      targetHit.node.parentElement?.scrollIntoView({ behavior: "smooth", block: "center" });
+    } catch {
+      /* ignore non-focusable DOM range */
+    }
+  };
+
+  const highRiskCount =
+    edgesState.length + opsState.filter((o) => o.item.risk === "high").length;
+
+  const approveLowRiskOnly = () => {
+    setOpsState((prev) => prev.map((r) => (r.item.risk === "low" ? { ...r, checked: true } : r)));
+    setFactsState((prev) => prev.map((r) => (r.item.risk === "low" ? { ...r, checked: true } : r)));
+  };
+
+  const renderRiskAndConfidenceBadges = (risk?: MemoryRiskLevel, conf?: number) => (
+    <>
+      {risk === "high" ? (
+        <span className="inline-flex items-center rounded border border-danger/35 bg-danger/15 px-1.5 py-0.5 text-[10px] font-semibold text-danger">
+          {tr("高风险·需逐条确认")}
+        </span>
+      ) : risk === "low" && (conf ?? 0.85) >= 0.9 ? (
+        <span className="inline-flex items-center rounded border border-jade/35 bg-jade/15 px-1.5 py-0.5 text-[10px] text-jade">
+          {tr("高置信建议通过")}
+        </span>
+      ) : null}
+      {typeof conf === "number" && conf < 0.7 ? (
+        <span className="inline-flex items-center rounded border border-gold/35 bg-gold/15 px-1.5 py-0.5 text-[10px] text-gold">
+          {tr("低置信度")} ({Math.round(conf * 100)}%)
+        </span>
+      ) : null}
+    </>
+  );
+
+  const renderEvidenceJump = (key: string, quote?: string, anchor?: MemoryEvidenceAnchor) => {
+    const displayQuote = anchor?.quote ?? quote ?? "";
+    if (!displayQuote) return null;
+    const total = anchor?.candidateOffsets?.length ?? 1;
+    const curIdx = ambiguousIdx[key] ?? 0;
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-ink-4">
+        <button
+          type="button"
+          onClick={() => jumpToEvidenceQuote(displayQuote, curIdx)}
+          className="inline-flex max-w-full items-center gap-1 rounded border border-line/80 bg-surface-2/70 px-1.5 py-0.5 text-left text-[10px] text-ink-2 transition-colors hover:border-accent/40 hover:text-accent"
+          title={tr("点击跳转并高亮原文依据")}
+        >
+          <span className="truncate">{tr("依据：")}{displayQuote}</span>
+        </button>
+        {anchor?.ambiguous && total > 1 ? (
+          <button
+            type="button"
+            onClick={() => {
+              const next = (curIdx + 1) % total;
+              setAmbiguousIdx((prev) => ({ ...prev, [key]: next }));
+              jumpToEvidenceQuote(displayQuote, next);
+            }}
+            className="inline-flex shrink-0 items-center rounded border border-gold/35 bg-gold/15 px-1.5 py-0.5 text-[10px] text-gold hover:bg-gold/20"
+          >
+            {tr("下一处匹配 ({current}/{total})", { current: curIdx + 1, total })}
+          </button>
+        ) : null}
+      </div>
+    );
   };
 
   const confidenceBadge = (confidence: MemoryKnowledgeConfidence) => {
@@ -469,10 +597,27 @@ export function MemoryDiffReviewCard({
             </div>
           ) : null}
 
-          {/* 3b. 角色认知边（含悬空 NEW_FACT_n 联动拦截） */}
+          {/* 3b. 角色认知边（高风险置顶，禁批量通过，含悬空 NEW_FACT_n 联动拦截） */}
           {edgesState.length > 0 ? (
             <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-ink-2">{tr("角色认知变化")} ({edgesState.length})</div>
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-danger">
+                  <ShieldAlert className="size-3.5 shrink-0" />
+                  <span>{tr("角色认知变化")} ({edgesState.length})</span>
+                  {highRiskCount > 0 ? (
+                    <span className="rounded bg-danger/15 px-1.5 py-0.5 text-[10px] text-danger">
+                      {tr("高风险禁批量通过")}
+                    </span>
+                  ) : null}
+                </div>
+                <button
+                  type="button"
+                  onClick={approveLowRiskOnly}
+                  className="text-[10px] text-accent hover:underline"
+                >
+                  {tr("仅批量勾选低风险项")}
+                </button>
+              </div>
               <div className="space-y-1.5">
                 {edgesState.map((row, idx) => {
                   const dangling = isEdgeDangling(row.item);
@@ -506,14 +651,13 @@ export function MemoryDiffReviewCard({
                               {entityNameById.get(row.item.character_id) ?? row.item.character_id}
                             </span>
                             {confidenceBadge(row.item.confidence)}
+                            {renderRiskAndConfidenceBadges("high", row.item.confidence_score)}
                             <span className="rounded bg-surface-2 px-1 py-0.5 text-[10px] text-ink-3">
                               {row.item.source_type}
                             </span>
                           </div>
                           <div className="break-words text-ink-2">{factLabel}</div>
-                          <div className="break-words text-[10.5px] text-ink-4">
-                            {tr("依据：")}{row.item.evidence_excerpt}
-                          </div>
+                          {renderEvidenceJump(`edge-${idx}`, row.item.evidence_excerpt, row.item.evidence_anchor)}
                           {dangling ? (
                             <div className="text-[10.5px] font-medium text-danger">
                               {tr("依赖的新事实已取消勾选，已自动禁用")}

@@ -11,6 +11,8 @@ const extractBodySchema = z.object({
   chapterId: z.string().min(1),
   trigger: z.enum(["manual", "auto_switch", "finalize"]).optional().default("manual"),
   minCharDeltaOverride: z.number().int().min(50).max(2000).optional(),
+  force: z.boolean().optional(),
+  forceReextract: z.boolean().optional(),
 });
 
 export async function POST(request: Request) {
@@ -22,6 +24,7 @@ export async function POST(request: Request) {
       chapterId: body.chapterId,
       trigger: body.trigger,
       minCharDeltaOverride: body.minCharDeltaOverride,
+      force: body.force ?? body.forceReextract ?? false,
       signal: request.signal,
     });
     return NextResponse.json(result);

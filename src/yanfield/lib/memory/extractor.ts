@@ -24,6 +24,11 @@ import type {
 import { uid } from "@/lib/ui/cn";
 import { getBookMemoryDb, hasBookMemoryDb, memoryTx } from "./db";
 import { flushBookLedgerFromDb } from "./disk-writer";
+import {
+  checkSummaryUnregisteredTerms,
+  classifyItemRisk,
+} from "./extraction-guards";
+import { locateEvidenceQuote } from "./normalize";
 import { queryCharacterEpistemic, queryRelevantHooks, replayWorldState } from "./replay";
 import {
   getMemoryChapter,
@@ -55,6 +60,7 @@ import {
 } from "./state-machine";
 
 export type ExtractionTrigger = "manual" | "auto_switch" | "finalize";
+export const EXTRACTION_PROMPT_VERSION = "p4-2-v1";
 
 export class MemoryApiError extends Error {
   readonly status: number;
@@ -441,6 +447,7 @@ export interface SanitizedExtractionResult {
 export function sanitizeExtractionProposal(
   db: DatabaseSync,
   rawProposal: ExtractionDiffProposal,
+  chapterBodyText?: string,
 ): SanitizedExtractionResult {
   const warnings: string[] = [];
 
@@ -454,6 +461,50 @@ export function sanitizeExtractionProposal(
     (db.prepare("SELECT id FROM hooks").all() as Array<{ id: string }>).map((r) => r.id),
   );
 
+  const resolveEvidence = (
+    localLabel: string,
+    explicitAnchor: { quote: string; paragraph_index?: number; context_before?: string } | undefined,
+    fallbackQuote: string | undefined,
+  ) => {
+    if (!chapterBodyText) return { ok: true as const, anchor: explicitAnchor };
+    if (explicitAnchor) {
+      const loc = locateEvidenceQuote(chapterBodyText, explicitAnchor);
+      if (!loc.found) {
+        warnings.push(`R8_QUOTE_NOT_FOUND(${localLabel}): 证据引文未在归一化正文中找到，已拦截`);
+        return { ok: false as const, anchor: undefined };
+      }
+      if (loc.ambiguous) {
+        warnings.push(`EVIDENCE_AMBIGUOUS(${localLabel}): 证据引文在正文出现 ${loc.positions.length} 处`);
+      }
+      return {
+        ok: true as const,
+        anchor: {
+          ...explicitAnchor,
+          evidenceStart: loc.start,
+          evidenceEnd: loc.end,
+          candidateOffsets: loc.positions,
+          ambiguous: loc.ambiguous,
+        },
+      };
+    }
+    if (fallbackQuote) {
+      const loc = locateEvidenceQuote(chapterBodyText, { quote: fallbackQuote });
+      if (loc.found) {
+        return {
+          ok: true as const,
+          anchor: {
+            quote: fallbackQuote,
+            evidenceStart: loc.start,
+            evidenceEnd: loc.end,
+            candidateOffsets: loc.positions,
+            ambiguous: loc.ambiguous,
+          },
+        };
+      }
+    }
+    return { ok: true as const, anchor: undefined };
+  };
+
   const touchedEntityIds: string[] = [];
   for (const id of rawProposal.touched_entity_ids) {
     if (validEntityIds.has(id)) {
@@ -464,36 +515,54 @@ export function sanitizeExtractionProposal(
   }
 
   const entityOps: ExtractionEntityOp[] = [];
-  for (const op of rawProposal.entity_ops) {
+  rawProposal.entity_ops.forEach((op, idx) => {
     if (!validEntityIds.has(op.entity_id)) {
       warnings.push(`已忽略无效实体变更 entity_ops.entity_id: ${op.entity_id}`);
-      continue;
+      return;
     }
-    entityOps.push(op);
+    const ev = resolveEvidence(op.local_id ?? `entity_op_${idx + 1}`, op.evidence_anchor, op.evidence);
+    if (!ev.ok) return;
+    entityOps.push({
+      ...op,
+      local_id: op.local_id ?? `op_${idx + 1}`,
+      risk: op.risk ?? classifyItemRisk("state_diff", op as unknown as Record<string, unknown>),
+      confidence_score: op.confidence_score ?? 0.85,
+      ...(ev.anchor ? { evidence_anchor: ev.anchor } : {}),
+    });
     if (!touchedEntityIds.includes(op.entity_id)) touchedEntityIds.push(op.entity_id);
-  }
+  });
 
   const seenTempKeys = new Set<string>();
   const newFacts: ProposedNewFact[] = [];
-  for (const nf of rawProposal.new_facts) {
+  rawProposal.new_facts.forEach((nf, idx) => {
     if (seenTempKeys.has(nf.temp_key)) {
       warnings.push(`已忽略重复新事实临时键 new_facts.temp_key: ${nf.temp_key}`);
-      continue;
+      return;
     }
+    const ev = resolveEvidence(nf.local_id ?? nf.temp_key, nf.evidence_anchor, undefined);
+    if (!ev.ok) return;
     seenTempKeys.add(nf.temp_key);
-    newFacts.push(nf);
-  }
+    newFacts.push({
+      ...nf,
+      local_id: nf.local_id ?? nf.temp_key,
+      risk: nf.risk ?? classifyItemRisk("new_fact", nf as unknown as Record<string, unknown>),
+      confidence_score: nf.confidence_score ?? 0.85,
+      ...(ev.anchor ? { evidence_anchor: ev.anchor } : {}),
+    });
+  });
 
   const knowledgeEdges: ExtractionKnowledgeEdge[] = [];
-  for (const edge of rawProposal.knowledge_edges) {
+  rawProposal.knowledge_edges.forEach((edge, idx) => {
     if (!validEntityIds.has(edge.character_id)) {
       warnings.push(`已忽略无效角色引用 knowledge_edges.character_id: ${edge.character_id}`);
-      continue;
+      return;
     }
     if (!validFactIds.has(edge.fact_ref) && !seenTempKeys.has(edge.fact_ref)) {
       warnings.push(`已忽略无效事实引用 knowledge_edges.fact_ref: ${edge.fact_ref}`);
-      continue;
+      return;
     }
+    const ev = resolveEvidence(edge.local_id ?? `edge_${idx + 1}`, edge.evidence_anchor, edge.evidence_excerpt);
+    if (!ev.ok) return;
     let sourceEntityId = edge.source_entity_id ?? null;
     if (sourceEntityId && !validEntityIds.has(sourceEntityId)) {
       warnings.push(`已清空无效消息来源实体 knowledge_edges.source_entity_id: ${sourceEntityId}`);
@@ -501,26 +570,52 @@ export function sanitizeExtractionProposal(
     }
     knowledgeEdges.push({
       ...edge,
+      local_id: edge.local_id ?? `edge_${idx + 1}`,
+      risk: "high",
+      confidence_score: edge.confidence_score ?? 0.85,
       source_entity_id: sourceEntityId,
+      ...(ev.anchor ? { evidence_anchor: ev.anchor } : {}),
     });
-  }
+  });
 
   const hookOps: ExtractionHookOp[] = [];
-  for (const hookOp of rawProposal.hook_ops) {
+  rawProposal.hook_ops.forEach((hookOp, idx) => {
     if (hookOp.op === "plant") {
+      const ev = resolveEvidence(hookOp.local_id ?? `hook_${idx + 1}`, hookOp.evidence_anchor, undefined);
+      if (!ev.ok) return;
       const validLinks = hookOp.entity_ids.filter((id) => {
         if (validEntityIds.has(id)) return true;
         warnings.push(`已忽略伏笔无效实体引用 hook_ops.entity_ids: ${id}`);
         return false;
       });
-      hookOps.push({ ...hookOp, entity_ids: validLinks });
+      hookOps.push({
+        ...hookOp,
+        local_id: hookOp.local_id ?? `hook_${idx + 1}`,
+        risk: hookOp.risk ?? "medium",
+        confidence_score: hookOp.confidence_score ?? 0.85,
+        entity_ids: validLinks,
+        ...(ev.anchor ? { evidence_anchor: ev.anchor } : {}),
+      });
     } else {
       if (!validHookIds.has(hookOp.hook_id)) {
         warnings.push(`已忽略无效伏笔引用 hook_ops.hook_id: ${hookOp.hook_id}`);
-        continue;
+        return;
       }
-      hookOps.push(hookOp);
+      const ev = resolveEvidence(hookOp.local_id ?? `hook_${idx + 1}`, hookOp.evidence_anchor, hookOp.evidence);
+      if (!ev.ok) return;
+      hookOps.push({
+        ...hookOp,
+        local_id: hookOp.local_id ?? `hook_${idx + 1}`,
+        risk: hookOp.risk ?? "medium",
+        confidence_score: hookOp.confidence_score ?? 0.85,
+        ...(ev.anchor ? { evidence_anchor: ev.anchor } : {}),
+      });
     }
+  });
+
+  const unregisteredSummaryTerms = checkSummaryUnregisteredTerms(db, rawProposal.proposed_summary_200);
+  if (unregisteredSummaryTerms.length > 0) {
+    warnings.push(`R9_UNREGISTERED_SUMMARY_TERMS: ${unregisteredSummaryTerms.join("、")}`);
   }
 
   return {
@@ -542,6 +637,7 @@ export interface ExtractChapterMemoryInput {
   trigger?: ExtractionTrigger;
   signal?: AbortSignal;
   minCharDeltaOverride?: number;
+  force?: boolean;
 }
 
 export type ExtractChapterMemoryResult =
@@ -554,6 +650,8 @@ export type ExtractChapterMemoryResult =
     }
   | {
       skipped: false;
+      reusedRun?: boolean;
+      extractionRunId?: string;
       diffId: string;
       diffVersion: number;
       chapterId: string;
@@ -592,6 +690,58 @@ export async function extractChapterMemoryDiff(
   }
 
   const db = getBookMemoryDb(input.novelId);
+  const currentChapRow = db
+    .prepare("SELECT content_hash FROM chapters WHERE id = ?")
+    .get(input.chapterId) as { content_hash: string } | undefined;
+  const currentContentHash = currentChapRow?.content_hash ?? "";
+
+  if (!input.force && currentContentHash) {
+    const existingRun = db
+      .prepare(
+        `SELECT id FROM extraction_runs
+         WHERE chapter_id = ? AND content_hash = ? AND prompt_version = ? AND status = 'succeeded'
+         LIMIT 1`,
+      )
+      .get(input.chapterId, currentContentHash, EXTRACTION_PROMPT_VERSION) as { id: string } | undefined;
+    if (existingRun) {
+      const existingDiff = db
+        .prepare(
+          `SELECT id, diff_version, raw_llm_output_json
+           FROM chapter_diffs
+           WHERE chapter_id = ? AND source_content_hash = ? AND status IN ('proposed', 'verified')
+           ORDER BY diff_version DESC LIMIT 1`,
+        )
+        .get(input.chapterId, currentContentHash) as
+        | { id: string; diff_version: number; raw_llm_output_json: string | null }
+        | undefined;
+      if (existingDiff) {
+        let parsedRaw: Record<string, unknown> = {};
+        try {
+          parsedRaw = JSON.parse(existingDiff.raw_llm_output_json || "{}") as Record<string, unknown>;
+        } catch {
+          parsedRaw = {};
+        }
+        const check = extractionDiffProposalSchema.safeParse(parsedRaw);
+        if (check.success) {
+          const reusedWarnings = Array.isArray(parsedRaw.warnings)
+            ? parsedRaw.warnings.filter((w): w is string => typeof w === "string")
+            : [];
+          return {
+            skipped: false,
+            reusedRun: true,
+            extractionRunId: existingRun.id,
+            diffId: existingDiff.id,
+            diffVersion: Number(existingDiff.diff_version),
+            chapterId: input.chapterId,
+            state: "pending_review",
+            proposal: check.data,
+            warnings: reusedWarnings,
+          };
+        }
+      }
+    }
+  }
+
   const jobId = uid("mjob");
 
   let locked: { seqOrder: number; contentHash: string };
@@ -604,9 +754,38 @@ export async function extractChapterMemoryDiff(
     throw error;
   }
 
+  const extractionRunId = uid("erun");
+  let runModelName = "yanfield-demo";
+  const startedAt = new Date().toISOString();
+
+  memoryTx(db, () => {
+    db.prepare(
+      `UPDATE extraction_runs
+       SET status = 'superseded', finished_at = COALESCE(finished_at, ?)
+       WHERE chapter_id = ? AND content_hash = ? AND prompt_version = ? AND status IN ('succeeded', 'running')`,
+    ).run(startedAt, input.chapterId, locked.contentHash, EXTRACTION_PROMPT_VERSION);
+    db.prepare(
+      `INSERT INTO extraction_runs (id, chapter_id, content_hash, prompt_version, model, status, started_at)
+       VALUES (?, ?, ?, ?, ?, 'running', ?)`,
+    ).run(extractionRunId, input.chapterId, locked.contentHash, EXTRACTION_PROMPT_VERSION, runModelName, startedAt);
+  });
+
+  const markRunFailed = (errMsg: string) => {
+    try {
+      db.prepare(
+        "UPDATE extraction_runs SET status = 'failed', error = ?, finished_at = ? WHERE id = ?",
+      ).run(errMsg.slice(0, 500), new Date().toISOString(), extractionRunId);
+      flushBookLedgerFromDb(input.novelId, db);
+    } catch {
+      /* best effort */
+    }
+  };
+
   try {
     const anchors = loadExtractionAnchors(db, locked.seqOrder);
     let rawProposal: ExtractionDiffProposal | null = null;
+    let tokensIn: number | null = null;
+    let tokensOut: number | null = null;
 
     let target: ReturnType<typeof resolveTarget>;
     try {
@@ -629,6 +808,9 @@ export async function extractChapterMemoryDiff(
         role: "chat",
       };
     }
+
+    runModelName = target.model;
+    db.prepare("UPDATE extraction_runs SET model = ? WHERE id = ?").run(runModelName, extractionRunId);
 
     if (target.provider.kind === "demo") {
       rawProposal = buildDemoExtractionProposal(locked.seqOrder, chapterInfo.title, chapterInfo.bodyText, anchors);
@@ -661,6 +843,10 @@ export async function extractChapterMemoryDiff(
           signal: input.signal,
         })) {
           if (chunk.type === "delta") collected += chunk.text;
+          if (chunk.type === "usage") {
+            tokensIn = (tokensIn ?? 0) + (chunk.promptTokens ?? 0);
+            tokensOut = (tokensOut ?? 0) + (chunk.completionTokens ?? 0);
+          }
         }
         lastRawText = collected;
 
@@ -675,6 +861,7 @@ export async function extractChapterMemoryDiff(
 
       if (!rawProposal) {
         failExtractionToDirty(db, input.chapterId, jobId, "self_edited");
+        markRunFailed(`EXTRACTION_VALIDATION_FAILED: ${lastErrorMsg}`);
         throw new MemoryApiError(
           422,
           "EXTRACTION_VALIDATION_FAILED",
@@ -684,7 +871,7 @@ export async function extractChapterMemoryDiff(
       }
     }
 
-    const sanitized = sanitizeExtractionProposal(db, rawProposal);
+    const sanitized = sanitizeExtractionProposal(db, rawProposal, chapterInfo.bodyText);
     const completeResult = completeExtractionToPendingReview(db, {
       chapterId: input.chapterId,
       jobId,
@@ -708,6 +895,7 @@ export async function extractChapterMemoryDiff(
     });
 
     if (!completeResult.accepted) {
+      markRunFailed("STALE_CONTENT_HASH");
       throw new MemoryApiError(
         409,
         "STALE_CONTENT_HASH",
@@ -715,8 +903,17 @@ export async function extractChapterMemoryDiff(
       );
     }
 
+    db.prepare(
+      `UPDATE extraction_runs
+       SET status = 'succeeded', tokens_in = ?, tokens_out = ?, finished_at = ?
+       WHERE id = ?`,
+    ).run(tokensIn, tokensOut, new Date().toISOString(), extractionRunId);
+    flushBookLedgerFromDb(input.novelId, db);
+
     return {
       skipped: false,
+      reusedRun: false,
+      extractionRunId,
       diffId: completeResult.diffId,
       diffVersion: completeResult.diffVersion,
       chapterId: input.chapterId,
@@ -726,6 +923,7 @@ export async function extractChapterMemoryDiff(
     };
   } catch (error) {
     if (error instanceof MemoryApiError) throw error;
+    markRunFailed(error instanceof Error ? error.message : String(error));
     failExtractionToDirty(db, input.chapterId, jobId, "self_edited");
     throw error;
   }
@@ -893,6 +1091,7 @@ export interface ConfirmChapterDiffInput {
   knowledge_edges: ExtractionKnowledgeEdge[];
   hook_ops: ExtractionHookOp[];
   summary_200: string;
+  reviewDurationMs?: number;
 }
 
 export interface ConfirmChapterDiffResult {
@@ -1083,7 +1282,7 @@ export function confirmChapterMemoryDiff(
       ]),
     ].map((entity_id) => ({ entity_id, access_type: "write" as const }));
 
-    return verifyAndMergeDiff(db, {
+    const verified = verifyAndMergeDiff(db, {
       chapterId,
       diffId: diffRow.id,
       entityOps: input.entity_ops.map(toMemoryEntityOp),
@@ -1094,6 +1293,20 @@ export function confirmChapterMemoryDiff(
       approvedHooks: input.hook_ops.map(toProposedHookOpInput),
       chapterSummary200: input.summary_200,
     });
+
+    if (typeof input.reviewDurationMs === "number" && Number.isFinite(input.reviewDurationMs) && input.reviewDurationMs >= 0) {
+      db.prepare(
+        `UPDATE extraction_runs
+         SET review_duration_ms = ?
+         WHERE id = (
+           SELECT id FROM extraction_runs
+           WHERE chapter_id = ? AND content_hash = ? AND status = 'succeeded'
+           ORDER BY started_at DESC LIMIT 1
+         )`,
+      ).run(Math.round(input.reviewDurationMs), chapterId, diffRow.source_content_hash);
+    }
+
+    return verified;
   });
 
   flushBookLedgerFromDb(novelId, db);
