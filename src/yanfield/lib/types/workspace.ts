@@ -26,6 +26,54 @@ export interface MemeConfig {
   cooldownDays: number;
   /** 注入提示词的最大字符预算。 */
   promptBudget: number;
+  /** 五平台实时抓取配置（默认关闭，确保冷启动 0 外部请求）。 */
+  liveSync?: {
+    enabled: boolean;
+    syncIntervalMinutes: number;
+    retentionDays: number;
+  };
+}
+
+export type MemePlatform = "bilibili" | "weibo" | "zhihu" | "douyin" | "tieba" | "custom";
+export type MemeSourceKind = "builtin" | "rss" | "custom_json";
+
+export interface MemeEnrichedCard {
+  meaning: string;
+  usageContext: string;
+  sampleDialogue: string;
+  genreTags: string[];
+}
+
+export interface MemeLiveSyncSourcePublic {
+  id: string;
+  name: string;
+  platform: MemePlatform;
+  kind: MemeSourceKind;
+  enabled: boolean;
+  primaryUrl: string;
+  fallbackUrl: string | null;
+  hasCookie: boolean;
+  lastSyncAt: string | null;
+  lastError: string | null;
+}
+
+export interface MemeLiveSyncSourceResult {
+  sourceId: string;
+  platform: MemePlatform;
+  ok: boolean;
+  usedFallback: boolean;
+  cached304: boolean;
+  statusCode?: number;
+  itemCount: number;
+  error?: string;
+}
+
+export interface MemeLiveSyncStatusSummary {
+  liveSyncEnabled: boolean;
+  syncIntervalMinutes: number;
+  retentionDays: number;
+  lastSyncAt: string | null;
+  sources: MemeLiveSyncSourcePublic[];
 }
 
 export interface Meme {
@@ -49,6 +97,18 @@ export interface Meme {
   /** 由 meme_usages 聚合，非表字段。 */
   lastUsedAt?: string | null;
   usageCount?: number;
+  /** M-1 实时抓取扩展字段（存储在本地隔离元数据，不破坏 SCHEMA_VERSION = 18）。 */
+  platforms?: MemePlatform[];
+  dedupKey?: string;
+  heatScore?: number;
+  pinned?: boolean;
+  muted?: boolean;
+  firstSeenAt?: string;
+  lastSeenAt?: string;
+  sourceUrl?: string;
+  summary?: string;
+  isLiveSync?: boolean;
+  enrichedCard?: MemeEnrichedCard;
 }
 
 export interface MemeSubscription {

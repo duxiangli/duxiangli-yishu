@@ -1,14 +1,35 @@
 "use client";
 
 import * as React from "react";
-import { Download, Pencil, Plus, Sparkles, Trash2, Upload, Wand2 } from "lucide-react";
+import {
+  Download,
+  EyeOff,
+  Pencil,
+  Pin,
+  Plus,
+  RefreshCw,
+  Settings2,
+  Sparkles,
+  Trash2,
+  Upload,
+  Wand2,
+} from "lucide-react";
 import { Badge, Button, Card, EmptyState, IconButton, Input, Switch, useToast } from "@/components/ui/kit";
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from "@/lib/client/api";
 import { useEditorBridge } from "@/lib/editor/bridge";
 import { handToAssistant } from "@/lib/editor/hand-off";
 import { filterCoolingMemes, memeCooldownRemainingDays } from "@/lib/memes/cooldown";
 import { useT } from "@/lib/i18n";
-import type { AppSettings, Meme, MemeAdaptation, MemeIntensity, MemeSubscription } from "@/lib/types";
+import type {
+  AppSettings,
+  Meme,
+  MemeAdaptation,
+  MemeIntensity,
+  MemeLiveSyncSourceResult,
+  MemeLiveSyncStatusSummary,
+  MemePlatform,
+  MemeSubscription,
+} from "@/lib/types";
 import { cn } from "@/lib/ui/cn";
 import type { MemePack } from "@/lib/memes/pack";
 
@@ -16,6 +37,48 @@ interface MemeListResponse {
   items: Meme[];
   subscriptions: MemeSubscription[];
   categories: string[];
+}
+
+interface SyncResponse {
+  status: string;
+  inserted: number;
+  updated: number;
+  mergedCrossPlatform: number;
+  archived: number;
+  totalActive: number;
+  sourceResults: MemeLiveSyncSourceResult[];
+}
+
+const PLATFORM_LABEL: Record<MemePlatform, string> = {
+  bilibili: "B站",
+  weibo: "微博",
+  zhihu: "知乎",
+  douyin: "抖音",
+  tieba: "贴吧",
+  custom: "自定义",
+};
+
+const PLATFORM_FILTERS: Array<{ id: string; label: string }> = [
+  { id: "all", label: "全部" },
+  { id: "multi", label: "多平台爆梗" },
+  { id: "bilibili", label: "B站" },
+  { id: "weibo", label: "微博" },
+  { id: "zhihu", label: "知乎" },
+  { id: "douyin", label: "抖音" },
+  { id: "tieba", label: "贴吧" },
+  { id: "pinned", label: "已置顶" },
+  { id: "manual", label: "手工" },
+];
+
+function formatRelativeTime(iso: string | null | undefined, tr: ReturnType<typeof useT>): string {
+  if (!iso) return tr("尚未更新");
+  const diffMs = Date.now() - Date.parse(iso);
+  if (!Number.isFinite(diffMs) || diffMs < 60_000) return tr("刚刚");
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 60) return tr("{count} 分钟前", { count: mins });
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return tr("{count} 小时前", { count: hours });
+  return tr("{count} 天前", { count: Math.floor(hours / 24) });
 }
 
 const INTENSITY_LABEL: Record<MemeIntensity, string> = { light: "轻", medium: "中", heavy: "重" };
@@ -42,6 +105,17 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
   const [loading, setLoading] = React.useState(true);
   const [query, setQuery] = React.useState("");
   const [category, setCategory] = React.useState("");
+  const [platformFilter, setPlatformFilter] = React.useState("all");
+  const [freshness, setFreshness] = React.useState<"all" | "24h" | "72h">("all");
+  const [syncSummary, setSyncSummary] = React.useState<MemeLiveSyncStatusSummary | null>(null);
+  const [syncing, setSyncing] = React.useState(false);
+  const [enrichingId, setEnrichingId] = React.useState<string | null>(null);
+  const [sourcesOpen, setSourcesOpen] = React.useState(false);
+  const [customName, setCustomName] = React.useState("");
+  const [customKind, setCustomKind] = React.useState<"rss" | "custom_json">("rss");
+  const [customUrl, setCustomUrl] = React.useState("");
+  const [fallbackDrafts, setFallbackDrafts] = React.useState<Record<string, string>>({});
+  const [cookieDrafts, setCookieDrafts] = React.useState<Record<string, string>>({});
   const [adding, setAdding] = React.useState(false);
   const [phrase, setPhrase] = React.useState("");
   const [draftCategory, setDraftCategory] = React.useState("");
@@ -62,15 +136,132 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
       const params = new URLSearchParams({ novelId });
       if (query.trim()) params.set("q", query.trim());
       if (category) params.set("category", category);
+      if (platformFilter === "pinned") {
+        params.set("pinnedOnly", "1");
+      } else if (platformFilter !== "all") {
+        params.set("platform", platformFilter);
+      }
+      if (freshness !== "all") params.set("freshness", freshness);
       setData(await apiGet<MemeListResponse>(`/api/memes?${params.toString()}`));
     } catch (cause) {
       toast({ title: tr("热梗库加载失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
     } finally {
       setLoading(false);
     }
-  }, [category, novelId, query, toast, tr]);
+  }, [category, freshness, novelId, platformFilter, query, toast, tr]);
+
+  const loadSources = React.useCallback(async () => {
+    try {
+      const summary = await apiGet<MemeLiveSyncStatusSummary>("/api/memes/sources");
+      setSyncSummary(summary);
+      setFallbackDrafts((prev) => {
+        const next = { ...prev };
+        for (const s of summary.sources) {
+          if (next[s.id] === undefined) next[s.id] = s.fallbackUrl ?? "";
+        }
+        return next;
+      });
+    } catch {
+      /* 本地源信息读取失败不阻塞热梗列表 */
+    }
+  }, []);
 
   React.useEffect(() => { void load() }, [load]);
+  React.useEffect(() => { void loadSources() }, [loadSources]);
+
+  // 仅当 memes.enabled && liveSync.enabled 同时开启时启用定时自动同步心跳，关闭或卸载时严格清理定时器
+  React.useEffect(() => {
+    if (!config.enabled || !syncSummary?.liveSyncEnabled) return;
+    const intervalMs = Math.max(15, syncSummary.syncIntervalMinutes || 60) * 60_000;
+    const timer = window.setInterval(() => {
+      void apiPost<SyncResponse>("/api/memes/sync", { mode: "auto" })
+        .then((res) => {
+          if (res.status === "ok" || res.status === "partial") {
+            void Promise.all([load(), loadSources()]);
+          }
+        })
+        .catch(() => {
+          /* 后台心跳失败静默忽略，状态体现在源健康胶囊中 */
+        });
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [config.enabled, load, loadSources, syncSummary?.liveSyncEnabled, syncSummary?.syncIntervalMinutes]);
+
+  const handleSyncNow = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      const res = await apiPost<SyncResponse>("/api/memes/sync", { mode: "manual" });
+      toast({
+        title: tr("热梗同步完成"),
+        description: tr("新增 {inserted} · 更新 {updated} · 跨平台合并 {merged}", {
+          inserted: res.inserted,
+          updated: res.updated,
+          merged: res.mergedCrossPlatform,
+        }),
+        tone: "success",
+      });
+      await Promise.all([load(), loadSources()]);
+    } catch (cause) {
+      toast({
+        title: tr("热梗同步失败"),
+        description: cause instanceof Error ? cause.message : undefined,
+        tone: "error",
+      });
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleTogglePin = async (meme: Meme) => {
+    try {
+      await apiPatch(`/api/memes/${encodeURIComponent(meme.id)}`, { pinned: !meme.pinned });
+      await load();
+    } catch (cause) {
+      toast({ title: tr("保存失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
+    }
+  };
+
+  const handleMute = async (meme: Meme) => {
+    try {
+      await apiPatch(`/api/memes/${encodeURIComponent(meme.id)}`, { muted: true });
+      toast({ title: tr("已屏蔽该热梗"), description: meme.phrase, tone: "success" });
+      await load();
+    } catch (cause) {
+      toast({ title: tr("保存失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
+    }
+  };
+
+  const handleEnrich = async (meme: Meme) => {
+    if (enrichingId) return;
+    setEnrichingId(meme.id);
+    try {
+      await apiPost("/api/memes/enrich", { memeIds: [meme.id] });
+      toast({ title: tr("已提炼写作梗卡"), description: meme.phrase, tone: "success" });
+      await load();
+    } catch (cause) {
+      toast({ title: tr("梗卡提炼失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
+    } finally {
+      setEnrichingId(null);
+    }
+  };
+
+  const handleAddCustomSource = async () => {
+    if (!customName.trim() || !customUrl.trim()) return;
+    try {
+      await apiPost("/api/memes/sources", {
+        name: customName.trim(),
+        kind: customKind,
+        primaryUrl: customUrl.trim(),
+      });
+      setCustomName("");
+      setCustomUrl("");
+      toast({ title: tr("已添加自定义热梗源"), tone: "success" });
+      await loadSources();
+    } catch (cause) {
+      toast({ title: tr("添加热梗源失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
+    }
+  };
 
   const resetDraft = () => {
     setPhrase("");
@@ -204,13 +395,236 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <h2 className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink"><Sparkles className="size-3.5 text-ink-3" aria-hidden />{tr("热梗库")}</h2>
-            <p className="mt-0.5 text-[10.5px] text-ink-3">{tr("本地收集与注入，不抓取外部热搜")}</p>
+            <p className="mt-0.5 truncate text-[10.5px] text-ink-3">
+              {syncSummary?.lastSyncAt
+                ? tr("上次更新：{time}", { time: formatRelativeTime(syncSummary.lastSyncAt, tr) })
+                : tr("本地收集与按需五平台热梗同步")}
+            </p>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            <IconButton label={tr("热梗源配置")} size="sm" onClick={() => setSourcesOpen((v) => !v)}><Settings2 className="size-3.5" /></IconButton>
             <IconButton label={tr("导入梗包")} size="sm" onClick={() => fileRef.current?.click()}><Upload className="size-3.5" /></IconButton>
             <IconButton label={tr("导出本书梗包")} size="sm" onClick={() => void exportPack()}><Download className="size-3.5" /></IconButton>
             <IconButton label={tr("新建热梗")} size="sm" onClick={() => setAdding((value) => !value)}><Plus className="size-3.5" /></IconButton>
           </div>
+        </div>
+
+        {/* 顶部实时更新条 + 5 平台健康胶囊 */}
+        <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-line bg-surface-2/60 px-2 py-1.5">
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={syncing}
+            onClick={() => void handleSyncNow()}
+            icon={<RefreshCw className={cn("size-3", syncing && "animate-spin")} />}
+          >
+            {syncing ? tr("更新中…") : tr("立即更新热梗")}
+          </Button>
+          {syncSummary ? (() => {
+            const builtins = syncSummary.sources.filter((s) => s.kind === "builtin" && s.enabled);
+            const failed = builtins.filter((s) => Boolean(s.lastError));
+            const okCount = builtins.length - failed.length;
+            return (
+              <button
+                type="button"
+                onClick={() => setSourcesOpen((v) => !v)}
+                className={cn(
+                  "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-colors",
+                  failed.length > 0
+                    ? "border-gold/35 bg-gold/15 text-gold"
+                    : "border-line bg-surface text-ink-2 hover:text-ink",
+                )}
+              >
+                <span className="truncate">
+                  {failed.length > 0
+                    ? tr("{ok}/{total} 平台正常（{failed} 异常）", {
+                        ok: okCount,
+                        total: builtins.length,
+                        failed: failed.map((s) => tr(PLATFORM_LABEL[s.platform])).join("、"),
+                      })
+                    : tr("{ok}/{total} 平台正常", { ok: okCount, total: builtins.length })}
+                </span>
+              </button>
+            );
+          })() : null}
+        </div>
+
+        {/* 源配置折叠区 */}
+        {sourcesOpen && syncSummary ? (
+          <div className="space-y-2 rounded-md border border-line bg-surface-2/40 p-2 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Switch
+                checked={syncSummary.liveSyncEnabled}
+                label={tr("开启定时自动刷新")}
+                onChange={async (liveSyncEnabled) => {
+                  try {
+                    setSyncSummary(await apiPatch<MemeLiveSyncStatusSummary>("/api/memes/sources", { liveSyncEnabled }));
+                  } catch (cause) {
+                    toast({ title: tr("保存失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
+                  }
+                }}
+              />
+              <label className="flex items-center gap-1 text-[10.5px] text-ink-3">
+                {tr("间隔(分)")}
+                <input
+                  type="number"
+                  min={15}
+                  max={1440}
+                  defaultValue={syncSummary.syncIntervalMinutes}
+                  onBlur={async (e) => {
+                    const mins = Number.parseInt(e.target.value, 10);
+                    if (Number.isFinite(mins) && mins >= 15) {
+                      try {
+                        setSyncSummary(await apiPatch<MemeLiveSyncStatusSummary>("/api/memes/sources", { syncIntervalMinutes: mins }));
+                      } catch {
+                        /* ignore */
+                      }
+                    }
+                  }}
+                  className="w-16 rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink"
+                />
+              </label>
+            </div>
+
+            <div className="space-y-1.5">
+              {syncSummary.sources.map((src) => (
+                <div key={src.id} className="space-y-1 rounded border border-line/80 bg-surface p-1.5">
+                  <div className="flex items-center justify-between gap-1">
+                    <Switch
+                      checked={src.enabled}
+                      label={src.name}
+                      onChange={async (enabled) => {
+                        try {
+                          setSyncSummary(await apiPatch<MemeLiveSyncStatusSummary>("/api/memes/sources", { sourceId: src.id, enabled }));
+                        } catch (cause) {
+                          toast({ title: tr("保存失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
+                        }
+                      }}
+                    />
+                    <div className="flex items-center gap-1">
+                      {src.hasCookie ? <Badge tone="accent">{tr("已配Cookie")}</Badge> : null}
+                      {src.kind !== "builtin" ? (
+                        <IconButton
+                          label={tr("删除自定义源")}
+                          size="sm"
+                          onClick={async () => {
+                            try {
+                              await apiDelete(`/api/memes/sources?sourceId=${encodeURIComponent(src.id)}`);
+                              await loadSources();
+                            } catch (cause) {
+                              toast({ title: tr("删除失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
+                            }
+                          }}
+                        >
+                          <Trash2 className="size-3" />
+                        </IconButton>
+                      ) : null}
+                    </div>
+                  </div>
+                  {src.lastError ? <p className="break-words text-[10px] text-danger">{src.lastError}</p> : null}
+                  <div className="flex flex-wrap items-center gap-1">
+                    <input
+                      type="url"
+                      value={fallbackDrafts[src.id] ?? ""}
+                      onChange={(e) => setFallbackDrafts((p) => ({ ...p, [src.id]: e.target.value }))}
+                      placeholder={tr("备用镜像 / RSSHub 地址（可选）")}
+                      className="min-w-0 flex-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-ink"
+                    />
+                    <input
+                      type="password"
+                      value={cookieDrafts[src.id] ?? ""}
+                      onChange={(e) => setCookieDrafts((p) => ({ ...p, [src.id]: e.target.value }))}
+                      placeholder={src.hasCookie ? tr("留空保持原Cookie") : tr("本地Cookie（可选）")}
+                      className="w-28 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-ink"
+                    />
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={async () => {
+                        try {
+                          const payload: Record<string, unknown> = {
+                            sourceId: src.id,
+                            fallbackUrl: (fallbackDrafts[src.id] ?? "").trim(),
+                          };
+                          if (cookieDrafts[src.id] !== undefined && cookieDrafts[src.id] !== "") {
+                            payload.cookie = cookieDrafts[src.id];
+                          }
+                          setSyncSummary(await apiPatch<MemeLiveSyncStatusSummary>("/api/memes/sources", payload));
+                          setCookieDrafts((p) => ({ ...p, [src.id]: "" }));
+                          toast({ title: tr("热梗源已更新"), tone: "success" });
+                        } catch (cause) {
+                          toast({ title: tr("保存失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
+                        }
+                      }}
+                    >
+                      {tr("保存")}
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* 添加自定义 RSS / JSON 源 */}
+            <div className="space-y-1 border-t border-line/60 pt-1.5">
+              <div className="text-[10.5px] font-medium text-ink-2">{tr("添加自定义 RSS / JSON 源")}</div>
+              <div className="flex flex-wrap gap-1">
+                <input
+                  type="text"
+                  value={customName}
+                  onChange={(e) => setCustomName(e.target.value)}
+                  placeholder={tr("源名称")}
+                  className="w-24 rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink"
+                />
+                <select
+                  value={customKind}
+                  onChange={(e) => setCustomKind(e.target.value as "rss" | "custom_json")}
+                  className="rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink"
+                >
+                  <option value="rss">RSS / Atom</option>
+                  <option value="custom_json">JSON</option>
+                </select>
+                <input
+                  type="url"
+                  value={customUrl}
+                  onChange={(e) => setCustomUrl(e.target.value)}
+                  placeholder="https://..."
+                  className="min-w-0 flex-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink"
+                />
+                <Button size="sm" variant="secondary" disabled={!customName.trim() || !customUrl.trim()} onClick={() => void handleAddCustomSource()}>
+                  {tr("添加")}
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {/* 平台与新鲜度筛选栏 */}
+        <div className="flex flex-wrap items-center gap-1">
+          {PLATFORM_FILTERS.map((pf) => (
+            <button
+              key={pf.id}
+              type="button"
+              onClick={() => setPlatformFilter(pf.id)}
+              className={cn(
+                "rounded-full border px-2 py-0.5 text-[10px] transition-colors",
+                platformFilter === pf.id
+                  ? "border-accent/40 bg-accent-soft text-accent"
+                  : "border-line bg-surface text-ink-3 hover:text-ink",
+              )}
+            >
+              {tr(pf.label)}
+            </button>
+          ))}
+          <select
+            aria-label={tr("按新鲜度筛选")}
+            value={freshness}
+            onChange={(e) => setFreshness(e.target.value as "all" | "24h" | "72h")}
+            className="ml-auto rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-ink-2"
+          >
+            <option value="all">{tr("全部时间")}</option>
+            <option value="24h">{tr("24小时内")}</option>
+            <option value="72h">{tr("72小时内")}</option>
+          </select>
         </div>
         <div className="flex gap-2">
           <Input aria-label={tr("搜索热梗")} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tr("搜索短语或标签")} className="min-w-0" />
@@ -310,18 +724,50 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
                           className="mt-0.5 size-4 shrink-0 accent-accent"
                         />
                         <div className="min-w-0 flex-1">
-                          <p className="break-words text-[12px] font-medium text-ink">{meme.phrase}</p>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {meme.pinned ? <Pin className="size-3 shrink-0 text-gold" aria-label={tr("已置顶")} /> : null}
+                            <p className="break-words text-[12px] font-medium text-ink">{meme.phrase}</p>
+                          </div>
                           <p className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-ink-3">
+                            {(meme.platforms ?? []).map((p) => (
+                              <Badge key={p} tone={(meme.platforms?.length ?? 0) >= 2 ? "accent" : "default"}>
+                                {tr(PLATFORM_LABEL[p])}
+                              </Badge>
+                            ))}
                             <Badge tone="default">{meme.category}</Badge>
                             <span>{tr(INTENSITY_LABEL[meme.intensity])} · {tr(ADAPTATION_LABEL[meme.adaptation])}</span>
+                            {meme.lastSeenAt ? <span>· {formatRelativeTime(meme.lastSeenAt, tr)}</span> : null}
                             {meme.usageCount ? <span>· {tr("用过 {count} 次", { count: meme.usageCount })}</span> : null}
                             {cooling > 0 ? <span className="text-gold">· {tr("冷却 {count} 天", { count: cooling })}</span> : null}
                             {!meme.enabled ? <span className="text-ink-4">· {tr("已停用")}</span> : null}
                           </p>
-                          {meme.source ? <p className="mt-0.5 truncate text-[10px] text-ink-4">{meme.source}</p> : null}
+                          {meme.enrichedCard ? (
+                            <div className="mt-1 space-y-0.5 rounded bg-surface-2/70 px-1.5 py-1 text-[10px] text-ink-2">
+                              <p className="break-words">{meme.enrichedCard.meaning}</p>
+                              <p className="break-words text-ink-3">{meme.enrichedCard.sampleDialogue}</p>
+                            </div>
+                          ) : meme.source ? (
+                            <p className="mt-0.5 truncate text-[10px] text-ink-4">{meme.source}</p>
+                          ) : null}
                         </div>
-                        <div className="flex shrink-0 items-center gap-0.5">
+                        <div className="flex shrink-0 flex-wrap items-center gap-0.5">
                           <IconButton label={tr("插入光标处")} size="sm" onClick={() => void insert(meme)}><Wand2 className="size-3.5" /></IconButton>
+                          <IconButton
+                            label={tr("AI 提炼梗卡")}
+                            size="sm"
+                            disabled={enrichingId === meme.id}
+                            onClick={() => void handleEnrich(meme)}
+                          >
+                            <Sparkles className={cn("size-3.5", enrichingId === meme.id && "animate-pulse text-accent")} />
+                          </IconButton>
+                          <IconButton
+                            label={meme.pinned ? tr("取消置顶") : tr("置顶")}
+                            size="sm"
+                            onClick={() => void handleTogglePin(meme)}
+                          >
+                            <Pin className={cn("size-3.5", meme.pinned && "text-gold")} />
+                          </IconButton>
+                          <IconButton label={tr("屏蔽")} size="sm" onClick={() => void handleMute(meme)}><EyeOff className="size-3.5" /></IconButton>
                           <IconButton label={tr("编辑热梗")} size="sm" onClick={() => { setEditingId(meme.id); setEditPhrase(meme.phrase); setEditCategory(meme.category) }}><Pencil className="size-3.5" /></IconButton>
                           <IconButton label={tr("删除热梗")} size="sm" onClick={() => void remove(meme)}><Trash2 className="size-3.5" /></IconButton>
                         </div>

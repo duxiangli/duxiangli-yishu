@@ -1,5 +1,6 @@
 import { ApiError, handle, ok } from "@/lib/api-utils";
 import { queryParam, readBody, requireString } from "@/app/api/_lib/http";
+import { attachLiveMetaToMemes, setMemeLiveFlags } from "@/lib/memes/live-sync";
 import * as memes from "@/lib/memes/repo";
 
 export const runtime = "nodejs";
@@ -7,15 +8,32 @@ export const dynamic = "force-dynamic";
 
 export const GET = handle(async (request) => {
   const novelId = queryParam(request, "novelId") ?? null;
+  const rawItems = memes.listMemes({
+    novelId,
+    category: queryParam(request, "category"),
+    query: queryParam(request, "q"),
+  });
+  const items = attachLiveMetaToMemes(rawItems, {
+    platform: queryParam(request, "platform"),
+    freshness: queryParam(request, "freshness"),
+    pinnedOnly: queryParam(request, "pinnedOnly") === "1" || queryParam(request, "pinnedOnly") === "true",
+    includeMuted: queryParam(request, "includeMuted") === "1" || queryParam(request, "includeMuted") === "true",
+  });
   return ok({
-    items: memes.listMemes({
-      novelId,
-      category: queryParam(request, "category"),
-      query: queryParam(request, "q"),
-    }),
+    items,
     subscriptions: novelId ? memes.listSubscriptions(novelId) : [],
     categories: novelId ? memes.listMemeCategories(novelId) : [],
   });
+});
+
+export const PATCH = handle(async (request) => {
+  const body = await readBody(request);
+  const id = requireString(body, "id", "热梗 ID");
+  const updated = setMemeLiveFlags(id, {
+    pinned: typeof body.pinned === "boolean" ? body.pinned : undefined,
+    muted: typeof body.muted === "boolean" ? body.muted : undefined,
+  });
+  return ok(updated);
 });
 
 export const POST = handle(async (request) => {

@@ -1,5 +1,6 @@
 import { ApiError, handle, notFound, ok } from "@/lib/api-utils";
 import { readBody } from "@/app/api/_lib/http";
+import { setMemeLiveFlags } from "@/lib/memes/live-sync";
 import * as memes from "@/lib/memes/repo";
 
 export const runtime = "nodejs";
@@ -14,17 +15,37 @@ export const GET = handle<{ id: string }>(async (_request, { params }) => {
 export const PATCH = handle<{ id: string }>(async (request, { params }) => {
   const body = await readBody(request);
   try {
-    return ok(memes.updateMeme(params.id, {
-      phrase: body.phrase === undefined ? undefined : String(body.phrase),
-      category: body.category === undefined ? undefined : String(body.category),
-      tags: body.tags,
-      tone: body.tone === undefined ? undefined : String(body.tone),
-      intensity: body.intensity,
-      adaptation: body.adaptation,
-      cooldownDays: body.cooldownDays,
-      source: body.source,
-      enabled: body.enabled === undefined ? undefined : body.enabled === true,
-    }));
+    const hasCoreFields =
+      body.phrase !== undefined ||
+      body.category !== undefined ||
+      body.tags !== undefined ||
+      body.tone !== undefined ||
+      body.intensity !== undefined ||
+      body.adaptation !== undefined ||
+      body.cooldownDays !== undefined ||
+      body.source !== undefined ||
+      body.enabled !== undefined;
+    let updated = hasCoreFields
+      ? memes.updateMeme(params.id, {
+          phrase: body.phrase === undefined ? undefined : String(body.phrase),
+          category: body.category === undefined ? undefined : String(body.category),
+          tags: body.tags,
+          tone: body.tone === undefined ? undefined : String(body.tone),
+          intensity: body.intensity,
+          adaptation: body.adaptation,
+          cooldownDays: body.cooldownDays,
+          source: body.source,
+          enabled: body.enabled === undefined ? undefined : body.enabled === true,
+        })
+      : memes.getMeme(params.id);
+    if (!updated) return notFound("热梗不存在");
+    if (typeof body.pinned === "boolean" || typeof body.muted === "boolean") {
+      updated = setMemeLiveFlags(params.id, {
+        pinned: typeof body.pinned === "boolean" ? body.pinned : undefined,
+        muted: typeof body.muted === "boolean" ? body.muted : undefined,
+      });
+    }
+    return ok(updated);
   } catch (error) {
     throw new ApiError(error instanceof Error ? error.message : "无法更新热梗", 400);
   }
