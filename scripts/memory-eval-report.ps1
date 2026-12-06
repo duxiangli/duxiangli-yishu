@@ -18,9 +18,11 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$OutputEncoding = $utf8NoBom
 try {
-    [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
-    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    [Console]::InputEncoding = $utf8NoBom
+    [Console]::OutputEncoding = $utf8NoBom
 } catch {
     # 非交互管道环境忽略控制台编码设置失败
 }
@@ -243,7 +245,7 @@ try {
         if (text.includes("R9_UNREGISTERED_SUMMARY_TERMS") || text.includes("UNREGISTERED_TERMS")) {
           r9UnregisteredSummaryTerms += 1;
         }
-        if (/dangling_reference|DANGLING_REFERENCE|DANGLING_DEPENDENCY|悬空|无效引用/i.test(text)) {
+        if (/dangling_reference|DANGLING_REFERENCE|DANGLING_DEPENDENCY|\u60ac\u7a7a|\u65e0\u6548\u5f15\u7528/i.test(text)) {
           danglingReferenceWarnings += 1;
         }
       }
