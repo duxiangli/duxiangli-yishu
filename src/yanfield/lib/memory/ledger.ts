@@ -28,8 +28,10 @@ import type {
   BackupMemoryBookPayload,
   BackupMemoryFileEntry,
   MemoryAliasRecord,
+  MemoryChangeLogEntry,
   MemoryChapterLedgerFile,
   MemoryChapterState,
+  MemoryConflictRecord,
   MemoryEntityRecord,
   MemoryEntityType,
   MemoryExtractionRunRecord,
@@ -91,7 +93,7 @@ export {
 const MAX_BACKUP_MEMORY_FILES = 20_000;
 const MAX_BACKUP_MEMORY_FILE_BYTES = 5 * 1024 * 1024;
 export const ALLOWED_MEMORY_BACKUP_PATH_RE =
-  /^(?:chapters\/[A-Za-z0-9_.-]+\.md|bible\/[A-Za-z0-9_.-]+\.md|ledger\/(?:manifest|entities|aliases|facts|hooks|summaries|extraction_runs)\.json|ledger\/diffs\/[A-Za-z0-9_-]+\.json)$/;
+  /^(?:chapters\/[A-Za-z0-9_.-]+\.md|bible\/[A-Za-z0-9_.-]+\.md|ledger\/(?:manifest|entities|aliases|facts|hooks|summaries|extraction_runs|conflicts)\.json|ledger\/change_log\.jsonl|ledger\/diffs\/[A-Za-z0-9_-]+\.json)$/;
 
 function sha256HexUtf8(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -326,6 +328,8 @@ export function rebuildBookMemoryFromDisk(
   let rebuiltDiffs = 0;
   let rebuiltEdges = 0;
   let rebuiltExtractionRuns = 0;
+  let rebuiltConflicts = 0;
+  let rebuiltChangeLogs = 0;
 
   memoryTx(db, () => {
     const insertChap = db.prepare(`
@@ -453,8 +457,11 @@ export function rebuildBookMemoryFromDisk(
     const ledgerFacts = readOptionalJsonFile<MemoryFactRecord[]>(resolveWithinRoot(ledgerDir, "facts.json")) ?? [];
     const knownFactIds = new Set<string>();
     const insertFactStmt = db.prepare(`
-      INSERT INTO facts (id, code, summary, is_secret, origin_chapter_id, origin_seq_order, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO facts (
+        id, code, summary, is_secret, origin_chapter_id, origin_seq_order,
+        status, source, origin_run_id, superseded_by, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const fact of ledgerFacts) {
       const originChapId = fact.originChapterId && liveSeqByChapter.has(fact.originChapterId) ? fact.originChapterId : null;
@@ -467,6 +474,9 @@ export function rebuildBookMemoryFromDisk(
         originChapId,
         originSeq,
         fact.status ?? "active",
+        fact.source ?? "llm",
+        fact.originRunId ?? null,
+        fact.supersededBy ?? null,
         fact.createdAt ?? now,
       );
       knownFactIds.add(fact.id);
@@ -552,13 +562,76 @@ export function rebuildBookMemoryFromDisk(
       if (Number(res.changes) > 0) rebuiltExtractionRuns += 1;
     }
 
+    const ledgerConflicts =
+      readOptionalJsonFile<MemoryConflictRecord[]>(resolveWithinRoot(ledgerDir, "conflicts.json")) ?? [];
+    const insertConflictStmt = db.prepare(`
+      INSERT OR IGNORE INTO conflict_queue (
+        id, conflict_type, severity, chapter_id, entity_id,
+        target_table, target_id, summary, existing_json, candidate_json,
+        resolution, resolution_note, detected_at, resolved_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const conf of ledgerConflicts) {
+      const chapId = conf.chapterId && liveSeqByChapter.has(conf.chapterId) ? conf.chapterId : null;
+      const res = insertConflictStmt.run(
+        conf.id,
+        conf.conflictType,
+        conf.severity ?? "warn",
+        chapId,
+        conf.entityId ?? null,
+        conf.targetTable ?? null,
+        conf.targetId ?? null,
+        conf.summary,
+        conf.existing === undefined || conf.existing === null ? null : JSON.stringify(conf.existing),
+        conf.candidate === undefined || conf.candidate === null ? null : JSON.stringify(conf.candidate),
+        conf.resolution ?? "open",
+        conf.resolutionNote ?? null,
+        conf.detectedAt ?? now,
+        conf.resolvedAt ?? null,
+      );
+      if (Number(res.changes) > 0) rebuiltConflicts += 1;
+    }
+
+    const changeLogPath = resolveWithinRoot(ledgerDir, "change_log.jsonl");
+    if (fs.existsSync(changeLogPath)) {
+      const lines = fs.readFileSync(changeLogPath, "utf8").split(/\r?\n/).filter((l) => l.trim().length > 0);
+      const insertChangeLogStmt = db.prepare(`
+        INSERT OR IGNORE INTO memory_change_log (
+          id, run_id, chapter_id, target_table, target_id, action, before_json, after_json, note, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const line of lines) {
+        try {
+          const entry = JSON.parse(line) as MemoryChangeLogEntry;
+          const chapId = entry.chapterId && liveSeqByChapter.has(entry.chapterId) ? entry.chapterId : null;
+          const res = insertChangeLogStmt.run(
+            entry.id,
+            entry.runId ?? null,
+            chapId,
+            entry.targetTable,
+            entry.targetId,
+            entry.action,
+            entry.before === undefined || entry.before === null ? null : JSON.stringify(entry.before),
+            entry.after === undefined || entry.after === null ? null : JSON.stringify(entry.after),
+            entry.note ?? null,
+            entry.createdAt ?? now,
+          );
+          if (Number(res.changes) > 0) rebuiltChangeLogs += 1;
+        } catch {
+          /* ignore malformed jsonl line */
+        }
+      }
+    }
+
     // 5. 逐章重放 ledger/diffs/<chapterId>.json 并检测磁盘外部编辑
     const insertDiffStmt = db.prepare(`
       INSERT INTO chapter_diffs (
-        id, chapter_id, seq_order, diff_version, source_content_hash,
+        id, chapter_id, seq_order, diff_version, diff_seq, source_content_hash,
         status, time_cursor_delta, entity_ops_json, raw_llm_output_json, created_at, reviewed_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const insertRefStmt = db.prepare(`
       INSERT OR IGNORE INTO diff_entity_refs (chapter_id, entity_id, seq_order, access_type)
@@ -567,9 +640,11 @@ export function rebuildBookMemoryFromDisk(
     const insertEdgeStmt = db.prepare(`
       INSERT INTO knowledge_edges (
         id, character_id, fact_id, chapter_id, seq_order,
-        source_type, confidence, source_entity_id, evidence_excerpt, status, created_at
+        since_chapter_id, until_chapter_id, until_seq_order,
+        source_type, confidence, source_entity_id, evidence_excerpt,
+        status, superseded_by, source, origin_run_id, created_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const updateChapMetaStmt = db.prepare(`
       UPDATE chapters
@@ -597,6 +672,7 @@ export function rebuildBookMemoryFromDisk(
           chapLedger.chapterId,
           liveSeq,
           diff.diffVersion,
+          diff.diffSeq ?? diff.diffVersion,
           diff.sourceContentHash,
           diff.status,
           diff.timeCursorDelta ?? null,
@@ -617,17 +693,30 @@ export function rebuildBookMemoryFromDisk(
       for (const edge of chapLedger.knowledgeEdges ?? []) {
         if (!knownEntityIds.has(edge.characterId) || !knownFactIds.has(edge.factId)) continue;
         const sourceEntityId = edge.sourceEntityId && knownEntityIds.has(edge.sourceEntityId) ? edge.sourceEntityId : null;
+        const sinceChap = edge.sinceChapterId && liveSeqByChapter.has(edge.sinceChapterId)
+          ? edge.sinceChapterId
+          : chapLedger.chapterId;
+        const untilChap = edge.untilChapterId && liveSeqByChapter.has(edge.untilChapterId)
+          ? edge.untilChapterId
+          : null;
+        const untilSeq = untilChap ? liveSeqByChapter.get(untilChap)! : (edge.untilSeqOrder ?? null);
         insertEdgeStmt.run(
           edge.id,
           edge.characterId,
           edge.factId,
           chapLedger.chapterId,
           liveSeq,
+          sinceChap,
+          untilChap,
+          untilSeq,
           edge.sourceType,
           edge.confidence ?? "certain",
           sourceEntityId,
           edge.evidenceExcerpt ?? null,
           edge.status ?? "proposed",
+          edge.supersededBy ?? null,
+          edge.source ?? "llm",
+          edge.originRunId ?? null,
           edge.createdAt ?? now,
         );
         rebuiltEdges += 1;
@@ -742,6 +831,8 @@ export function rebuildBookMemoryFromDisk(
     rebuiltDiffs,
     rebuiltEdges,
     rebuiltExtractionRuns,
+    rebuiltConflicts,
+    rebuiltChangeLogs,
     ftsRowCount,
     externalEditedCount: externalEditedChapterIds.length,
     externalEditedChapterIds,
@@ -921,6 +1012,19 @@ export function remapMemoryBookBackup(
         ensureMappedId(runRow.id, "erun");
         ensureMappedId(runRow.chapterId, "ch");
       }
+    } else if (rel === "ledger/conflicts.json") {
+      for (const conf of JSON.parse(file.content) as MemoryConflictRecord[]) {
+        ensureMappedId(conf.id, "conf");
+        if (conf.chapterId) ensureMappedId(conf.chapterId, "ch");
+        if (conf.entityId) ensureMappedId(conf.entityId, "ent");
+      }
+    } else if (rel === "ledger/change_log.jsonl") {
+      for (const line of file.content.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        const entry = JSON.parse(line) as MemoryChangeLogEntry;
+        ensureMappedId(entry.id, "mcl");
+        if (entry.chapterId) ensureMappedId(entry.chapterId, "ch");
+      }
     } else if (rel.startsWith("ledger/diffs/") && rel.endsWith(".json")) {
       const parsed = JSON.parse(file.content) as MemoryChapterLedgerFile;
       ensureMappedId(parsed.chapterId, "ch");
@@ -1021,6 +1125,33 @@ export function remapMemoryBookBackup(
         chapterId: assertSafeId(mapId(runRow.chapterId), "chapterId"),
       }));
       content = `${JSON.stringify(mapped, null, 2)}\n`;
+    } else if (rel === "ledger/conflicts.json") {
+      const parsed = JSON.parse(content) as MemoryConflictRecord[];
+      const mapped = parsed.map((conf) => ({
+        ...conf,
+        id: assertSafeId(mapId(conf.id), "conflictId"),
+        chapterId: conf.chapterId ? mapId(conf.chapterId) : null,
+        entityId: conf.entityId ? mapId(conf.entityId) : null,
+        targetId: conf.targetId ? (effectiveIds.get(conf.targetId) ?? conf.targetId) : null,
+        existing: remapIdsDeep(conf.existing, effectiveIds),
+        candidate: remapIdsDeep(conf.candidate, effectiveIds),
+      }));
+      content = `${JSON.stringify(mapped, null, 2)}\n`;
+    } else if (rel === "ledger/change_log.jsonl") {
+      const lines = content.split(/\r?\n/).filter((l) => l.trim().length > 0);
+      const mappedLines = lines.map((line) => {
+        const entry = JSON.parse(line) as MemoryChangeLogEntry;
+        return JSON.stringify({
+          ...entry,
+          id: assertSafeId(mapId(entry.id), "changeLogId"),
+          runId: entry.runId ? (effectiveIds.get(entry.runId) ?? entry.runId) : null,
+          chapterId: entry.chapterId ? mapId(entry.chapterId) : null,
+          targetId: effectiveIds.get(entry.targetId) ?? entry.targetId,
+          before: remapIdsDeep(entry.before, effectiveIds),
+          after: remapIdsDeep(entry.after, effectiveIds),
+        });
+      });
+      content = mappedLines.join("\n") + (mappedLines.length > 0 ? "\n" : "");
     } else if (rel.startsWith("ledger/diffs/") && rel.endsWith(".json")) {
       const parsed = JSON.parse(content) as MemoryChapterLedgerFile;
       const nextChapterId = assertSafeId(mapId(parsed.chapterId), "chapterId");
@@ -1045,7 +1176,11 @@ export function remapMemoryBookBackup(
           id: assertSafeId(mapId(e.id), "edgeId"),
           characterId: mapId(e.characterId),
           factId: mapId(e.factId),
+          sinceChapterId: e.sinceChapterId ? mapId(e.sinceChapterId) : nextChapterId,
+          untilChapterId: e.untilChapterId ? mapId(e.untilChapterId) : null,
           sourceEntityId: e.sourceEntityId ? mapId(e.sourceEntityId) : null,
+          supersededBy: e.supersededBy ? mapId(e.supersededBy) : null,
+          originRunId: e.originRunId ? (effectiveIds.get(e.originRunId) ?? e.originRunId) : null,
         })),
       }, null, 2)}\n`;
     }

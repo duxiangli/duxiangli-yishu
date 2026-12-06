@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS chapter_diffs (
     chapter_id          TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
     seq_order           INTEGER NOT NULL,
     diff_version        INTEGER NOT NULL DEFAULT 1,
+    diff_seq            INTEGER NOT NULL DEFAULT 1,
     source_content_hash TEXT NOT NULL,
 
     status              TEXT NOT NULL DEFAULT 'proposed'
@@ -121,7 +122,10 @@ CREATE TABLE IF NOT EXISTS facts (
     origin_chapter_id TEXT REFERENCES chapters(id) ON DELETE SET NULL,
     origin_seq_order  INTEGER NOT NULL DEFAULT 0,
     status            TEXT NOT NULL DEFAULT 'active'
-                      CHECK (status IN ('active', 'obsolete')),
+                      CHECK (status IN ('active', 'obsolete', 'superseded', 'withdrawn')),
+    source            TEXT NOT NULL DEFAULT 'llm',
+    origin_run_id     TEXT,
+    superseded_by     TEXT,
     created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
@@ -131,8 +135,11 @@ CREATE TABLE IF NOT EXISTS knowledge_edges (
     id               TEXT PRIMARY KEY,
     character_id     TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
     fact_id          TEXT NOT NULL REFERENCES facts(id) ON DELETE CASCADE,
-    chapter_id       TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
-    seq_order        INTEGER NOT NULL,
+    chapter_id       TEXT REFERENCES chapters(id) ON DELETE CASCADE,
+    seq_order        INTEGER NOT NULL DEFAULT 0,
+    since_chapter_id TEXT REFERENCES chapters(id) ON DELETE CASCADE,
+    until_chapter_id TEXT REFERENCES chapters(id) ON DELETE SET NULL,
+    until_seq_order  INTEGER,
 
     source_type      TEXT NOT NULL
                      CHECK (source_type IN ('initial', 'witnessed', 'heard', 'deduced', 'document')),
@@ -142,7 +149,10 @@ CREATE TABLE IF NOT EXISTS knowledge_edges (
     evidence_excerpt TEXT,
 
     status           TEXT NOT NULL DEFAULT 'proposed'
-                     CHECK (status IN ('proposed', 'verified', 'retracted')),
+                     CHECK (status IN ('proposed', 'verified', 'retracted', 'active', 'superseded', 'withdrawn')),
+    superseded_by    TEXT,
+    source           TEXT NOT NULL DEFAULT 'llm',
+    origin_run_id    TEXT,
     created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
@@ -299,5 +309,245 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_extraction_runs_idem
     ON extraction_runs(chapter_id, content_hash, prompt_version)
     WHERE status IN ('running','succeeded');
 
+-- ============================================================================
+-- 11. 冲突裁决队列与记忆变更审计日志（P4-3 增量表）
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS conflict_queue (
+    id               TEXT PRIMARY KEY,
+    conflict_type    TEXT NOT NULL
+                     CHECK (conflict_type IN (
+                       'replay_precondition',
+                       'knowledge_time_inverted',
+                       'knowledge_state_overlap',
+                       'foreshadow_time_inverted',
+                       'manual_entry_conflict',
+                       'reextraction_mismatch'
+                     )),
+    severity         TEXT NOT NULL DEFAULT 'warn'
+                     CHECK (severity IN ('info', 'warn', 'error')),
+    chapter_id       TEXT REFERENCES chapters(id) ON DELETE SET NULL,
+    entity_id        TEXT,
+    target_table     TEXT,
+    target_id        TEXT,
+    summary          TEXT NOT NULL,
+    existing_json    TEXT CHECK (existing_json IS NULL OR json_valid(existing_json)),
+    candidate_json   TEXT CHECK (candidate_json IS NULL OR json_valid(candidate_json)),
+    resolution       TEXT NOT NULL DEFAULT 'open'
+                     CHECK (resolution IN ('open', 'keep_new', 'keep_old', 'manual', 'ignored')),
+    resolution_note  TEXT,
+    detected_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    resolved_at      TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_conflict_queue_open
+    ON conflict_queue(resolution, severity, detected_at);
+CREATE INDEX IF NOT EXISTS idx_conflict_queue_chapter
+    ON conflict_queue(chapter_id, resolution);
+
+CREATE TABLE IF NOT EXISTS memory_change_log (
+    id            TEXT PRIMARY KEY,
+    run_id        TEXT,
+    chapter_id    TEXT REFERENCES chapters(id) ON DELETE SET NULL,
+    target_table  TEXT NOT NULL,
+    target_id     TEXT NOT NULL,
+    action        TEXT NOT NULL
+                  CHECK (action IN ('insert', 'keep', 'update', 'withdraw', 'supersede', 'manual_conflict', 'resolve_conflict')),
+    before_json   TEXT CHECK (before_json IS NULL OR json_valid(before_json)),
+    after_json    TEXT CHECK (after_json IS NULL OR json_valid(after_json)),
+    note          TEXT,
+    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_change_log_chapter
+    ON memory_change_log(chapter_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_change_log_target
+    ON memory_change_log(target_table, target_id);
+
 COMMIT;
 `.trim();
+
+/**
+ * 幂等热升级既有 Per-Book memory.db（兼容 P4-3 之前创建的旧库）：
+ * - 为 chapter_diffs 补齐 diff_seq 列并回填 + 建唯一索引；
+ * - 若 facts / knowledge_edges 缺少 P4-3 新列或旧 CHECK 不含 superseded/withdrawn，则无损迁移表结构；
+ * - 补齐 since_chapter_id 回填与部分唯一索引 idx_knowledge_edges_active_uniq。
+ */
+export function ensureBookMemorySchema(db: import("node:sqlite").DatabaseSync): void {
+  const getColumns = (table: string): Set<string> => {
+    const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    return new Set(rows.map((r) => String(r.name)));
+  };
+  const getTableSql = (table: string): string => {
+    const row = db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
+      .get(table) as { sql?: string } | undefined;
+    return String(row?.sql ?? "");
+  };
+
+  // 1. chapter_diffs.diff_seq
+  const diffCols = getColumns("chapter_diffs");
+  if (!diffCols.has("diff_seq")) {
+    db.exec("ALTER TABLE chapter_diffs ADD COLUMN diff_seq INTEGER NOT NULL DEFAULT 1;");
+    const rows = db
+      .prepare("SELECT id, chapter_id, diff_version FROM chapter_diffs ORDER BY chapter_id ASC, diff_version ASC, rowid ASC")
+      .all() as Array<{ id: string; chapter_id: string; diff_version: number }>;
+    const seenByChapter = new Map<string, number>();
+    const upd = db.prepare("UPDATE chapter_diffs SET diff_seq = ? WHERE id = ?");
+    for (const row of rows) {
+      const prev = seenByChapter.get(row.chapter_id) ?? 0;
+      const next = Math.max(prev + 1, Number(row.diff_version) || 1);
+      seenByChapter.set(row.chapter_id, next);
+      upd.run(next, row.id);
+    }
+  }
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_chapter_diffs_chapter_seq
+        ON chapter_diffs(chapter_id, diff_seq);
+  `);
+
+  // 2. facts & knowledge_edges schema upgrade (safe rebuild when legacy CHECK or missing columns detected)
+  const factsSql = getTableSql("facts");
+  const factsCols = getColumns("facts");
+  const needFactsUpgrade =
+    !factsCols.has("source")
+    || !factsCols.has("origin_run_id")
+    || !factsCols.has("superseded_by")
+    || !factsSql.includes("'superseded'");
+
+  const edgeSql = getTableSql("knowledge_edges");
+  const edgeCols = getColumns("knowledge_edges");
+  const needEdgesUpgrade =
+    !edgeCols.has("since_chapter_id")
+    || !edgeCols.has("until_chapter_id")
+    || !edgeCols.has("until_seq_order")
+    || !edgeCols.has("superseded_by")
+    || !edgeCols.has("source")
+    || !edgeCols.has("origin_run_id")
+    || !edgeSql.includes("'superseded'")
+    || /chapter_id\s+TEXT\s+NOT\s+NULL/i.test(edgeSql);
+
+  if (needFactsUpgrade || needEdgesUpgrade) {
+    db.exec("PRAGMA foreign_keys = OFF;");
+    try {
+      db.exec("BEGIN IMMEDIATE;");
+      if (needFactsUpgrade) {
+        const hasSource = factsCols.has("source");
+        const hasOriginRun = factsCols.has("origin_run_id");
+        const hasSupersededBy = factsCols.has("superseded_by");
+        db.exec(`
+          CREATE TABLE facts__p43_new (
+              id                TEXT PRIMARY KEY,
+              code              TEXT UNIQUE,
+              summary           TEXT NOT NULL,
+              is_secret         INTEGER NOT NULL DEFAULT 1 CHECK (is_secret IN (0, 1)),
+              origin_chapter_id TEXT REFERENCES chapters(id) ON DELETE SET NULL,
+              origin_seq_order  INTEGER NOT NULL DEFAULT 0,
+              status            TEXT NOT NULL DEFAULT 'active'
+                                CHECK (status IN ('active', 'obsolete', 'superseded', 'withdrawn')),
+              source            TEXT NOT NULL DEFAULT 'llm',
+              origin_run_id     TEXT,
+              superseded_by     TEXT,
+              created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+          );
+          INSERT INTO facts__p43_new (
+              id, code, summary, is_secret, origin_chapter_id, origin_seq_order,
+              status, source, origin_run_id, superseded_by, created_at
+          )
+          SELECT
+              id, code, summary, is_secret, origin_chapter_id, origin_seq_order,
+              status,
+              ${hasSource ? "COALESCE(source, 'llm')" : "'llm'"},
+              ${hasOriginRun ? "origin_run_id" : "NULL"},
+              ${hasSupersededBy ? "superseded_by" : "NULL"},
+              created_at
+          FROM facts;
+          DROP TABLE facts;
+          ALTER TABLE facts__p43_new RENAME TO facts;
+          CREATE INDEX IF NOT EXISTS idx_facts_active_secret ON facts(status, is_secret, origin_seq_order);
+        `);
+      }
+
+      if (needEdgesUpgrade) {
+        const hasSince = edgeCols.has("since_chapter_id");
+        const hasUntilChap = edgeCols.has("until_chapter_id");
+        const hasUntilSeq = edgeCols.has("until_seq_order");
+        const hasSupersededBy = edgeCols.has("superseded_by");
+        const hasSource = edgeCols.has("source");
+        const hasOriginRun = edgeCols.has("origin_run_id");
+        db.exec(`
+          CREATE TABLE knowledge_edges__p43_new (
+              id               TEXT PRIMARY KEY,
+              character_id     TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+              fact_id          TEXT NOT NULL REFERENCES facts(id) ON DELETE CASCADE,
+              chapter_id       TEXT REFERENCES chapters(id) ON DELETE CASCADE,
+              seq_order        INTEGER NOT NULL DEFAULT 0,
+              since_chapter_id TEXT REFERENCES chapters(id) ON DELETE CASCADE,
+              until_chapter_id TEXT REFERENCES chapters(id) ON DELETE SET NULL,
+              until_seq_order  INTEGER,
+              source_type      TEXT NOT NULL
+                               CHECK (source_type IN ('initial', 'witnessed', 'heard', 'deduced', 'document')),
+              confidence       TEXT NOT NULL DEFAULT 'certain'
+                               CHECK (confidence IN ('certain', 'suspected', 'misinformed')),
+              source_entity_id TEXT REFERENCES entities(id) ON DELETE SET NULL,
+              evidence_excerpt TEXT,
+              status           TEXT NOT NULL DEFAULT 'proposed'
+                               CHECK (status IN ('proposed', 'verified', 'retracted', 'active', 'superseded', 'withdrawn')),
+              superseded_by    TEXT,
+              source           TEXT NOT NULL DEFAULT 'llm',
+              origin_run_id    TEXT,
+              created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+          );
+          INSERT INTO knowledge_edges__p43_new (
+              id, character_id, fact_id, chapter_id, seq_order,
+              since_chapter_id, until_chapter_id, until_seq_order,
+              source_type, confidence, source_entity_id, evidence_excerpt,
+              status, superseded_by, source, origin_run_id, created_at
+          )
+          SELECT
+              id, character_id, fact_id, chapter_id, seq_order,
+              ${hasSince ? "COALESCE(since_chapter_id, chapter_id)" : "chapter_id"},
+              ${hasUntilChap ? "until_chapter_id" : "NULL"},
+              ${hasUntilSeq ? "until_seq_order" : "NULL"},
+              source_type, confidence, source_entity_id, evidence_excerpt,
+              status,
+              ${hasSupersededBy ? "superseded_by" : "NULL"},
+              ${hasSource ? "COALESCE(source, 'llm')" : "'llm'"},
+              ${hasOriginRun ? "origin_run_id" : "NULL"},
+              created_at
+          FROM knowledge_edges;
+          DROP TABLE knowledge_edges;
+          ALTER TABLE knowledge_edges__p43_new RENAME TO knowledge_edges;
+          CREATE INDEX IF NOT EXISTS idx_knowledge_char_seq
+              ON knowledge_edges(character_id, status, seq_order);
+          CREATE INDEX IF NOT EXISTS idx_knowledge_fact_seq
+              ON knowledge_edges(fact_id, status, seq_order);
+          CREATE INDEX IF NOT EXISTS idx_knowledge_chapter
+              ON knowledge_edges(chapter_id);
+          CREATE INDEX IF NOT EXISTS idx_knowledge_edges_interval
+              ON knowledge_edges(character_id, status, seq_order, until_seq_order);
+        `);
+      }
+      db.exec("COMMIT;");
+    } catch (error) {
+      try {
+        db.exec("ROLLBACK;");
+      } catch {
+        /* ignore rollback error */
+      }
+      throw error;
+    } finally {
+      db.exec("PRAGMA foreign_keys = ON;");
+    }
+  }
+
+  db.exec(`
+    UPDATE knowledge_edges
+    SET since_chapter_id = chapter_id
+    WHERE since_chapter_id IS NULL AND chapter_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_knowledge_edges_interval
+        ON knowledge_edges(character_id, status, seq_order, until_seq_order);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_edges_active_uniq
+        ON knowledge_edges(character_id, fact_id, COALESCE(since_chapter_id, '__INIT__'))
+        WHERE status IN ('verified', 'active');
+  `);
+}

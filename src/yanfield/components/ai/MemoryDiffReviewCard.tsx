@@ -8,17 +8,19 @@ import {
   ChevronUp,
   Eye,
   EyeOff,
+  Lock,
   RefreshCw,
   ShieldAlert,
   Trash2,
 } from "lucide-react";
-import { ApiError, apiDelete, apiPost } from "@/lib/client/api";
+import { ApiError, apiDelete, apiGet, apiPost } from "@/lib/client/api";
 import { useT } from "@/lib/i18n";
 import type {
   MemoryEvidenceAnchor,
   MemoryHookPriority,
   MemoryKnowledgeConfidence,
   MemoryKnowledgeSourceType,
+  MemoryReconcilePreview,
   MemoryRiskLevel,
 } from "@/lib/types";
 import { cn } from "@/lib/ui/cn";
@@ -163,7 +165,28 @@ export function MemoryDiffReviewCard({
   const [rejecting, setRejecting] = React.useState(false);
   const [staleTriggered, setStaleTriggered] = React.useState(false);
   const [ambiguousIdx, setAmbiguousIdx] = React.useState<Record<string, number>>({});
+  const [reconcilePreview, setReconcilePreview] = React.useState<MemoryReconcilePreview | null>(null);
   const openedAtRef = React.useRef<number>(Date.now());
+
+  React.useEffect(() => {
+    let cancelled = false;
+    if (!novelId || !chapterId || !diff) {
+      setReconcilePreview(null);
+      return;
+    }
+    apiGet<MemoryReconcilePreview>(
+      `/api/memory/reconcile/${encodeURIComponent(chapterId)}?novelId=${encodeURIComponent(novelId)}`,
+    )
+      .then((res) => {
+        if (!cancelled) setReconcilePreview(res);
+      })
+      .catch(() => {
+        if (!cancelled) setReconcilePreview(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [novelId, chapterId, diff?.id]);
 
   // 可编辑状态（随 diff.id 重置）
   const [useTimeCursor, setUseTimeCursor] = React.useState(true);
@@ -447,6 +470,30 @@ export function MemoryDiffReviewCard({
               >
                 {tr("重新抽取")}
               </Button>
+            </div>
+          ) : null}
+
+          {/* 二次重提三态对账摘要与手工锁提示 */}
+          {reconcilePreview?.isReextraction ? (
+            <div className="space-y-1 rounded border border-accent/30 bg-accent-soft/50 px-2.5 py-1.5 text-[10.5px] text-ink-2">
+              <div className="font-medium text-accent">
+                {tr("二次重提三态对账：保留 {keep} · 更新 {update} · 撤回 {withdraw} · 新增 {insert}", {
+                  keep: reconcilePreview.summary.keep,
+                  update: reconcilePreview.summary.update,
+                  withdraw: reconcilePreview.summary.withdraw,
+                  insert: reconcilePreview.summary.insert,
+                })}
+              </div>
+              {reconcilePreview.summary.manualConflicts > 0 ? (
+                <div className="flex items-center gap-1 text-gold">
+                  <Lock className="size-3 shrink-0" />
+                  <span>
+                    {tr("含 {count} 条手工条目受保护（冲突已路由至冲突队列）", {
+                      count: reconcilePreview.summary.manualConflicts,
+                    })}
+                  </span>
+                </div>
+              ) : null}
             </div>
           ) : null}
 

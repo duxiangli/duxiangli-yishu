@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { getDbPath } from "@/lib/db/path";
-import { MEMORY_DB_PRAGMAS, MEMORY_SCHEMA_SQL } from "./ddl";
+import { ensureBookMemorySchema, MEMORY_DB_PRAGMAS, MEMORY_SCHEMA_SQL } from "./ddl";
 import { assertSafeId, resolveWithinRoot } from "./fs-safe";
 
 interface CachedConnection {
@@ -83,6 +83,7 @@ export function getBookMemoryDb(novelId: string): DatabaseSync {
   try {
     db.exec(MEMORY_DB_PRAGMAS);
     db.exec(MEMORY_SCHEMA_SQL);
+    ensureBookMemorySchema(db);
   } catch (error) {
     try {
       db.close();

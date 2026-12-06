@@ -10,7 +10,9 @@ import type {
 } from "@/lib/types";
 import { estimateTokens, uid } from "@/lib/ui/cn";
 import { getMemoryTxDepth, getNovelIdForBookMemoryDb, hasBookWorkspace, memoryNowIso, memoryTx } from "./db";
+import { scanTimelineConflicts } from "./conflicts";
 import { flushBookLedgerFromDb } from "./disk-writer";
+import { nextChapterDiffSeq } from "./reconcile";
 import {
   entityOpSchema,
   hookStateForOp,
@@ -215,20 +217,22 @@ export function completeExtractionToPendingReview(
       .prepare("SELECT COALESCE(MAX(diff_version), 0) AS max_ver FROM chapter_diffs WHERE chapter_id = ?")
       .get(input.chapterId) as { max_ver: number };
     const diffVersion = Number(maxVerRow.max_ver) + 1;
+    const diffSeq = nextChapterDiffSeq(db, input.chapterId);
     const diffId = uid("diff");
     const payloadToStore = input.rawLlmOutput === undefined ? proposal : input.rawLlmOutput;
 
     db.prepare(`
       INSERT INTO chapter_diffs (
-        id, chapter_id, seq_order, diff_version, source_content_hash,
+        id, chapter_id, seq_order, diff_version, diff_seq, source_content_hash,
         status, time_cursor_delta, entity_ops_json, raw_llm_output_json, created_at
       )
-      VALUES (?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?)
     `).run(
       diffId,
       input.chapterId,
       Number(row.seq_order),
       diffVersion,
+      diffSeq,
       input.sourceContentHash,
       proposal.time_cursor_delta ?? null,
       JSON.stringify(proposal.entity_ops),
@@ -238,10 +242,10 @@ export function completeExtractionToPendingReview(
 
     const insertEdge = db.prepare(`
       INSERT INTO knowledge_edges (
-        id, character_id, fact_id, chapter_id, seq_order,
-        source_type, confidence, source_entity_id, evidence_excerpt, status, created_at
+        id, character_id, fact_id, chapter_id, seq_order, since_chapter_id,
+        source_type, confidence, source_entity_id, evidence_excerpt, status, source, origin_run_id, created_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', 'llm', ?, ?)
     `);
 
     for (const edge of proposal.knowledge_edges) {
@@ -252,10 +256,12 @@ export function completeExtractionToPendingReview(
         factId,
         input.chapterId,
         Number(row.seq_order),
+        input.chapterId,
         edge.source_type,
         edge.confidence ?? "certain",
         edge.source_entity_id ?? null,
         edge.evidence_excerpt ?? null,
+        diffId,
         now,
       );
     }
@@ -406,6 +412,7 @@ export interface VerifyDiffInput {
   extraKnowledgeEdges?: ProposedKnowledgeEdgeInput[];
   approvedHooks?: ProposedHookOpInput[];
   chapterSummary200?: string;
+  skipEdgePromotion?: boolean;
 }
 
 export interface VerifyDiffResult {
@@ -491,47 +498,72 @@ export function verifyAndMergeDiff(db: DatabaseSync, input: VerifyDiffInput): Ve
     `).run(finalTimeCursor ?? null, JSON.stringify(finalOps), now, diff.id);
 
     // 认知边审阅确认
-    if (input.approvedEdgeIds !== undefined) {
-      const approvedSet = new Set(input.approvedEdgeIds);
-      const proposedEdges = db
-        .prepare("SELECT id, character_id, source_entity_id FROM knowledge_edges WHERE chapter_id = ? AND status = 'proposed'")
-        .all(input.chapterId) as Array<{ id: string; character_id: string; source_entity_id: string | null }>;
-      for (const edge of proposedEdges) {
-        if (approvedSet.has(edge.id)) {
-          db.prepare("UPDATE knowledge_edges SET status = 'verified' WHERE id = ?").run(edge.id);
+    if (!input.skipEdgePromotion) {
+      if (input.approvedEdgeIds !== undefined) {
+        const approvedSet = new Set(input.approvedEdgeIds);
+        const proposedEdges = db
+          .prepare("SELECT id, character_id, fact_id, since_chapter_id, source_entity_id FROM knowledge_edges WHERE chapter_id = ? AND status = 'proposed'")
+          .all(input.chapterId) as Array<{ id: string; character_id: string; fact_id: string; since_chapter_id: string | null; source_entity_id: string | null }>;
+        for (const edge of proposedEdges) {
+          if (approvedSet.has(edge.id)) {
+            db.prepare(`
+              UPDATE knowledge_edges
+              SET status = 'superseded', superseded_by = ?
+              WHERE character_id = ? AND fact_id = ? AND COALESCE(since_chapter_id, '__INIT__') = ?
+                AND status IN ('verified', 'active') AND id <> ?
+            `).run(edge.id, edge.character_id, edge.fact_id, edge.since_chapter_id ?? input.chapterId, edge.id);
+            db.prepare("UPDATE knowledge_edges SET status = 'verified', since_chapter_id = COALESCE(since_chapter_id, chapter_id) WHERE id = ?").run(edge.id);
+            changedEntities.add(edge.character_id);
+          } else {
+            db.prepare("UPDATE knowledge_edges SET status = 'retracted' WHERE id = ?").run(edge.id);
+          }
+        }
+      } else {
+        const promoted = db
+          .prepare("SELECT id, character_id, fact_id, since_chapter_id FROM knowledge_edges WHERE chapter_id = ? AND status = 'proposed'")
+          .all(input.chapterId) as Array<{ id: string; character_id: string; fact_id: string; since_chapter_id: string | null }>;
+        for (const edge of promoted) {
+          db.prepare(`
+            UPDATE knowledge_edges
+            SET status = 'superseded', superseded_by = ?
+            WHERE character_id = ? AND fact_id = ? AND COALESCE(since_chapter_id, '__INIT__') = ?
+              AND status IN ('verified', 'active') AND id <> ?
+          `).run(edge.id, edge.character_id, edge.fact_id, edge.since_chapter_id ?? input.chapterId, edge.id);
+          db.prepare("UPDATE knowledge_edges SET status = 'verified', since_chapter_id = COALESCE(since_chapter_id, chapter_id) WHERE id = ?").run(edge.id);
           changedEntities.add(edge.character_id);
-        } else {
-          db.prepare("UPDATE knowledge_edges SET status = 'retracted' WHERE id = ?").run(edge.id);
         }
       }
-    } else {
-      const promoted = db
-        .prepare("SELECT id, character_id FROM knowledge_edges WHERE chapter_id = ? AND status = 'proposed'")
-        .all(input.chapterId) as Array<{ id: string; character_id: string }>;
-      db.prepare("UPDATE knowledge_edges SET status = 'verified' WHERE chapter_id = ? AND status = 'proposed'").run(input.chapterId);
-      for (const edge of promoted) changedEntities.add(edge.character_id);
     }
 
     if (input.extraKnowledgeEdges?.length) {
       const insertEdge = db.prepare(`
         INSERT INTO knowledge_edges (
-          id, character_id, fact_id, chapter_id, seq_order,
-          source_type, confidence, source_entity_id, evidence_excerpt, status, created_at
+          id, character_id, fact_id, chapter_id, seq_order, since_chapter_id,
+          source_type, confidence, source_entity_id, evidence_excerpt, status, source, origin_run_id, created_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'verified', ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'verified', 'llm', ?, ?)
       `);
       for (const extra of input.extraKnowledgeEdges) {
         const factId = resolveOrCreateFact(db, extra, input.chapterId, Number(chapter.seq_order), now);
+        const edgeId = extra.id ?? uid("ke");
+        db.prepare(`
+          UPDATE knowledge_edges
+          SET status = 'superseded', superseded_by = ?
+          WHERE character_id = ? AND fact_id = ? AND COALESCE(since_chapter_id, '__INIT__') = ?
+            AND status IN ('verified', 'active')
+        `).run(edgeId, extra.character_id, factId, input.chapterId);
         insertEdge.run(
-          extra.id ?? uid("ke"),
+          edgeId,
           extra.character_id,
           factId,
           input.chapterId,
           Number(chapter.seq_order),
+          input.chapterId,
           extra.source_type,
           extra.confidence ?? "certain",
           extra.source_entity_id ?? null,
           extra.evidence_excerpt ?? null,
+          diff.id,
           now,
         );
         changedEntities.add(extra.character_id);
@@ -675,6 +707,7 @@ export function verifyAndMergeDiff(db: DatabaseSync, input: VerifyDiffInput): Ve
     `).run(now, finalTimeCursor ?? null, now, input.chapterId);
 
     const cascadedChapterIds = cascadeDirtyByEntities(db, Number(chapter.seq_order), [...changedEntities]);
+    scanTimelineConflicts(db);
     return {
       diffId: diff.id,
       verifiedAt: now,

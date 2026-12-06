@@ -9,11 +9,17 @@ import type {
   Location,
   MemoryAliasEntityType,
   MemoryAliasRecord,
+  MemoryChangeLogAction,
+  MemoryChangeLogEntry,
   MemoryChapterLedgerDiffEntry,
   MemoryChapterLedgerEdgeEntry,
   MemoryChapterLedgerFile,
   MemoryChapterLedgerRefEntry,
   MemoryChapterState,
+  MemoryConflictRecord,
+  MemoryConflictResolution,
+  MemoryConflictSeverity,
+  MemoryConflictType,
   MemoryEntityAccessType,
   MemoryEntityOp,
   MemoryEntityRecord,
@@ -362,6 +368,9 @@ export function flushBookLedgerFromDb(novelId: string, db: DatabaseSync): Memory
     originChapterId: row.origin_chapter_id == null ? null : String(row.origin_chapter_id),
     originSeqOrder: Number(row.origin_seq_order),
     status: row.status as MemoryFactRecord["status"],
+    source: row.source == null ? "llm" : String(row.source),
+    originRunId: row.origin_run_id == null ? null : String(row.origin_run_id),
+    supersededBy: row.superseded_by == null ? null : String(row.superseded_by),
     createdAt: String(row.created_at),
   }));
 
@@ -406,6 +415,7 @@ export function flushBookLedgerFromDb(novelId: string, db: DatabaseSync): Memory
     list.push({
       id: String(row.id),
       diffVersion: Number(row.diff_version),
+      diffSeq: Number(row.diff_seq ?? row.diff_version),
       sourceContentHash: String(row.source_content_hash),
       status: row.status as MemoryChapterLedgerDiffEntry["status"],
       timeCursorDelta: row.time_cursor_delta == null ? null : String(row.time_cursor_delta),
@@ -426,17 +436,24 @@ export function flushBookLedgerFromDb(novelId: string, db: DatabaseSync): Memory
 
   const edgesByChapter = new Map<string, MemoryChapterLedgerEdgeEntry[]>();
   for (const row of edgeRows) {
-    const cid = String(row.chapter_id);
+    const cid = row.chapter_id == null ? null : String(row.chapter_id);
+    if (!cid) continue;
     const list = edgesByChapter.get(cid) ?? [];
     list.push({
       id: String(row.id),
       characterId: String(row.character_id),
       factId: String(row.fact_id),
+      sinceChapterId: row.since_chapter_id == null ? cid : String(row.since_chapter_id),
+      untilChapterId: row.until_chapter_id == null ? null : String(row.until_chapter_id),
+      untilSeqOrder: row.until_seq_order == null ? null : Number(row.until_seq_order),
       sourceType: row.source_type as MemoryKnowledgeSourceType,
       confidence: row.confidence as MemoryKnowledgeConfidence,
       sourceEntityId: row.source_entity_id == null ? null : String(row.source_entity_id),
       evidenceExcerpt: row.evidence_excerpt == null ? null : String(row.evidence_excerpt),
       status: row.status as MemoryKnowledgeStatus,
+      supersededBy: row.superseded_by == null ? null : String(row.superseded_by),
+      source: row.source == null ? "llm" : String(row.source),
+      originRunId: row.origin_run_id == null ? null : String(row.origin_run_id),
       createdAt: String(row.created_at),
     });
     edgesByChapter.set(cid, list);
@@ -482,6 +499,48 @@ export function flushBookLedgerFromDb(novelId: string, db: DatabaseSync): Memory
     finishedAt: row.finished_at == null ? null : String(row.finished_at),
   }));
 
+  const conflictRows = db.prepare(`
+    SELECT * FROM conflict_queue
+    ORDER BY detected_at ASC, id ASC
+  `).all() as Array<Record<string, unknown>>;
+
+  const conflicts: MemoryConflictRecord[] = conflictRows.map((row) => ({
+    id: String(row.id),
+    conflictType: row.conflict_type as MemoryConflictType,
+    severity: row.severity as MemoryConflictSeverity,
+    chapterId: row.chapter_id == null ? null : String(row.chapter_id),
+    entityId: row.entity_id == null ? null : String(row.entity_id),
+    targetTable: row.target_table == null ? null : String(row.target_table),
+    targetId: row.target_id == null ? null : String(row.target_id),
+    summary: String(row.summary),
+    existing: row.existing_json ? (JSON.parse(String(row.existing_json)) as unknown) : null,
+    candidate: row.candidate_json ? (JSON.parse(String(row.candidate_json)) as unknown) : null,
+    resolution: row.resolution as MemoryConflictResolution,
+    resolutionNote: row.resolution_note == null ? null : String(row.resolution_note),
+    detectedAt: String(row.detected_at),
+    resolvedAt: row.resolved_at == null ? null : String(row.resolved_at),
+  }));
+
+  const changeLogRows = db.prepare(`
+    SELECT * FROM memory_change_log
+    ORDER BY created_at ASC, rowid ASC
+  `).all() as Array<Record<string, unknown>>;
+
+  const changeLogs: MemoryChangeLogEntry[] = changeLogRows.map((row) => ({
+    id: String(row.id),
+    runId: row.run_id == null ? null : String(row.run_id),
+    chapterId: row.chapter_id == null ? null : String(row.chapter_id),
+    targetTable: String(row.target_table),
+    targetId: String(row.target_id),
+    action: row.action as MemoryChangeLogAction,
+    before: row.before_json ? (JSON.parse(String(row.before_json)) as unknown) : null,
+    after: row.after_json ? (JSON.parse(String(row.after_json)) as unknown) : null,
+    note: row.note == null ? null : String(row.note),
+    createdAt: String(row.created_at),
+  }));
+
+  const changeLogJsonl = changeLogs.map((entry) => JSON.stringify(entry)).join("\n") + (changeLogs.length > 0 ? "\n" : "");
+
   const manifest: MemoryLedgerManifest = {
     version: 1,
     novelId: assertSafeId(novelId, "novelId"),
@@ -496,6 +555,8 @@ export function flushBookLedgerFromDb(novelId: string, db: DatabaseSync): Memory
   atomicWriteJsonFile(resolveWithinRoot(ledgerDir, "hooks.json"), hooks);
   atomicWriteJsonFile(resolveWithinRoot(ledgerDir, "summaries.json"), summaries);
   atomicWriteJsonFile(resolveWithinRoot(ledgerDir, "extraction_runs.json"), extractionRuns);
+  atomicWriteJsonFile(resolveWithinRoot(ledgerDir, "conflicts.json"), conflicts);
+  atomicWriteTextFile(resolveWithinRoot(ledgerDir, "change_log.jsonl"), changeLogJsonl);
 
   for (const row of chapterRows) {
     const cid = assertSafeId(String(row.id), "chapterId");

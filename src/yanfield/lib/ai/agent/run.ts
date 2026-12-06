@@ -20,7 +20,8 @@ import type { AgentRequest, AgentRun, AgentStep, Fields } from "./types"
 import { openWorkspace } from "./workspace"
 import { retrieveRag } from "@/lib/ai/rag-status"
 import { mcpReferencePrompt } from "@/lib/mcp/manager"
-import { hasBookMemoryDb } from "@/lib/memory/db"
+import { getBookMemoryDb, hasBookMemoryDb } from "@/lib/memory/db"
+import { getUnresolvedConflictGate } from "@/lib/memory/conflicts"
 import { buildDeterministicMemoryContext, buildLocalRewriteMemoryContext } from "@/lib/memory/context-builder"
 import { stripHtmlToPlainText } from "@/lib/memory/markdown"
 import { resolveAgentContextBudget } from "./context"
@@ -37,13 +38,27 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
     request = {...request, ...retry.requestContext, chapterId:retry.chapterId}
   }
   if(request.chapterId && repo.getChapter(request.chapterId)?.novelId!==novel.id) throw new ApiError("章节不属于该作品",400)
+  const memoryEnabled = hasBookMemoryDb(novel.id)
+  const preSelection = request.context?.includeSelection === false ? undefined : request.selection
+  const preLocalRewriteMode =
+    (request.mode === "character_epistemic_rewrite" || request.mode === "local_rewrite") &&
+    Boolean(preSelection?.trim())
+  if (memoryEnabled && !preLocalRewriteMode && !request.allowConflictBacklogOverride) {
+    const gate = getUnresolvedConflictGate(getBookMemoryDb(novel.id))
+    if (gate.blocked) {
+      throw new ApiError(
+        `E_CONFLICT_BACKLOG_BLOCKED: 当前作品存在 ${gate.unresolvedCount} 条待裁决冲突（上限 ${gate.threshold} 条），请先在记忆冲突队列完成裁决后再生成新章`,
+        409,
+        { code: "E_CONFLICT_BACKLOG_BLOCKED", ...gate },
+      )
+    }
+  }
   const target=resolveTarget("chat")
   const config=mergeContextConfig(request.context)
   const selection=config.includeSelection?request.selection:undefined
   const model = target.provider.models.find(item => item.id === target.model)
   const window = model?.contextWindow ?? 0
   const reserve = config.maxTokens || model?.maxOutputTokens || 8000
-  const memoryEnabled = hasBookMemoryDb(novel.id)
   const budget = resolveAgentContextBudget(novel.id, window, config.contextBudget, reserve)
   let memoryContext: ReturnType<typeof buildDeterministicMemoryContext> | undefined
   const isLocalRewriteMode =

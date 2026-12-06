@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { AliasApiError } from "@/lib/memory/aliases";
+import { MemoryConflictError } from "@/lib/memory/conflicts";
 import { ExtractionGuardError } from "@/lib/memory/extraction-guards";
 import { MemoryApiError } from "@/lib/memory/extractor";
 import { MemoryStateError } from "@/lib/memory/state-machine";
@@ -16,6 +17,18 @@ export function memoryJsonError(error: unknown) {
         },
       },
       { status: error.status },
+    );
+  }
+  if (error instanceof MemoryConflictError) {
+    return NextResponse.json(
+      {
+        error: {
+          code: error.code,
+          message: error.message,
+          ...(error.details !== undefined ? { details: error.details } : {}),
+        },
+      },
+      { status: error.statusCode },
     );
   }
   if (error instanceof MemoryStateError) {

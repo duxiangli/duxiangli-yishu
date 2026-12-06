@@ -80,6 +80,8 @@ try {
     "chapter_contents",
     "entity_aliases",
     "extraction_runs",
+    "conflict_queue",
+    "memory_change_log",
   ];
   const actualTables = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'chapter_fts%'")

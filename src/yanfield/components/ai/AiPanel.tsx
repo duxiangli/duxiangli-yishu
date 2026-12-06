@@ -27,6 +27,7 @@ import { AiPanelOverlays } from "./AiPanelOverlays";
 import { ArcCompactionCard } from "./ArcCompactionCard";
 import { BalanceIndicator } from "./BalanceIndicator";
 import { ChatComposer } from "./ChatComposer";
+import { ConflictQueueCard } from "./ConflictQueueCard";
 import { ContextCapsuleBar } from "./ContextCapsuleBar";
 import { useContextPreview } from "./ContextMeter";
 import { MemoryDiffReviewCard, type ChapterDiffReviewResponse } from "./MemoryDiffReviewCard";
@@ -142,8 +143,32 @@ export function AiPanel({
     void refreshMemoryDiff();
   }, [refreshMemoryDiff]);
 
+  const [conflictQueueOpen, setConflictQueueOpen] = React.useState(false);
+  const [conflictGate, setConflictGate] = React.useState<{
+    blocked: boolean;
+    unresolvedCount: number;
+    threshold: number;
+  }>({ blocked: false, unresolvedCount: 0, threshold: 5 });
+
+  const refreshConflictGate = React.useCallback(async () => {
+    if (!novelId) return;
+    try {
+      const res = await apiGet<{ gate: { blocked: boolean; unresolvedCount: number; threshold: number } }>(
+        `/api/memory/conflicts?novelId=${encodeURIComponent(novelId)}&resolution=open&limit=1`,
+      );
+      if (res?.gate) setConflictGate(res.gate);
+    } catch {
+      /* ignore when memory db not yet initialized */
+    }
+  }, [novelId]);
+
+  React.useEffect(() => {
+    void refreshConflictGate();
+  }, [refreshConflictGate]);
+
   useDataChanged(() => {
     void refreshMemoryDiff();
+    void refreshConflictGate();
     preview.refresh();
   }, ["memory", "chapters"]);
 
@@ -593,11 +618,25 @@ export function AiPanel({
         extracting={extractingMemory}
         canExtract={Boolean(chapterId)}
         loading={preview.loading}
+        openConflictCount={conflictGate.unresolvedCount}
+        conflictBlocked={conflictGate.blocked}
+        onOpenConflicts={() => setConflictQueueOpen((v) => !v)}
         onOpenArcCompaction={(range) => {
           setArcHint(null);
           setActiveArcRange(range);
         }}
       />
+
+      {conflictQueueOpen ? (
+        <ConflictQueueCard
+          novelId={novelId}
+          onClose={() => setConflictQueueOpen(false)}
+          onChanged={(nextGate) => {
+            setConflictGate(nextGate);
+            preview.refresh();
+          }}
+        />
+      ) : null}
 
       {arcHint?.needed ? (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-accent-soft/60 px-3 py-1.5 text-[11px] text-accent">
