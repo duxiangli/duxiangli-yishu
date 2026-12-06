@@ -31,7 +31,7 @@ export type MemoryDiffStatus =
 
 export type MemoryEntityAccessType = "read" | "write" | "mentioned";
 
-export type MemoryFactStatus = "active" | "obsolete";
+export type MemoryFactStatus = "active" | "obsolete" | "superseded" | "withdrawn";
 
 export type MemoryKnowledgeSourceType =
   | "initial"
@@ -42,7 +42,15 @@ export type MemoryKnowledgeSourceType =
 
 export type MemoryKnowledgeConfidence = "certain" | "suspected" | "misinformed";
 
-export type MemoryKnowledgeStatus = "proposed" | "verified" | "retracted";
+export type MemoryKnowledgeStatus =
+  | "proposed"
+  | "verified"
+  | "retracted"
+  | "active"
+  | "superseded"
+  | "withdrawn";
+
+export type MemoryEntrySource = "llm" | "manual";
 
 export type MemoryHookState = "open" | "triggered" | "closed" | "abandoned";
 
@@ -54,6 +62,25 @@ export type MemorySummaryStatus = "draft" | "verified" | "stale";
 
 export type MemoryEntityOpKind = "set" | "merge" | "append" | "remove" | "delete";
 
+export type MemoryOpPreconditionKind =
+  | "eq"
+  | "ne"
+  | "in"
+  | "not_in"
+  | "contains"
+  | "not_contains"
+  | "exists"
+  | "absent";
+
+export interface MemoryOpPrecondition {
+  entity: {
+    id: string;
+    field: string;
+  };
+  op: MemoryOpPreconditionKind;
+  value?: unknown;
+}
+
 export interface MemoryEntityOp {
   op: MemoryEntityOpKind;
   entity_id: string;
@@ -62,6 +89,7 @@ export interface MemoryEntityOp {
   new?: unknown;
   value?: unknown;
   evidence?: string;
+  requires?: MemoryOpPrecondition[];
 }
 
 export interface MemoryChapterRecord {
@@ -98,6 +126,7 @@ export interface MemoryChapterDiffRecord {
   chapterId: string;
   seqOrder: number;
   diffVersion: number;
+  diffSeq?: number;
   sourceContentHash: string;
   status: MemoryDiffStatus;
   timeCursorDelta: string | null;
@@ -122,6 +151,9 @@ export interface MemoryFactRecord {
   originChapterId: string | null;
   originSeqOrder: number;
   status: MemoryFactStatus;
+  source?: MemoryEntrySource | string;
+  originRunId?: string | null;
+  supersededBy?: string | null;
   createdAt: string;
 }
 
@@ -129,13 +161,19 @@ export interface MemoryKnowledgeEdgeRecord {
   id: string;
   characterId: string;
   factId: string;
-  chapterId: string;
+  chapterId: string | null;
   seqOrder: number;
+  sinceChapterId?: string | null;
+  untilChapterId?: string | null;
+  untilSeqOrder?: number | null;
   sourceType: MemoryKnowledgeSourceType;
   confidence: MemoryKnowledgeConfidence;
   sourceEntityId: string | null;
   evidenceExcerpt: string | null;
   status: MemoryKnowledgeStatus;
+  supersededBy?: string | null;
+  source?: MemoryEntrySource | string;
+  originRunId?: string | null;
   createdAt: string;
 }
 
@@ -179,6 +217,102 @@ export interface WorldLedgerSnapshot {
   timeCursor: string | null;
   entities: Record<string, Record<string, unknown>>;
   appliedDiffCount: number;
+  preconditionViolations?: MemoryReplayPreconditionViolation[];
+}
+
+export interface MemoryReplayPreconditionViolation {
+  chapterId: string;
+  seqOrder: number;
+  diffId: string;
+  opIndex: number;
+  op: MemoryEntityOp;
+  failedPrecondition: MemoryOpPrecondition;
+  actualValue: unknown;
+  reason: string;
+}
+
+export type MemoryConflictType =
+  | "replay_precondition"
+  | "knowledge_time_inverted"
+  | "knowledge_state_overlap"
+  | "foreshadow_time_inverted"
+  | "manual_entry_conflict"
+  | "reextraction_mismatch";
+
+export type MemoryConflictSeverity = "info" | "warn" | "error";
+
+export type MemoryConflictResolution = "open" | "keep_new" | "keep_old" | "manual" | "ignored";
+
+export interface MemoryConflictRecord {
+  id: string;
+  conflictType: MemoryConflictType;
+  severity: MemoryConflictSeverity;
+  chapterId: string | null;
+  entityId: string | null;
+  targetTable: string | null;
+  targetId: string | null;
+  summary: string;
+  existing: unknown | null;
+  candidate: unknown | null;
+  resolution: MemoryConflictResolution;
+  resolutionNote: string | null;
+  detectedAt: string;
+  resolvedAt: string | null;
+}
+
+export type MemoryChangeLogAction =
+  | "insert"
+  | "keep"
+  | "update"
+  | "withdraw"
+  | "supersede"
+  | "manual_conflict"
+  | "resolve_conflict";
+
+export interface MemoryChangeLogEntry {
+  id: string;
+  runId: string | null;
+  chapterId: string | null;
+  targetTable: string;
+  targetId: string;
+  action: MemoryChangeLogAction;
+  before: unknown | null;
+  after: unknown | null;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface MemoryConflictGateStatus {
+  blocked: boolean;
+  unresolvedCount: number;
+  threshold: number;
+  orderConflictCount: number;
+  errorCount: number;
+}
+
+export interface MemoryReconcileItem {
+  key: string;
+  targetTable: "facts" | "knowledge_edges" | "hooks";
+  action: "keep" | "update" | "withdraw" | "insert" | "manual_conflict";
+  existingId?: string;
+  label: string;
+  isManualProtected?: boolean;
+  before?: unknown;
+  after?: unknown;
+  reason?: string;
+}
+
+export interface MemoryReconcilePreview {
+  chapterId: string;
+  isReextraction: boolean;
+  summary: {
+    keep: number;
+    update: number;
+    withdraw: number;
+    insert: number;
+    manualConflicts: number;
+  };
+  items: MemoryReconcileItem[];
 }
 
 export interface CharacterKnownFact {
@@ -226,6 +360,7 @@ export interface MemoryLedgerHookEntry extends MemoryHookRecord {
 export interface MemoryChapterLedgerDiffEntry {
   id: string;
   diffVersion: number;
+  diffSeq?: number;
   sourceContentHash: string;
   status: MemoryDiffStatus;
   timeCursorDelta: string | null;
@@ -239,11 +374,17 @@ export interface MemoryChapterLedgerEdgeEntry {
   id: string;
   characterId: string;
   factId: string;
+  sinceChapterId?: string | null;
+  untilChapterId?: string | null;
+  untilSeqOrder?: number | null;
   sourceType: MemoryKnowledgeSourceType;
   confidence: MemoryKnowledgeConfidence;
   sourceEntityId: string | null;
   evidenceExcerpt: string | null;
   status: MemoryKnowledgeStatus;
+  supersededBy?: string | null;
+  source?: MemoryEntrySource | string;
+  originRunId?: string | null;
   createdAt: string;
 }
 
@@ -278,6 +419,8 @@ export interface MemoryRebuildReport {
   rebuiltEdges: number;
   rebuiltAliases?: number;
   rebuiltExtractionRuns?: number;
+  rebuiltConflicts?: number;
+  rebuiltChangeLogs?: number;
   ftsRowCount: number;
   externalEditedCount: number;
   externalEditedChapterIds: string[];

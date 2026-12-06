@@ -10,6 +10,15 @@ import type {
   MemoryKnowledgeSourceType,
 } from "@/lib/types";
 
+export const opPreconditionSchema = z.object({
+  entity: z.object({
+    id: z.string().trim().min(1),
+    field: z.string().trim().min(1),
+  }).strict(),
+  op: z.enum(["eq", "ne", "in", "not_in", "contains", "not_contains", "exists", "absent"]),
+  value: z.unknown().optional(),
+}).strict();
+
 export const entityOpSchema = z.object({
   op: z.enum(["set", "merge", "append", "remove", "delete"]),
   entity_id: z.string().trim().min(1),
@@ -18,6 +27,7 @@ export const entityOpSchema = z.object({
   new: z.unknown().optional(),
   value: z.unknown().optional(),
   evidence: z.string().max(400).optional(),
+  requires: z.array(opPreconditionSchema).optional(),
 }).strict();
 
 export const diffEntityRefInputSchema = z.object({
@@ -154,6 +164,7 @@ export const extractionEntityOpSchema = z.object({
   confidence_score: z.number().min(0).max(1).optional(),
   risk: riskLevelSchema.optional(),
   evidence_anchor: evidenceAnchorSchema.optional(),
+  requires: z.array(opPreconditionSchema).optional(),
   op: z.enum(["set", "unset", "add_item", "remove_item"]),
   entity_id: z.string().min(1),
   field: z.string().trim().min(1).max(64),
@@ -250,6 +261,7 @@ export function parseExtractionDiffProposal(input: unknown): ExtractionDiffPropo
 
 /** 将 P1-2 抽取 op 映射为 P0-1 状态机入账使用的 MemoryEntityOp。 */
 export function toMemoryEntityOp(op: ExtractionEntityOp): MemoryEntityOp {
+  const requires = op.requires && op.requires.length > 0 ? op.requires : undefined;
   switch (op.op) {
     case "set":
       return {
@@ -259,6 +271,7 @@ export function toMemoryEntityOp(op: ExtractionEntityOp): MemoryEntityOp {
         old: op.old_value,
         new: op.new_value,
         evidence: op.evidence,
+        ...(requires ? { requires } : {}),
       };
     case "unset":
       return {
@@ -267,6 +280,7 @@ export function toMemoryEntityOp(op: ExtractionEntityOp): MemoryEntityOp {
         field: op.field,
         old: op.old_value,
         evidence: op.evidence,
+        ...(requires ? { requires } : {}),
       };
     case "add_item":
       return {
@@ -275,6 +289,7 @@ export function toMemoryEntityOp(op: ExtractionEntityOp): MemoryEntityOp {
         field: op.field,
         value: op.new_value ?? op.old_value,
         evidence: op.evidence,
+        ...(requires ? { requires } : {}),
       };
     case "remove_item":
       return {
@@ -283,6 +298,7 @@ export function toMemoryEntityOp(op: ExtractionEntityOp): MemoryEntityOp {
         field: op.field,
         value: op.old_value ?? op.new_value,
         evidence: op.evidence,
+        ...(requires ? { requires } : {}),
       };
   }
 }

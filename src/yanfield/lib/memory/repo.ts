@@ -25,6 +25,7 @@ import type {
 } from "@/lib/types";
 import { estimateTokens, uid } from "@/lib/ui/cn";
 import { getBookMemoryDb, getMemoryTxDepth, hasBookMemoryDb, hasBookWorkspace, memoryNowIso, memoryTx } from "./db";
+import { scanTimelineConflicts } from "./conflicts";
 import { flushBookLedgerFromDb, removeBibleEntityMarkdown, removeChapterMarkdown } from "./disk-writer";
 import { hashMemoryText, stripHtmlToPlainText } from "./markdown";
 import { queryCharacterEpistemic, queryRelevantHooks, replayWorldState } from "./replay";
@@ -502,7 +503,8 @@ function reorderMemoryChaptersInTx(db: DatabaseSync, orderedChapterIds: readonly
   const updateChapSeq = db.prepare("UPDATE chapters SET seq_order = ?, updated_at = ? WHERE id = ?");
   const updateDiffSeq = db.prepare("UPDATE chapter_diffs SET seq_order = ? WHERE chapter_id = ?");
   const updateRefSeq = db.prepare("UPDATE diff_entity_refs SET seq_order = ? WHERE chapter_id = ?");
-  const updateEdgeSeq = db.prepare("UPDATE knowledge_edges SET seq_order = ? WHERE chapter_id = ?");
+  const updateEdgeSeq = db.prepare("UPDATE knowledge_edges SET seq_order = ? WHERE COALESCE(since_chapter_id, chapter_id) = ?");
+  const updateEdgeUntilSeq = db.prepare("UPDATE knowledge_edges SET until_seq_order = ? WHERE until_chapter_id = ?");
   const updateContentSeq = db.prepare("UPDATE chapter_contents SET seq_order = ? WHERE chapter_id = ?");
   const updateFactSeq = db.prepare("UPDATE facts SET origin_seq_order = ? WHERE origin_chapter_id = ?");
   const updateHookPlantSeq = db.prepare("UPDATE hooks SET planted_seq_order = ?, updated_at = ? WHERE planted_chapter_id = ?");
@@ -514,6 +516,7 @@ function reorderMemoryChaptersInTx(db: DatabaseSync, orderedChapterIds: readonly
     updateDiffSeq.run(newSeq, id);
     updateRefSeq.run(newSeq, id);
     updateEdgeSeq.run(newSeq, id);
+    updateEdgeUntilSeq.run(newSeq, id);
     updateContentSeq.run(newSeq, id);
     updateFactSeq.run(newSeq, id);
     updateHookPlantSeq.run(newSeq, now, id);
@@ -553,6 +556,8 @@ function reorderMemoryChaptersInTx(db: DatabaseSync, orderedChapterIds: readonly
         updated_at = ?
     WHERE end_seq >= ?
   `).run(now, minAffectedSeq);
+
+  scanTimelineConflicts(db);
 
   return [minAffectedSeq];
 }
@@ -655,6 +660,7 @@ export function listChapterDiffs(novelId: string, chapterId: string): MemoryChap
     chapterId: String(row.chapter_id),
     seqOrder: Number(row.seq_order),
     diffVersion: Number(row.diff_version),
+    diffSeq: Number(row.diff_seq ?? row.diff_version),
     sourceContentHash: String(row.source_content_hash),
     status: row.status as MemoryChapterDiffRecord["status"],
     timeCursorDelta: row.time_cursor_delta === null ? null : String(row.time_cursor_delta),

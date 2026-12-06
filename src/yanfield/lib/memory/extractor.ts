@@ -23,7 +23,14 @@ import type {
 } from "@/lib/types";
 import { uid } from "@/lib/ui/cn";
 import { getBookMemoryDb, hasBookMemoryDb, memoryTx } from "./db";
+import {
+  getUnresolvedConflictGate,
+  listConflicts,
+  resolveConflict,
+  scanTimelineConflicts,
+} from "./conflicts";
 import { flushBookLedgerFromDb } from "./disk-writer";
+import { applyReconciledChapterEntries, computeReextractionPreview } from "./reconcile";
 import {
   checkSummaryUnregisteredTerms,
   classifyItemRisk,
@@ -1100,6 +1107,13 @@ export interface ConfirmChapterDiffResult {
   verifiedAt: string;
   createdFactMap: Record<string, string>;
   cascadedChapterIds: string[];
+  reconcileSummary?: {
+    kept: number;
+    updated: number;
+    withdrawn: number;
+    inserted: number;
+    manualConflicts: number;
+  };
   arcCompactionHint: { needed: boolean; startSeq: number; endSeq: number } | null;
 }
 
@@ -1252,28 +1266,37 @@ export function confirmChapterMemoryDiff(
   const tempKeyToFactId: Record<string, string> = {};
   const txResult = memoryTx(db, () => {
     const now = new Date().toISOString();
-    const insertFact = db.prepare(`
-      INSERT INTO facts (id, code, summary, is_secret, status, origin_chapter_id, origin_seq_order, created_at)
-      VALUES (?, NULL, ?, ?, 'active', ?, ?, ?)
-    `);
+    const latestRun = db
+      .prepare(
+        `SELECT id FROM extraction_runs
+         WHERE chapter_id = ? AND content_hash = ? AND status = 'succeeded'
+         ORDER BY started_at DESC LIMIT 1`,
+      )
+      .get(chapterId, diffRow.source_content_hash) as { id: string } | undefined;
+    const originRunId = latestRun?.id ?? diffRow.id;
 
-    for (const nf of input.new_facts) {
-      const factId = `fact_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
-      insertFact.run(factId, nf.summary, nf.is_secret ? 1 : 0, chapterId, Number(chapterRow.seq_order), now);
-      tempKeyToFactId[nf.temp_key] = factId;
-    }
-
-    const extraKnowledgeEdges = input.knowledge_edges.map((edge) => {
-      const resolvedFactId = tempKeyToFactId[edge.fact_ref] ?? edge.fact_ref;
-      return {
-        character_id: edge.character_id,
-        fact_id: resolvedFactId,
-        source_type: edge.source_type as MemoryKnowledgeSourceType,
+    const reconcileRes = applyReconciledChapterEntries(db, {
+      chapterId,
+      seqOrder: Number(chapterRow.seq_order),
+      runId: originRunId,
+      facts: input.new_facts.map((nf) => ({
+        tempKey: nf.temp_key,
+        summary: nf.summary,
+        isSecret: nf.is_secret,
+      })),
+      edges: input.knowledge_edges.map((edge) => ({
+        characterId: edge.character_id,
+        factRef: edge.fact_ref,
+        sourceType: edge.source_type as MemoryKnowledgeSourceType,
         confidence: edge.confidence as MemoryKnowledgeConfidence,
-        source_entity_id: edge.source_entity_id ?? null,
-        evidence_excerpt: edge.evidence_excerpt,
-      };
+        sourceEntityId: edge.source_entity_id ?? null,
+        evidenceExcerpt: edge.evidence_excerpt,
+      })),
+      now,
     });
+    for (const [k, v] of reconcileRes.factIdByTempKey.entries()) {
+      tempKeyToFactId[k] = v;
+    }
 
     const entityRefs = [
       ...new Set([
@@ -1289,7 +1312,8 @@ export function confirmChapterMemoryDiff(
       entityRefs,
       timeCursorDelta: input.time_cursor_delta ?? null,
       approvedEdgeIds: [],
-      extraKnowledgeEdges,
+      extraKnowledgeEdges: [],
+      skipEdgePromotion: true,
       approvedHooks: input.hook_ops.map(toProposedHookOpInput),
       chapterSummary200: input.summary_200,
     });
@@ -1306,7 +1330,7 @@ export function confirmChapterMemoryDiff(
       ).run(Math.round(input.reviewDurationMs), chapterId, diffRow.source_content_hash);
     }
 
-    return verified;
+    return { verified, reconcileRes };
   });
 
   flushBookLedgerFromDb(novelId, db);
@@ -1314,10 +1338,17 @@ export function confirmChapterMemoryDiff(
 
   return {
     chapterId,
-    diffId: txResult.diffId,
-    verifiedAt: txResult.verifiedAt,
+    diffId: txResult.verified.diffId,
+    verifiedAt: txResult.verified.verifiedAt,
     createdFactMap: tempKeyToFactId,
-    cascadedChapterIds: txResult.cascadedChapterIds,
+    cascadedChapterIds: txResult.verified.cascadedChapterIds,
+    reconcileSummary: {
+      kept: txResult.reconcileRes.keptCount,
+      updated: txResult.reconcileRes.updatedCount,
+      withdrawn: txResult.reconcileRes.withdrawnCount,
+      inserted: txResult.reconcileRes.insertedCount,
+      manualConflicts: txResult.reconcileRes.manualConflictCount,
+    },
     arcCompactionHint,
   };
 }
@@ -1392,12 +1423,14 @@ export function getBookMemorySnapshotView(novelId: string, targetSeq?: number, c
 
   const worldState = replayWorldState(db, resolvedSeq);
   const hooks = queryRelevantHooks(db, resolvedSeq, castEntityIds ?? []);
+  const conflictGate = getUnresolvedConflictGate(db);
   const counts = {
     totalChapters: chapters.length,
     dirtyChapters: chapters.filter((c) => c.state === "dirty").length,
     extractingChapters: chapters.filter((c) => c.state === "extracting").length,
     pendingReviewChapters: chapters.filter((c) => c.state === "pending_review").length,
     verifiedChapters: chapters.filter((c) => c.state === "verified").length,
+    openConflicts: conflictGate.unresolvedCount,
   };
 
   const summaryStmt = db.prepare(
@@ -1468,6 +1501,7 @@ export function getBookMemorySnapshotView(novelId: string, targetSeq?: number, c
     worldState,
     entityHoverMap,
     hooks,
+    conflictGate,
     chapters: chapters.map((c) => {
       const sRow = summaryStmt.get(c.id) as { content: string } | undefined;
       return {
@@ -1660,4 +1694,108 @@ export function searchBookMemory(novelId: string, query: string, limit = 20) {
     })),
     hooks,
   };
+}
+
+/* ============================================================================
+ * P4-3 冲突队列与二次重提三态对账 API 服务层
+ * ============================================================================ */
+
+export function listBookConflictsForApi(
+  novelId: string,
+  opts?: { resolution?: "open" | "keep_new" | "keep_old" | "manual" | "ignored" | "all"; chapterId?: string; limit?: number },
+) {
+  if (!isMemoryNovelExists(novelId)) {
+    throw new MemoryApiError(404, "NOVEL_NOT_FOUND", `作品 ${novelId} 不存在`);
+  }
+  const db = getBookMemoryDb(novelId);
+  const items = listConflicts(db, opts);
+  const gate = getUnresolvedConflictGate(db);
+  return { novelId, items, gate };
+}
+
+export function scanBookConflictsForApi(novelId: string) {
+  if (!isMemoryNovelExists(novelId)) {
+    throw new MemoryApiError(404, "NOVEL_NOT_FOUND", `作品 ${novelId} 不存在`);
+  }
+  const db = getBookMemoryDb(novelId);
+  const scan = scanTimelineConflicts(db);
+  const items = listConflicts(db, { resolution: "open" });
+  const gate = getUnresolvedConflictGate(db);
+  flushBookLedgerFromDb(novelId, db);
+  return {
+    novelId,
+    detectedCount: scan.detected.length,
+    clearedCount: scan.clearedCount,
+    items,
+    gate,
+  };
+}
+
+export function resolveBookConflictForApi(
+  novelId: string,
+  conflictId: string,
+  resolution: "keep_new" | "keep_old" | "manual" | "ignored",
+  note?: string | null,
+) {
+  if (!isMemoryNovelExists(novelId)) {
+    throw new MemoryApiError(404, "NOVEL_NOT_FOUND", `作品 ${novelId} 不存在`);
+  }
+  const db = getBookMemoryDb(novelId);
+  const conflict = resolveConflict(db, conflictId, resolution, note ?? null);
+  const gate = getUnresolvedConflictGate(db);
+  return { novelId, conflict, gate };
+}
+
+export function getChapterReconcilePreviewForApi(novelId: string, chapterId: string) {
+  if (!isMemoryNovelExists(novelId)) {
+    throw new MemoryApiError(404, "NOVEL_NOT_FOUND", `作品 ${novelId} 不存在`);
+  }
+  const db = getBookMemoryDb(novelId);
+  const chapter = db
+    .prepare("SELECT id, seq_order FROM chapters WHERE id = ?")
+    .get(chapterId) as { id: string; seq_order: number } | undefined;
+  if (!chapter) {
+    throw new MemoryApiError(404, "CHAPTER_NOT_FOUND", `章节 ${chapterId} 不存在`);
+  }
+
+  const diffRow = db
+    .prepare("SELECT raw_llm_output_json FROM chapter_diffs WHERE chapter_id = ? AND status = 'proposed' ORDER BY diff_version DESC LIMIT 1")
+    .get(chapterId) as { raw_llm_output_json: string | null } | undefined;
+
+  let facts: Array<{ tempKey?: string; summary: string; isSecret: boolean }> = [];
+  let edges: Array<{
+    characterId: string;
+    factRef: string;
+    sourceType: MemoryKnowledgeSourceType;
+    confidence: MemoryKnowledgeConfidence;
+    sourceEntityId?: string | null;
+    evidenceExcerpt?: string | null;
+  }> = [];
+
+  if (diffRow?.raw_llm_output_json) {
+    try {
+      const parsed = JSON.parse(diffRow.raw_llm_output_json) as Partial<ExtractionDiffProposal>;
+      if (Array.isArray(parsed.new_facts)) {
+        facts = parsed.new_facts.map((f) => ({
+          tempKey: f.temp_key,
+          summary: f.summary,
+          isSecret: Boolean(f.is_secret),
+        }));
+      }
+      if (Array.isArray(parsed.knowledge_edges)) {
+        edges = parsed.knowledge_edges.map((e) => ({
+          characterId: e.character_id,
+          factRef: e.fact_ref,
+          sourceType: e.source_type as MemoryKnowledgeSourceType,
+          confidence: e.confidence as MemoryKnowledgeConfidence,
+          sourceEntityId: e.source_entity_id ?? null,
+          evidenceExcerpt: e.evidence_excerpt ?? null,
+        }));
+      }
+    } catch {
+      /* ignore malformed raw_llm_output_json */
+    }
+  }
+
+  return computeReextractionPreview(db, chapterId, { facts, edges });
 }

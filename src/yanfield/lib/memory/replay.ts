@@ -11,9 +11,12 @@ import type {
   MemoryHookState,
   MemoryKnowledgeConfidence,
   MemoryKnowledgeSourceType,
+  MemoryOpPrecondition,
+  MemoryReplayPreconditionViolation,
   RelevantHookItem,
   WorldLedgerSnapshot,
 } from "@/lib/types";
+import { evaluatePreconditions, upsertOpenConflict } from "./conflicts";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -35,12 +38,34 @@ function valueKey(value: unknown): string {
 
 /**
  * 纯函数：按顺序将单个章的实体变更列表重放到可变实体状态 Map 上。
+ * 若 op 携带 requires 且任一前置条件不满足，则跳过该 op（不改写状态）并通过回调上报违例。
  */
 export function applyEntityOps(
   entityStates: Map<string, Record<string, unknown>>,
   ops: readonly MemoryEntityOp[],
+  onViolation?: (info: {
+    opIndex: number;
+    op: MemoryEntityOp;
+    failedPrecondition: MemoryOpPrecondition;
+    actualValue: unknown;
+    reason: string;
+  }) => void,
 ): void {
-  for (const op of ops) {
+  for (let opIndex = 0; opIndex < ops.length; opIndex += 1) {
+    const op = ops[opIndex];
+    if (op.requires && op.requires.length > 0) {
+      const check = evaluatePreconditions(entityStates, op.requires);
+      if (!check.ok && check.failed) {
+        onViolation?.({
+          opIndex,
+          op,
+          failedPrecondition: check.failed,
+          actualValue: check.actualValue,
+          reason: check.reason ?? "前置条件不满足",
+        });
+        continue;
+      }
+    }
     let current = entityStates.get(op.entity_id);
     if (!current) {
       current = {};
@@ -92,7 +117,11 @@ export function applyEntityOps(
 /**
  * 重放 1..targetSeq-1 章所有已确认（verified）的 Diff，还原第 targetSeq 章开篇瞬间的物理账本截面。
  */
-export function replayWorldState(db: DatabaseSync, targetSeq: number): WorldLedgerSnapshot {
+export function replayWorldState(
+  db: DatabaseSync,
+  targetSeq: number,
+  options?: { recordConflicts?: boolean },
+): WorldLedgerSnapshot {
   const entityRows = db
     .prepare("SELECT id, base_state_json FROM entities WHERE is_archived = 0")
     .all() as Array<{ id: string; base_state_json: string }>;
@@ -111,7 +140,7 @@ export function replayWorldState(db: DatabaseSync, targetSeq: number): WorldLedg
 
   const diffRows = db
     .prepare(`
-      SELECT c.seq_order, cd.time_cursor_delta, cd.entity_ops_json
+      SELECT cd.id AS diff_id, cd.chapter_id, c.seq_order, cd.time_cursor_delta, cd.entity_ops_json
       FROM chapter_diffs cd
       JOIN chapters c ON c.id = cd.chapter_id
       WHERE cd.status = 'verified'
@@ -119,12 +148,16 @@ export function replayWorldState(db: DatabaseSync, targetSeq: number): WorldLedg
       ORDER BY c.seq_order ASC
     `)
     .all(targetSeq) as Array<{
+    diff_id: string;
+    chapter_id: string;
     seq_order: number;
     time_cursor_delta: string | null;
     entity_ops_json: string;
   }>;
 
   let timeCursor: string | null = null;
+  const preconditionViolations: MemoryReplayPreconditionViolation[] = [];
+
   for (const diff of diffRows) {
     if (diff.time_cursor_delta) timeCursor = diff.time_cursor_delta;
     let ops: MemoryEntityOp[] = [];
@@ -134,7 +167,41 @@ export function replayWorldState(db: DatabaseSync, targetSeq: number): WorldLedg
     } catch {
       ops = [];
     }
-    if (ops.length > 0) applyEntityOps(stateMap, ops);
+    if (ops.length > 0) {
+      applyEntityOps(stateMap, ops, (v) => {
+        const violation: MemoryReplayPreconditionViolation = {
+          chapterId: diff.chapter_id,
+          seqOrder: Number(diff.seq_order),
+          diffId: diff.diff_id,
+          opIndex: v.opIndex,
+          op: v.op,
+          failedPrecondition: v.failedPrecondition,
+          actualValue: v.actualValue,
+          reason: v.reason,
+        };
+        preconditionViolations.push(violation);
+        if (options?.recordConflicts) {
+          upsertOpenConflict(db, {
+            conflictType: "replay_precondition",
+            severity: "error",
+            chapterId: diff.chapter_id,
+            entityId: v.op.entity_id,
+            targetTable: "chapter_diffs",
+            targetId: `${diff.diff_id}#${v.opIndex}`,
+            summary: `第 ${diff.seq_order} 章重放跳过：${v.reason}`,
+            existing: {
+              entityId: v.failedPrecondition.entity.id,
+              field: v.failedPrecondition.entity.field,
+              actualValue: v.actualValue ?? null,
+            },
+            candidate: {
+              op: v.op,
+              failedPrecondition: v.failedPrecondition,
+            },
+          });
+        }
+      });
+    }
   }
 
   const entities: Record<string, Record<string, unknown>> = {};
@@ -147,11 +214,13 @@ export function replayWorldState(db: DatabaseSync, targetSeq: number): WorldLedg
     timeCursor,
     entities,
     appliedDiffCount: diffRows.length,
+    ...(preconditionViolations.length > 0 ? { preconditionViolations } : {}),
   };
 }
 
 /**
- * 查询某角色截至第 targetSeq 章开篇的「已知清单」「误信清单」与「认知盲区」。
+ * 查询某角色在第 targetSeq 章的「已知清单」「误信清单」与「认知盲区」。
+ * 采用半开区间 [since, until) 语义：since_seq <= targetSeq AND (until_seq IS NULL OR targetSeq < until_seq)。
  * 注意：confidence = 'misinformed' 严禁混入真实 knownFacts，也不会抹除角色的真实 blindSpots。
  */
 export function queryCharacterEpistemic(
@@ -161,23 +230,36 @@ export function queryCharacterEpistemic(
 ): CharacterEpistemicView {
   const knownRows = db
     .prepare(`
-      SELECT f.id, f.summary, ke.source_type, ke.confidence, c.seq_order, ke.evidence_excerpt
+      SELECT f.id, f.summary, ke.source_type, ke.confidence,
+             COALESCE(sc.seq_order, ke.seq_order, 0) AS live_since_seq,
+             ke.evidence_excerpt
       FROM knowledge_edges ke
       JOIN facts f ON f.id = ke.fact_id
-      JOIN chapters c ON c.id = ke.chapter_id
+      LEFT JOIN chapters sc ON sc.id = COALESCE(ke.since_chapter_id, ke.chapter_id)
+      LEFT JOIN chapters uc ON uc.id = ke.until_chapter_id
       WHERE ke.character_id = ?
-        AND ke.status = 'verified'
+        AND ke.status IN ('verified', 'active')
         AND ke.confidence IN ('certain', 'suspected')
-        AND c.seq_order < ?
+        AND COALESCE(sc.seq_order, ke.seq_order, 0) <= ?
+        AND (
+          CASE
+            WHEN ke.until_chapter_id IS NOT NULL THEN COALESCE(uc.seq_order, ke.until_seq_order)
+            ELSE ke.until_seq_order
+          END IS NULL
+          OR ? < CASE
+            WHEN ke.until_chapter_id IS NOT NULL THEN COALESCE(uc.seq_order, ke.until_seq_order)
+            ELSE ke.until_seq_order
+          END
+        )
         AND f.status = 'active'
-      ORDER BY c.seq_order ASC, ke.created_at ASC
+      ORDER BY live_since_seq ASC, ke.created_at ASC
     `)
-    .all(characterId, targetSeq) as Array<{
+    .all(characterId, targetSeq, targetSeq) as Array<{
     id: string;
     summary: string;
     source_type: MemoryKnowledgeSourceType;
     confidence: MemoryKnowledgeConfidence;
-    seq_order: number;
+    live_since_seq: number;
     evidence_excerpt: string | null;
   }>;
 
@@ -186,39 +268,63 @@ export function queryCharacterEpistemic(
     summary: row.summary,
     sourceType: row.source_type,
     confidence: row.confidence,
-    seqOrder: Number(row.seq_order),
+    seqOrder: Number(row.live_since_seq),
     evidenceExcerpt: row.evidence_excerpt ?? null,
   }));
 
   const misinformedRows = db
     .prepare(`
-      SELECT f.id, f.summary, ke.source_type, ke.confidence, c.seq_order, ke.evidence_excerpt
+      SELECT f.id, f.summary, ke.source_type, ke.confidence,
+             COALESCE(sc.seq_order, ke.seq_order, 0) AS live_since_seq,
+             ke.evidence_excerpt
       FROM knowledge_edges ke
       JOIN facts f ON f.id = ke.fact_id
-      JOIN chapters c ON c.id = ke.chapter_id
+      LEFT JOIN chapters sc ON sc.id = COALESCE(ke.since_chapter_id, ke.chapter_id)
+      LEFT JOIN chapters uc ON uc.id = ke.until_chapter_id
       WHERE ke.character_id = ?
-        AND ke.status = 'verified'
+        AND ke.status IN ('verified', 'active')
         AND ke.confidence = 'misinformed'
-        AND c.seq_order < ?
+        AND COALESCE(sc.seq_order, ke.seq_order, 0) <= ?
+        AND (
+          CASE
+            WHEN ke.until_chapter_id IS NOT NULL THEN COALESCE(uc.seq_order, ke.until_seq_order)
+            ELSE ke.until_seq_order
+          END IS NULL
+          OR ? < CASE
+            WHEN ke.until_chapter_id IS NOT NULL THEN COALESCE(uc.seq_order, ke.until_seq_order)
+            ELSE ke.until_seq_order
+          END
+        )
         AND f.status = 'active'
         AND NOT EXISTS (
           SELECT 1 FROM knowledge_edges ke2
-          JOIN chapters c2 ON c2.id = ke2.chapter_id
+          LEFT JOIN chapters sc2 ON sc2.id = COALESCE(ke2.since_chapter_id, ke2.chapter_id)
+          LEFT JOIN chapters uc2 ON uc2.id = ke2.until_chapter_id
           WHERE ke2.fact_id = f.id
             AND ke2.character_id = ?
-            AND ke2.status = 'verified'
+            AND ke2.status IN ('verified', 'active')
             AND ke2.confidence <> 'misinformed'
-            AND c2.seq_order < ?
-            AND c2.seq_order >= c.seq_order
+            AND COALESCE(sc2.seq_order, ke2.seq_order, 0) <= ?
+            AND (
+              CASE
+                WHEN ke2.until_chapter_id IS NOT NULL THEN COALESCE(uc2.seq_order, ke2.until_seq_order)
+                ELSE ke2.until_seq_order
+              END IS NULL
+              OR ? < CASE
+                WHEN ke2.until_chapter_id IS NOT NULL THEN COALESCE(uc2.seq_order, ke2.until_seq_order)
+                ELSE ke2.until_seq_order
+              END
+            )
+            AND COALESCE(sc2.seq_order, ke2.seq_order, 0) >= COALESCE(sc.seq_order, ke.seq_order, 0)
         )
-      ORDER BY c.seq_order ASC, ke.created_at ASC
+      ORDER BY live_since_seq ASC, ke.created_at ASC
     `)
-    .all(characterId, targetSeq, characterId, targetSeq) as Array<{
+    .all(characterId, targetSeq, targetSeq, characterId, targetSeq, targetSeq) as Array<{
     id: string;
     summary: string;
     source_type: MemoryKnowledgeSourceType;
     confidence: MemoryKnowledgeConfidence;
-    seq_order: number;
+    live_since_seq: number;
     evidence_excerpt: string | null;
   }>;
 
@@ -227,7 +333,7 @@ export function queryCharacterEpistemic(
     summary: row.summary,
     sourceType: row.source_type,
     confidence: row.confidence,
-    seqOrder: Number(row.seq_order),
+    seqOrder: Number(row.live_since_seq),
     evidenceExcerpt: row.evidence_excerpt ?? null,
   }));
 
@@ -241,16 +347,27 @@ export function queryCharacterEpistemic(
         AND COALESCE(oc.seq_order, f.origin_seq_order) < ?
         AND NOT EXISTS (
           SELECT 1 FROM knowledge_edges ke
-          JOIN chapters c ON c.id = ke.chapter_id
+          LEFT JOIN chapters sc ON sc.id = COALESCE(ke.since_chapter_id, ke.chapter_id)
+          LEFT JOIN chapters uc ON uc.id = ke.until_chapter_id
           WHERE ke.fact_id = f.id
             AND ke.character_id = ?
-            AND ke.status = 'verified'
+            AND ke.status IN ('verified', 'active')
             AND ke.confidence <> 'misinformed'
-            AND c.seq_order < ?
+            AND COALESCE(sc.seq_order, ke.seq_order, 0) <= ?
+            AND (
+              CASE
+                WHEN ke.until_chapter_id IS NOT NULL THEN COALESCE(uc.seq_order, ke.until_seq_order)
+                ELSE ke.until_seq_order
+              END IS NULL
+              OR ? < CASE
+                WHEN ke.until_chapter_id IS NOT NULL THEN COALESCE(uc.seq_order, ke.until_seq_order)
+                ELSE ke.until_seq_order
+              END
+            )
         )
       ORDER BY COALESCE(oc.seq_order, f.origin_seq_order) ASC, f.created_at ASC
     `)
-    .all(targetSeq, characterId, targetSeq) as Array<{
+    .all(targetSeq, characterId, targetSeq, targetSeq) as Array<{
     id: string;
     summary: string;
   }>;

@@ -17,6 +17,9 @@ export interface ContextCapsuleBarProps {
   extracting?: boolean;
   canExtract?: boolean;
   loading?: boolean;
+  openConflictCount?: number;
+  conflictBlocked?: boolean;
+  onOpenConflicts?: () => void;
   onOpenArcCompaction?: (range: { startSeq: number; endSeq: number; isStale?: boolean }) => void;
   className?: string;
 }
@@ -43,6 +46,9 @@ export function ContextCapsuleBar({
   extracting = false,
   canExtract = false,
   loading = false,
+  openConflictCount = 0,
+  conflictBlocked = false,
+  onOpenConflicts,
   onOpenArcCompaction,
   className,
 }: ContextCapsuleBarProps) {
@@ -98,6 +104,25 @@ export function ContextCapsuleBar({
             {formatTokens(usedTokens)} / {formatTokens(hardCapTokens)} ({usagePercent}%)
           </span>
         </button>
+
+        {onOpenConflicts && openConflictCount > 0 ? (
+          <button
+            type="button"
+            onClick={onOpenConflicts}
+            className={cn(
+              "inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors",
+              conflictBlocked
+                ? "border-danger/45 bg-danger/15 text-danger hover:bg-danger/20"
+                : "border-gold/40 bg-gold/15 text-gold hover:bg-gold/25",
+            )}
+            title={tr("打开记忆冲突裁决队列")}
+          >
+            <AlertTriangle className="size-3 shrink-0" />
+            <span className="tabular-nums">
+              {tr("待裁决冲突 ({count})", { count: openConflictCount })}
+            </span>
+          </button>
+        ) : null}
 
         {canExtract && onExtractChapter ? (
           <button
