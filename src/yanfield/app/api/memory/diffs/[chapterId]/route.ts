@@ -29,6 +29,7 @@ const confirmBodySchema = z.object({
   hook_ops: z.array(extractionHookOpSchema).default([]),
   summary_200: z.string().trim().max(280).optional(),
   proposed_summary_200: z.string().trim().max(280).optional(),
+  reviewDurationMs: z.number().int().min(0).max(86_400_000).optional(),
 });
 
 export async function GET(
@@ -66,6 +67,7 @@ export async function POST(
       knowledge_edges: body.knowledge_edges,
       hook_ops: body.hook_ops,
       summary_200: body.summary_200 ?? body.proposed_summary_200 ?? "",
+      reviewDurationMs: body.reviewDurationMs,
     });
     return NextResponse.json(result);
   } catch (error) {

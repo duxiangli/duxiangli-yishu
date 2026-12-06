@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { AliasApiError } from "@/lib/memory/aliases";
+import { ExtractionGuardError } from "@/lib/memory/extraction-guards";
 import { MemoryApiError } from "@/lib/memory/extractor";
 import { MemoryStateError } from "@/lib/memory/state-machine";
 
 export function memoryJsonError(error: unknown) {
-  if (error instanceof MemoryApiError || error instanceof AliasApiError) {
+  if (error instanceof MemoryApiError || error instanceof AliasApiError || error instanceof ExtractionGuardError) {
     return NextResponse.json(
       {
         error: {

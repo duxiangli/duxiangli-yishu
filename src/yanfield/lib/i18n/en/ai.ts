@@ -764,4 +764,11 @@ export const ai: Record<string, TranslateValue> = {
   "已按条目边界裁剪": "Trimmed at item boundaries",
   "检测到高频未登记专名": "Frequent unregistered terms detected",
   "轻量模式（已跳过卷摘要与伏笔，保留角色认知隔离）": "Lightweight mode (volume summaries & hooks skipped; character epistemic isolation kept)",
+  "高风险·需逐条确认": "High risk · review individually",
+  "高置信建议通过": "High confidence · suggested",
+  "低置信度": "Low confidence",
+  "点击跳转并高亮原文依据": "Click to jump to and highlight the source quote",
+  "下一处匹配 ({current}/{total})": "Next match ({current}/{total})",
+  "高风险禁批量通过": "No bulk approve for high risk",
+  "仅批量勾选低风险项": "Check low-risk items only",
 }

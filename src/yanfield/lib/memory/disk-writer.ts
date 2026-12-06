@@ -18,6 +18,8 @@ import type {
   MemoryEntityOp,
   MemoryEntityRecord,
   MemoryEntityType,
+  MemoryExtractionRunRecord,
+  MemoryExtractionRunStatus,
   MemoryFactRecord,
   MemoryHookPriority,
   MemoryHookState,
@@ -460,6 +462,26 @@ export function flushBookLedgerFromDb(novelId: string, db: DatabaseSync): Memory
     createdAt: String(row.created_at),
   }));
 
+  const extractionRunRows = db.prepare(`
+    SELECT * FROM extraction_runs
+    ORDER BY started_at ASC, id ASC
+  `).all() as Array<Record<string, unknown>>;
+
+  const extractionRuns: MemoryExtractionRunRecord[] = extractionRunRows.map((row) => ({
+    id: String(row.id),
+    chapterId: String(row.chapter_id),
+    contentHash: String(row.content_hash),
+    promptVersion: String(row.prompt_version),
+    model: String(row.model),
+    status: row.status as MemoryExtractionRunStatus,
+    tokensIn: row.tokens_in == null ? null : Number(row.tokens_in),
+    tokensOut: row.tokens_out == null ? null : Number(row.tokens_out),
+    reviewDurationMs: row.review_duration_ms == null ? null : Number(row.review_duration_ms),
+    error: row.error == null ? null : String(row.error),
+    startedAt: String(row.started_at),
+    finishedAt: row.finished_at == null ? null : String(row.finished_at),
+  }));
+
   const manifest: MemoryLedgerManifest = {
     version: 1,
     novelId: assertSafeId(novelId, "novelId"),
@@ -473,6 +495,7 @@ export function flushBookLedgerFromDb(novelId: string, db: DatabaseSync): Memory
   atomicWriteJsonFile(resolveWithinRoot(ledgerDir, "facts.json"), facts);
   atomicWriteJsonFile(resolveWithinRoot(ledgerDir, "hooks.json"), hooks);
   atomicWriteJsonFile(resolveWithinRoot(ledgerDir, "summaries.json"), summaries);
+  atomicWriteJsonFile(resolveWithinRoot(ledgerDir, "extraction_runs.json"), extractionRuns);
 
   for (const row of chapterRows) {
     const cid = assertSafeId(String(row.id), "chapterId");
