@@ -6,7 +6,7 @@
  * 独立渲染约定：只依赖 lib 层与 components/ui/kit，不 import components/editor。
  */
 import * as React from "react";
-import { BookMarked, X } from "lucide-react";
+import { X } from "lucide-react";
 import { localizedAgentName } from "@/lib/ai/agent-display";
 import { requestAutoReview } from "@/lib/ai/agent/client";
 import { displayAgentReply } from "@/lib/ai/agent/reply";
@@ -28,6 +28,7 @@ import type {
 } from "@/lib/ai/agent/v2/types";
 import { AgentTraceCard } from "./AgentTraceCard";
 import { BeatPlanCard } from "./BeatPlanCard";
+import { EditorialOptionsPopover } from "./EditorialOptionsPopover";
 import { PlaybookModal } from "./PlaybookModal";
 import { copyText } from "@/lib/ui/clipboard";
 import { cn } from "@/lib/ui/cn";
@@ -986,118 +987,31 @@ export function AiPanel({
             })}
           </div>
         ) : null}
-        {/* A-2 顶部紧凑技能切换胶囊与阶段开关 */}
-        <div className="mb-1 space-y-1 px-2.5 pt-1 text-[10.5px]">
-          <div className="flex flex-wrap items-center gap-1">
-            {AGENT_SKILLS.map((sk) => (
-              <button
-                key={sk.id}
-                type="button"
-                title={tr(sk.description)}
-                onClick={() => {
-                  setActiveSkill(sk.id);
-                  const spec = getAgentSkill(sk.id);
-                  setEnableBeatPlan(spec.defaultEnableBeatPlan);
-                  setEnableCritic(spec.defaultEnableCritic);
-                }}
-                className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                  activeSkill === sk.id
-                    ? "border-accent bg-accent-soft text-accent"
-                    : "border-line bg-surface text-ink-3 hover:text-ink"
-                }`}
-              >
-                {tr(sk.label)}
-              </button>
-            ))}
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-[10px] text-ink-3">
-            <label className="inline-flex cursor-pointer items-center gap-1">
-              <input
-                type="checkbox"
-                checked={enableBeatPlan}
-                onChange={(e) => setEnableBeatPlan(e.target.checked)}
-                className="size-3 accent-[var(--accent)]"
-              />
-              <span>{tr("节拍规划")}</span>
-            </label>
-            <label className="inline-flex cursor-pointer items-center gap-1">
-              <input
-                type="checkbox"
-                checked={enableCritic}
-                onChange={(e) => setEnableCritic(e.target.checked)}
-                className="size-3 accent-[var(--accent)]"
-              />
-              <span>{tr("自动自检")}</span>
-            </label>
-            <label className="inline-flex cursor-pointer items-center gap-1">
-              <input
-                type="checkbox"
-                checked={allowMcp}
-                onChange={(e) => setAllowMcp(e.target.checked)}
-                className="size-3 accent-[var(--accent)]"
-              />
-              <span>{tr("允许 MCP")}</span>
-            </label>
-            {novelId ? (
-              <button
-                type="button"
-                onClick={() => setPlaybookOpen(true)}
-                className="inline-flex items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-ink-2 hover:border-accent/40 hover:text-accent"
-              >
-                <BookMarked className="size-2.5" />
-                <span>{tr("编审铁律")}</span>
-              </button>
-            ) : null}
-          </div>
+        {/* D-2 输入框上方唯一单行紧凑技能栏（横向滚动不折行） */}
+        <div className="scroll-thin mb-1 flex flex-nowrap items-center gap-1 overflow-x-auto px-2.5 pt-1 text-[10.5px]">
+          {AGENT_SKILLS.map((sk) => (
+            <button
+              key={sk.id}
+              type="button"
+              title={tr(sk.description)}
+              onClick={() => {
+                setActiveSkill(sk.id);
+                const spec = getAgentSkill(sk.id);
+                setEnableBeatPlan(spec.defaultEnableBeatPlan);
+                setEnableCritic(spec.defaultEnableCritic);
+              }}
+              className={`shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                activeSkill === sk.id
+                  ? "border-accent bg-accent-soft text-accent"
+                  : "border-line bg-surface text-ink-3 hover:text-ink"
+              }`}
+            >
+              {tr(sk.label)}
+            </button>
+          ))}
         </div>
         {novelId ? (
           <PlaybookModal open={playbookOpen} novelId={novelId} onClose={() => setPlaybookOpen(false)} />
-        ) : null}
-        {enabledProfiles.length > 0 && activeGatewayProfile ? (
-          <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5 px-2.5 pt-1 text-[10.5px] text-ink-3">
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <span className="shrink-0">{tr("当前档位")}</span>
-              <select
-                value={activeGatewayProfile.id}
-                onChange={(e) => setSelectedProfileId(e.target.value)}
-                aria-label={tr("切换写作模型档位")}
-                className="max-w-[160px] truncate rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink"
-              >
-                {enabledProfiles.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.models && p.models.length > 1 ? p.name : `${p.name} (${p.model})`}
-                  </option>
-                ))}
-              </select>
-              {activeGatewayProfile.models && activeGatewayProfile.models.length > 1 ? (
-                <select
-                  value={activeGatewayProfile.model}
-                  disabled={switchingModel}
-                  onChange={(e) => void handleSwitchGatewayModel(activeGatewayProfile.id, e.target.value)}
-                  aria-label={tr("选择套餐模型")}
-                  className="max-w-[175px] truncate rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-ink disabled:opacity-50"
-                >
-                  {activeGatewayProfile.models.map((mid) => (
-                    <option key={mid} value={mid}>
-                      {mid}
-                    </option>
-                  ))}
-                </select>
-              ) : null}
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {activeGatewayProfile.capabilities.reasoning ? (
-                <span className="rounded border border-accent/30 bg-accent-soft/60 px-1 py-0.5 text-[9.5px] text-accent">
-                  {tr("推理")}
-                </span>
-              ) : null}
-              {activeGatewayProfile.capabilities.promptCaching !== "none" ? (
-                <span className="rounded border border-jade/30 bg-jade/10 px-1 py-0.5 text-[9.5px] text-jade">
-                  {tr("缓存")}
-                </span>
-              ) : null}
-            </div>
-          </div>
         ) : null}
         <ChatComposer
           value={panel.draft}
@@ -1131,13 +1045,25 @@ export function AiPanel({
           }
           onOpenContext={openContextPreview}
           includeSelection={panel.contextConfig.includeSelection}
-          agentName={localizedAgentName(activeAgent)}
-          onOpenAgent={hasAgentChoice ? () => setAgentSheetOpen(true) : undefined}
           style={panel.style}
           onStyleChange={panel.handleStyleChange}
           skillOptions={SKILL_OPTIONS}
           task={panel.task}
           onClearTask={() => panel.setTask(null)}
+          editorialSlot={
+            <EditorialOptionsPopover
+              novelId={novelId}
+              chapterId={chapterId}
+              enableBeatPlan={enableBeatPlan}
+              onEnableBeatPlanChange={setEnableBeatPlan}
+              enableCritic={enableCritic}
+              onEnableCriticChange={setEnableCritic}
+              allowMcp={allowMcp}
+              onAllowMcpChange={setAllowMcp}
+              onOpenPlaybook={novelId ? () => setPlaybookOpen(true) : undefined}
+              disabled={chat.streaming || compareStreaming}
+            />
+          }
           modelSlot={
             <ModelPicker
               settings={settings ?? null}
