@@ -11,6 +11,7 @@ interface ContextPreviewBody {
   chapterId?: string | null;
   context?: Partial<ContextConfig>;
   selection?: string;
+  sceneInputText?: string;
   mentions?: { type: "character" | "world" | "location" | "chapter" | "archive" | "foreshadow"; id: string; label: string }[];
   excludedTagIds?: string[];
   castEntityIds?: string[];
@@ -41,10 +42,14 @@ export const GET = handle(async (req) => {
   const budgetAbsCap = rawAbsCap ? Number(rawAbsCap) : undefined;
   const rawMode = params.get("mode");
   const mode = rawMode === "local_rewrite" ? "local_rewrite" : "chapter_write";
+  const selection = params.get("selection")?.trim() || undefined;
+  const sceneInputText = params.get("sceneInputText")?.trim() || undefined;
   const assembled = assembleContext({
     novelId,
     chapterId,
     config: mergeContextConfig(),
+    selection,
+    sceneInputText: sceneInputText ?? selection,
     excludedTagIds: parseQueryList(params, "excludedTagIds"),
     castEntityIds: parseQueryList(params, "castEntityIds"),
     contextWindow: typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : undefined,
@@ -71,6 +76,7 @@ export const POST = handle(async (req) => {
     chapterId: body.chapterId ?? null,
     config: mergeContextConfig(body.context),
     selection: body.selection,
+    sceneInputText: body.sceneInputText ?? body.selection,
     mentions: body.mentions,
     excludedTagIds: parseStringList(body.excludedTagIds),
     castEntityIds: parseStringList(body.castEntityIds),

@@ -421,10 +421,10 @@ export function ZipProjectImportPanel({
                     <Badge tone="accent">{Math.round(activeItem.confidence * 100)}%</Badge>
                   </div>
 
-                  {activeItem.category === "chapter" && activeItem.volumeTitle ? (
+                  {activeItem.category === "chapter" ? (
                     <div className="flex items-center gap-1 text-[10.5px] text-ink-2">
                       <BookOpen className="size-3 text-ink-3" />
-                      <span>{tr("归属卷：{volume}", { volume: activeItem.volumeTitle })}</span>
+                      <span>{tr("归属卷：{volume}", { volume: activeItem.volumeTitle || tr("第一卷") })}</span>
                     </div>
                   ) : null}
 

@@ -215,7 +215,10 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
         profileId: activeGatewayProfile.profile.id,
         enableBeatPlan: request.enableBeatPlan,
         approvedBeats: request.approvedBeats,
+        composeMode: request.composeMode,
         enableCritic: request.enableCritic,
+        enableSemanticCritic: request.enableSemanticCritic,
+        povCharacterName: request.povCharacterName,
         maxSteps: request.maxSteps,
         allowMcp: request.allowMcp,
         zoneAPrefix,
@@ -244,7 +247,9 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
           ev.type === "tool_call_start" ||
           ev.type === "tool_call_result" ||
           ev.type === "beat_plan" ||
+          ev.type === "beat_progress" ||
           ev.type === "text_patch" ||
+          ev.type === "memory_patch_proposal" ||
           ev.type === "critic_report"
         ) {
           yield ev

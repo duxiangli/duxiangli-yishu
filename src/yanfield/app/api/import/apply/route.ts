@@ -127,7 +127,7 @@ export const POST = handle(async (request) => {
       } else {
         const byTitle = new Map<string, ApplyDraft[]>();
         for (const draft of drafts) {
-          const title = draft.volumeTitle || bodyVolumeTitle || "导入章节";
+          const title = draft.volumeTitle || bodyVolumeTitle || "第一卷";
           const group = byTitle.get(title);
           if (group) group.push(draft);
           else byTitle.set(title, [draft]);

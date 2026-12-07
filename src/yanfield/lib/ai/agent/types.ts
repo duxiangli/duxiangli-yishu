@@ -121,11 +121,14 @@ export interface AgentRequest {
   allowConflictBacklogOverride?: boolean;
   /** 可选：指定本次写作/改写使用的多平台 ModelProfile ID。 */
   profileId?: string;
-  /** A-2 写作 Agent 2.0 技能、节拍规划、一致性终审与工具循环参数（全可选，向后兼容）。 */
+  /** A-2 / A-3 写作 Agent 2.0 & 3.0 技能、节拍规划、一致性终审、逐拍编排与工具循环参数（全可选，向后兼容）。 */
   skill?: import("./v2/types").AgentSkillId;
   enableBeatPlan?: boolean;
   approvedBeats?: import("./v2/types").BeatPlanItem[];
+  composeMode?: "whole_chapter" | "beat_by_beat";
   enableCritic?: boolean;
+  enableSemanticCritic?: boolean;
+  povCharacterName?: string;
   maxSteps?: number;
   allowMcp?: boolean;
 }

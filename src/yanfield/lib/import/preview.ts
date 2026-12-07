@@ -136,7 +136,7 @@ export function buildImportPreview(input: { fileName: string; bytes: Uint8Array;
   }
   const textBytes = chapters.reduce((sum, chapter) => sum + Buffer.byteLength(chapter.content, "utf8"), 0);
   if (textBytes > MAX_IMPORT_TEXT) throw new ImportError("文稿内容超过安全上限", "IMPORT_ARCHIVE_TOO_LARGE", 413);
-  const volumes = new Set(chapters.map((chapter) => chapter.volumeTitle || "导入章节"));
+  const volumes = new Set(chapters.map((chapter) => chapter.volumeTitle || "第一卷"));
   return {
     format,
     encoding,

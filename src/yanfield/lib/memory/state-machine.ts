@@ -47,7 +47,10 @@ interface ChapterRow {
   state: MemoryChapterState;
   dirty_reason: string | null;
   locked_by_job_id: string | null;
+  updated_at?: string | null;
 }
+
+export const DEFAULT_STALE_EXTRACTION_LOCK_TTL_MS = 5 * 60_000;
 
 interface DiffRow {
   id: string;
@@ -62,10 +65,62 @@ interface DiffRow {
 
 function getChapterRow(db: DatabaseSync, chapterId: string): ChapterRow {
   const row = db
-    .prepare("SELECT id, seq_order, content_hash, state, dirty_reason, locked_by_job_id FROM chapters WHERE id = ?")
+    .prepare("SELECT id, seq_order, content_hash, state, dirty_reason, locked_by_job_id, updated_at FROM chapters WHERE id = ?")
     .get(chapterId) as ChapterRow | undefined;
   if (!row) throw new MemoryStateError("CHAPTER_NOT_FOUND", `Memory chapter not found: ${chapterId}`);
   return row;
+}
+
+/**
+ * 回收超时孤儿抽取锁：若章节处于 extracting 且对应活跃 extraction_runs（或章节更新时间）超过 staleTtlMs，
+ * 自动释放 locked_by_job_id 并将章节复位为 dirty，防止进程崩溃导致永久死锁。
+ */
+export function recoverStaleExtractionLock(
+  db: DatabaseSync,
+  chapterId: string,
+  staleTtlMs = DEFAULT_STALE_EXTRACTION_LOCK_TTL_MS,
+  nowMs = Date.now(),
+): boolean {
+  const row = getChapterRow(db, chapterId);
+  if (row.state !== "extracting" || !row.locked_by_job_id) return false;
+
+  const runRow = db
+    .prepare(
+      `SELECT id, status, started_at, finished_at
+       FROM extraction_runs
+       WHERE chapter_id = ?
+       ORDER BY started_at DESC
+       LIMIT 1`,
+    )
+    .get(chapterId) as
+    | { id: string; status: string; started_at: string | null; finished_at: string | null }
+    | undefined;
+
+  const refIso = runRow?.started_at || row.updated_at || "";
+  const refMs = refIso ? Date.parse(refIso) : Number.NaN;
+  if (!Number.isFinite(refMs)) return false;
+  if (nowMs - refMs < staleTtlMs) return false;
+
+  const nowIso = new Date(nowMs).toISOString();
+  db.prepare(
+    `UPDATE chapters
+     SET state = 'dirty',
+         locked_by_job_id = NULL,
+         dirty_reason = COALESCE(dirty_reason, 'manual_dirty'),
+         updated_at = ?
+     WHERE id = ? AND state = 'extracting' AND locked_by_job_id = ?`,
+  ).run(nowIso, chapterId, row.locked_by_job_id);
+
+  if (runRow && runRow.status === "running") {
+    db.prepare(
+      `UPDATE extraction_runs
+       SET status = 'failed',
+           error_message = 'stale_lock_recovered',
+           finished_at = ?
+       WHERE id = ? AND status = 'running'`,
+    ).run(nowIso, runRow.id);
+  }
+  return true;
 }
 
 /**
@@ -90,11 +145,24 @@ export function markOverlappingSummariesStale(
  * 状态跃迁：drafting / dirty -> extracting。
  * 必须原子抢占 locked_by_job_id；若从 dirty 启动，清除本章旧 proposed 草稿。
  */
-export function beginExtraction(db: DatabaseSync, chapterId: string, jobId: string): { seqOrder: number; contentHash: string } {
+export function beginExtraction(
+  db: DatabaseSync,
+  chapterId: string,
+  jobId: string,
+  options?: { staleTtlMs?: number; nowMs?: number },
+): { seqOrder: number; contentHash: string } {
   const trimmedJob = jobId.trim();
   if (!trimmedJob) throw new Error("jobId is required");
 
   return memoryTx(db, () => {
+    const staleTtlMs = options?.staleTtlMs ?? DEFAULT_STALE_EXTRACTION_LOCK_TTL_MS;
+    const nowMs = options?.nowMs ?? Date.now();
+    // 尝试自动回收超时孤儿锁（未超时绝不抢占，保持并发锁强互斥）
+    try {
+      recoverStaleExtractionLock(db, chapterId, staleTtlMs, nowMs);
+    } catch {
+      /* chapter may not exist yet; handled below */
+    }
     const now = memoryNowIso();
     const res = db
       .prepare(`

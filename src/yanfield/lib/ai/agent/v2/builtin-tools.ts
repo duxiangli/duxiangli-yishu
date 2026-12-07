@@ -2,6 +2,7 @@
  * A-2 9 项确定性内建写作工具（只读查库 + 写前节拍/锁金句校验提案）。
  * 服务端专用模块，纳入 scripts/check-arch.mjs FORBIDDEN_BROWSER_FILES。
  */
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { listChapterLockViews } from "@/lib/locks/repo";
 import { listEntityAliases } from "@/lib/memory/aliases";
@@ -11,7 +12,7 @@ import { queryCharacterEpistemic, queryRelevantHooks, replayWorldState } from "@
 import { searchMemoryChapters, stripHtmlToPlainText } from "@/lib/memory/repo";
 import * as repo from "@/lib/repo";
 import type { AgentToolRegistry } from "./registry";
-import type { BeatPlanPayload, TextPatchProposal } from "./types";
+import type { BeatPlanPayload, MemoryPatchProposal, TextPatchProposal } from "./types";
 
 function resolveEntityIdByNameOrId(novelId: string, nameOrId: string): string | null {
   const q = nameOrId.trim();
@@ -505,6 +506,356 @@ export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
         summary: proposal.lockConflict
           ? `锁金句冲突（已阻断覆盖 ${conflictingLocks.length} 处）`
           : `已生成正文修订提案（等待作者审阅）`,
+        proposal,
+      };
+    },
+  });
+
+  // 10. trace_entity_timeline (read) — A-3 跨章追踪实体状态迁移与道具/位置流转
+  registry.register({
+    name: "trace_entity_timeline",
+    description:
+      "按章序升序追踪指定实体（角色/道具/地点/势力）在所有已验证章节中的位置变化、持有物品得失、关系与状态迁移及原文证据。",
+    permission: "read",
+    source: "builtin",
+    jsonSchema: {
+      type: "object",
+      properties: {
+        entityNameOrId: { type: "string", description: "实体名称、别名或 ID" },
+        fromChapterSeq: { type: "number", description: "起始章号（可选）" },
+        toChapterSeq: { type: "number", description: "截止章号（可选）" },
+        limit: { type: "number", description: "最多返回迁移事件条数（1-30，默认 15）" },
+      },
+      required: ["entityNameOrId"],
+    },
+    inputSchema: z.object({
+      entityNameOrId: z.string().trim().min(1).max(120),
+      fromChapterSeq: z.number().int().min(1).optional(),
+      toChapterSeq: z.number().int().min(1).optional(),
+      limit: z.number().int().min(1).max(30).optional(),
+    }),
+    execute: (args, ctx) => {
+      const entityId = resolveEntityIdByNameOrId(ctx.novelId, args.entityNameOrId);
+      if (!entityId || !hasBookMemoryDb(ctx.novelId)) {
+        return {
+          summary: `未在记忆库中找到实体「${args.entityNameOrId}」的时间线记录`,
+          entityId,
+          events: [],
+        };
+      }
+      const db = getBookMemoryDb(ctx.novelId);
+      const entRow = db
+        .prepare("SELECT id, name, type FROM entities WHERE id = ? LIMIT 1")
+        .get(entityId) as { id: string; name: string; type: string } | undefined;
+      const fromSeq = args.fromChapterSeq ?? 1;
+      const toSeq = args.toChapterSeq ?? 999999;
+      const limit = args.limit ?? 15;
+
+      const rows = db
+        .prepare(
+          `SELECT cd.chapter_id, cd.seq_order, c.title AS chapter_title, cd.time_cursor_delta, cd.entity_ops_json
+           FROM chapter_diffs cd
+           LEFT JOIN chapters c ON c.id = cd.chapter_id
+           WHERE cd.status = 'verified' AND cd.seq_order >= ? AND cd.seq_order <= ?
+           ORDER BY cd.seq_order ASC, cd.diff_seq ASC`,
+        )
+        .all(fromSeq, toSeq) as Array<{
+        chapter_id: string;
+        seq_order: number;
+        chapter_title: string | null;
+        time_cursor_delta: string | null;
+        entity_ops_json: string;
+      }>;
+
+      const events: Array<{
+        chapterSeq: number;
+        chapterId: string;
+        chapterTitle: string;
+        timeCursorDelta?: string;
+        op: string;
+        field: string;
+        value: unknown;
+        evidence?: string;
+      }> = [];
+
+      for (const r of rows) {
+        let ops: Array<Record<string, unknown>> = [];
+        try {
+          ops = JSON.parse(r.entity_ops_json || "[]");
+        } catch {
+          ops = [];
+        }
+        for (const op of ops) {
+          const targetId = String(op.entity_id ?? op.entityId ?? "");
+          if (targetId !== entityId) continue;
+          const field = String(op.field ?? op.path ?? op.op ?? "state");
+          events.push({
+            chapterSeq: Number(r.seq_order),
+            chapterId: r.chapter_id,
+            chapterTitle: r.chapter_title || `第${r.seq_order}章`,
+            ...(r.time_cursor_delta ? { timeCursorDelta: r.time_cursor_delta } : {}),
+            op: String(op.op ?? "set"),
+            field,
+            value: op.value ?? op.new_value ?? op.delta ?? null,
+            ...(typeof op.evidence === "string" && op.evidence.trim()
+              ? { evidence: op.evidence.trim().slice(0, 140) }
+              : typeof op.evidence_excerpt === "string" && op.evidence_excerpt.trim()
+                ? { evidence: op.evidence_excerpt.trim().slice(0, 140) }
+                : {}),
+          });
+          if (events.length >= limit) break;
+        }
+        if (events.length >= limit) break;
+      }
+
+      return {
+        summary: `追踪「${entRow?.name ?? entityId}」第 ${fromSeq}–${toSeq === 999999 ? "末" : toSeq} 章共 ${events.length} 条状态迁移`,
+        entityId,
+        entityName: entRow?.name ?? args.entityNameOrId,
+        entityType: entRow?.type ?? "unknown",
+        events,
+      };
+    },
+  });
+
+  // 11. check_voice_samples (read) — A-3 抽取角色真实对白样本锚定人物腔调
+  registry.register({
+    name: "check_voice_samples",
+    description:
+      "从已验证章节中抽取指定角色（含别名）的典型对白与说话方式样本（优先中文引号对白）及出处章号，供续写与口吻精修锚定真实人物腔调。",
+    permission: "read",
+    source: "builtin",
+    jsonSchema: {
+      type: "object",
+      properties: {
+        characterNameOrId: { type: "string", description: "角色名称、别名或 ID" },
+        limit: { type: "number", description: "最多返回对白样本数（1-8，默认 5）" },
+      },
+      required: ["characterNameOrId"],
+    },
+    inputSchema: z.object({
+      characterNameOrId: z.string().trim().min(1).max(120),
+      limit: z.number().int().min(1).max(8).optional(),
+    }),
+    execute: (args, ctx) => {
+      const limit = args.limit ?? 5;
+      const entityId = resolveEntityIdByNameOrId(ctx.novelId, args.characterNameOrId);
+      const names = new Set<string>([args.characterNameOrId.trim()]);
+
+      if (entityId && hasBookMemoryDb(ctx.novelId)) {
+        const db = getBookMemoryDb(ctx.novelId);
+        const ent = db.prepare("SELECT name, aliases_json FROM entities WHERE id = ? LIMIT 1").get(entityId) as
+          | { name: string; aliases_json: string }
+          | undefined;
+        if (ent?.name) names.add(ent.name.trim());
+        if (ent?.aliases_json) {
+          try {
+            for (const a of JSON.parse(ent.aliases_json) as string[]) {
+              if (typeof a === "string" && a.trim().length >= 2) names.add(a.trim());
+            }
+          } catch {
+            /* ignore */
+          }
+        }
+        for (const a of listEntityAliases(ctx.novelId)) {
+          if (a.entityId === entityId && a.aliasText.trim().length >= 2) {
+            names.add(a.aliasText.trim());
+          }
+        }
+      }
+
+      const nameList = [...names].filter((n) => n.length >= 2);
+      const samples: Array<{ chapterSeq: number; chapterTitle: string; matchedName: string; excerpt: string }> = [];
+
+      const collectFromText = (seq: number, title: string, plainText: string) => {
+        const paragraphs = plainText.split(/\n+/).map((p) => p.trim()).filter(Boolean);
+        for (const para of paragraphs) {
+          if (samples.length >= limit) return;
+          const hitName = nameList.find((n) => para.includes(n));
+          if (!hitName) continue;
+          const hasQuote = /[“「『][^”」』]{2,}[”」』]/.test(para);
+          if (!hasQuote) continue;
+          samples.push({
+            chapterSeq: seq,
+            chapterTitle: title,
+            matchedName: hitName,
+            excerpt: para.slice(0, 220),
+          });
+        }
+      };
+
+      if (hasBookMemoryDb(ctx.novelId)) {
+        const db = getBookMemoryDb(ctx.novelId);
+        const rows = db
+          .prepare(
+            `SELECT cc.seq_order, cc.title, cc.body_text
+             FROM chapter_contents cc
+             LEFT JOIN chapters c ON c.id = cc.chapter_id
+             WHERE c.state = 'verified' OR c.state IS NULL
+             ORDER BY cc.seq_order DESC
+             LIMIT 40`,
+          )
+          .all() as Array<{ seq_order: number; title: string; body_text: string }>;
+        for (const r of rows) {
+          collectFromText(Number(r.seq_order), r.title || `第${r.seq_order}章`, r.body_text || "");
+          if (samples.length >= limit) break;
+        }
+      }
+
+      if (samples.length < limit) {
+        const chapters = repo.listChapters(ctx.novelId);
+        for (let i = chapters.length - 1; i >= 0 && samples.length < limit; i -= 1) {
+          const ch = chapters[i];
+          const already = samples.some((s) => s.chapterSeq === i + 1);
+          if (already) continue;
+          collectFromText(i + 1, ch.title, stripHtmlToPlainText(ch.content));
+        }
+      }
+
+      return {
+        summary: `抽取「${args.characterNameOrId}」对白样本 ${samples.length} 条`,
+        characterName: args.characterNameOrId,
+        matchedAliases: nameList,
+        samples,
+      };
+    },
+  });
+
+  // 12. verify_timeline_sequence (read) — A-3 时间线/逾期伏笔/半开认知区间体检
+  registry.register({
+    name: "verify_timeline_sequence",
+    description:
+      "确定性扫描章节时间游标、已超过预期回收章号仍为 open 的逾期伏笔、knowledge_edges 半开区间异常以及未决冲突统计。",
+    permission: "read",
+    source: "builtin",
+    jsonSchema: {
+      type: "object",
+      properties: {
+        upToChapterSeq: { type: "number", description: "扫描截止章号（默认当前章）" },
+      },
+    },
+    inputSchema: z.object({
+      upToChapterSeq: z.number().int().min(1).optional(),
+    }),
+    execute: (args, ctx) => {
+      const upToSeq = args.upToChapterSeq ?? Math.max(1, ctx.currentChapterSeq);
+      if (!hasBookMemoryDb(ctx.novelId)) {
+        return {
+          summary: `第 ${upToSeq} 章前尚未初始化记忆库，暂无时间线异常`,
+          upToChapterSeq: upToSeq,
+          timeCursors: [],
+          overdueHooks: [],
+          invalidKnowledgeIntervals: [],
+          openConflictsCount: 0,
+        };
+      }
+      const db = getBookMemoryDb(ctx.novelId);
+      const timeCursors = db
+        .prepare(
+          `SELECT cd.seq_order, c.title, cd.time_cursor_delta
+           FROM chapter_diffs cd
+           LEFT JOIN chapters c ON c.id = cd.chapter_id
+           WHERE cd.status = 'verified' AND cd.seq_order <= ? AND cd.time_cursor_delta IS NOT NULL AND TRIM(cd.time_cursor_delta) != ''
+           ORDER BY cd.seq_order ASC
+           LIMIT 30`,
+        )
+        .all(upToSeq) as Array<{ seq_order: number; title: string | null; time_cursor_delta: string }>;
+
+      const overdueHooks = db
+        .prepare(
+          `SELECT id, title, planted_seq_order, expected_payoff_seq, priority
+           FROM hooks
+           WHERE state = 'open' AND expected_payoff_seq IS NOT NULL AND expected_payoff_seq <= ?
+           ORDER BY expected_payoff_seq ASC
+           LIMIT 20`,
+        )
+        .all(upToSeq) as Array<{
+        id: string;
+        title: string;
+        planted_seq_order: number;
+        expected_payoff_seq: number;
+        priority: string;
+      }>;
+
+      const invalidKnowledgeIntervals = db
+        .prepare(
+          `SELECT id, character_id, fact_id, seq_order, until_seq_order
+           FROM knowledge_edges
+           WHERE until_seq_order IS NOT NULL AND until_seq_order <= seq_order
+           LIMIT 20`,
+        )
+        .all() as Array<{
+        id: string;
+        character_id: string;
+        fact_id: string;
+        seq_order: number;
+        until_seq_order: number;
+      }>;
+
+      const openConflicts = listConflicts(db, { resolution: "open", limit: 30 });
+
+      return {
+        summary: `截至第 ${upToSeq} 章：逾期伏笔 ${overdueHooks.length} 条、认知区间异常 ${invalidKnowledgeIntervals.length} 条、未决冲突 ${openConflicts.length} 条`,
+        upToChapterSeq: upToSeq,
+        timeCursors: timeCursors.map((t) => ({
+          chapterSeq: Number(t.seq_order),
+          title: t.title || `第${t.seq_order}章`,
+          timeCursorDelta: t.time_cursor_delta,
+        })),
+        overdueHooks: overdueHooks.map((h) => ({
+          id: h.id,
+          title: h.title,
+          plantedSeq: Number(h.planted_seq_order),
+          expectedPayoffSeq: Number(h.expected_payoff_seq),
+          priority: h.priority,
+        })),
+        invalidKnowledgeIntervals: invalidKnowledgeIntervals.map((k) => ({
+          id: k.id,
+          characterId: k.character_id,
+          factId: k.fact_id,
+          sinceSeq: Number(k.seq_order),
+          untilSeq: Number(k.until_seq_order),
+        })),
+        openConflictsCount: openConflicts.length,
+      };
+    },
+  });
+
+  // 13. propose_memory_patch (propose) — A-3 仅产出记忆补丁预览提案，严禁直写 memory.db
+  registry.register({
+    name: "propose_memory_patch",
+    description:
+      "提交结构化记忆库补丁建议（新增别名/新增伏笔/标记秘密事实/更正笔记），仅产出前端预览提案卡等待作者确认，绝不直接写入 memory.db。",
+    permission: "propose",
+    source: "builtin",
+    jsonSchema: {
+      type: "object",
+      properties: {
+        patchType: {
+          type: "string",
+          enum: ["add_alias", "add_hook", "flag_secret_fact", "note_correction"],
+          description: "记忆补丁类型",
+        },
+        payload: { type: "object", description: "补丁负载字段" },
+        reason: { type: "string", description: "建议理由" },
+      },
+      required: ["patchType", "payload", "reason"],
+    },
+    inputSchema: z.object({
+      patchType: z.enum(["add_alias", "add_hook", "flag_secret_fact", "note_correction"]),
+      payload: z.record(z.string(), z.unknown()),
+      reason: z.string().trim().min(1).max(300),
+    }),
+    execute: (args, ctx) => {
+      const proposal: MemoryPatchProposal = {
+        id: `mp_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+        patchType: args.patchType,
+        payload: args.payload,
+        reason: args.reason,
+      };
+      ctx.onMemoryPatch?.(proposal);
+      return {
+        summary: `已生成记忆补丁提案（${args.patchType}，待作者手动确认，未直接写入记忆库）`,
         proposal,
       };
     },

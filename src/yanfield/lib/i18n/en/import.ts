@@ -30,4 +30,5 @@ export const importUi: Record<string, TranslateValue> = {
   "仅用于没有分卷的章节": "Used only for chapters without a volume",
   "导入 {count} 章": { one: "Import {count} chapter", other: "Import {count} chapters" },
   "{count} 章已写入《{title}》": { one: "Imported {count} chapter into “{title}”", other: "Imported {count} chapters into “{title}”" },
+  "第一卷": "Volume 1",
 }

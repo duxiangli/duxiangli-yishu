@@ -23,7 +23,8 @@ import {
 } from "lucide-react";
 import { THINKING_OPTIONS, thinkingProfile, modelThinking, supportsThinking, thinkingKey, type ThinkingLevel } from "@/lib/ai/thinking";
 import { Spinner, useToast } from "@/components/ui/kit";
-import { apiGet, apiPatch, notifyDataChanged } from "@/lib/client/api";
+import { apiGet, apiPatch, notifyDataChanged, useDataChanged } from "@/lib/client/api";
+import type { AiProfilesStatePublic, ModelProfile } from "@/lib/ai/providers/types";
 import type { AppSettings, ModelOption, ProviderConfig } from "@/lib/types";
 import { cn } from "@/lib/ui/cn";
 import { formatTokens } from "./utils";
@@ -72,6 +73,7 @@ export function ModelPicker({
   const [error, setError] = React.useState<string | null>(null);
   /** 弹层打开时实时拉取的 Provider 列表（避免父级缓存过期） */
   const [liveProviders, setLiveProviders] = React.useState<ProviderConfig[] | null>(null);
+  const [gatewayState, setGatewayState] = React.useState<AiProfilesStatePublic | null>(null);
   const [fetched, setFetched] = React.useState(false);
   const anchorRef = React.useRef<HTMLSpanElement | null>(null);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
@@ -90,21 +92,52 @@ export function ModelPicker({
   const currentProseProviderId = settings?.models.prose.providerId ?? null;
   const currentProseModel = settings?.models.prose.model ?? "";
 
+  const gatewayProfiles = React.useMemo(
+    () => (gatewayState?.profiles ?? []).filter((p) => p.enabled),
+    [gatewayState?.profiles],
+  );
+  const activeGatewayProfile = React.useMemo(
+    () => gatewayProfiles.find((p) => p.id === gatewayState?.defaultProfileId) ?? null,
+    [gatewayProfiles, gatewayState?.defaultProfileId],
+  );
+
+  const loadGatewayState = React.useCallback(() => {
+    void apiGet<AiProfilesStatePublic>("/api/ai/providers")
+      .then((data) => {
+        if (data && Array.isArray(data.profiles)) setGatewayState(data);
+      })
+      .catch(() => {
+        /* ignore when gateway not configured */
+      });
+  }, []);
+
+  React.useEffect(() => {
+    loadGatewayState();
+  }, [loadGatewayState]);
+
+  useDataChanged(() => {
+    loadGatewayState();
+  });
+
   // 面板只有 384px 宽，底部这一行放不下「DeepSeek Harness / deepseek-flash」，
   // 之前会被截成「DeepSeek …」。这里压成「DeepSeek · flash」，完整信息放 title 里。
   const shortModel = (value: string) => value.replace(/^deepseek[-_\s]*/i, "");
-  const fullLabel = !target || !target.ready
-    ? tr("未配置模型")
-    : target.providerKind === "demo"
-      ? tr("离线演示模式 · {model}", { model: target.model })
-      : `${target.providerName} / ${target.model}`;
-  const label = !target || !target.ready
-    ? tr("未配置模型")
-    : target.providerKind === "demo"
-      ? tr("离线演示 · {model}", { model: target.model })
-      : target.model.startsWith("deepseek-")
-        ? tr("DeepSeek · {model}", { model: shortModel(target.model) })
-        : tr(target.modelLabel);
+  const fullLabel = activeGatewayProfile
+    ? `${activeGatewayProfile.name} / ${activeGatewayProfile.model}`
+    : !target || !target.ready
+      ? tr("未配置模型")
+      : target.providerKind === "demo"
+        ? tr("离线演示模式 · {model}", { model: target.model })
+        : `${target.providerName} / ${target.model}`;
+  const label = activeGatewayProfile
+    ? activeGatewayProfile.model
+    : !target || !target.ready
+      ? tr("未配置模型")
+      : target.providerKind === "demo"
+        ? tr("离线演示 · {model}", { model: target.model })
+        : target.model.startsWith("deepseek-")
+          ? tr("DeepSeek · {model}", { model: shortModel(target.model) })
+          : tr(target.modelLabel);
 
   /** 当前模型是否仍存在于已启用 Provider 列表中 */
   const currentInList = React.useMemo(() => {
@@ -142,6 +175,7 @@ export function ModelPicker({
       .finally(() => {
         if (alive) setFetched(true);
       });
+    loadGatewayState();
     return () => {
       alive = false;
     };
@@ -202,6 +236,35 @@ export function ModelPicker({
       onChanged(updated);notifyDataChanged("settings");
     }catch(cause){setError(cause instanceof Error?cause.message:tr("设置失败"));}finally{setBusy(null);}
   };
+
+  const chooseGatewayModel = React.useCallback(
+    async (prof: ModelProfile, modelId: string) => {
+      if (busy) return;
+      const key = `gw:${prof.id}:${modelId}`;
+      setBusy(key);
+      setError(null);
+      try {
+        const next = await apiPatch<AiProfilesStatePublic>("/api/ai/providers", {
+          defaultProfileId: prof.id,
+          profile: { id: prof.id, model: modelId },
+        });
+        setGatewayState(next);
+        notifyDataChanged("providers");
+        toast({
+          title: tr("默认模型已切换"),
+          description: `${prof.name} / ${modelId}`,
+          tone: "success",
+        });
+        setOpen(false);
+      } catch (cause) {
+        const info = humanizeAiError(cause);
+        setError(info.hint ? tr("{title}：{hint}", { title: info.title, hint: info.hint }) : info.title);
+      } finally {
+        setBusy(null);
+      }
+    },
+    [busy, toast, tr],
+  );
 
   const choose = React.useCallback(
     async (provider: ProviderConfig, model: ModelOption) => {
@@ -310,7 +373,11 @@ export function ModelPicker({
               <div className="flex items-baseline justify-between gap-2 border-b border-line px-3 py-2">
                 <span className="text-[12.5px] font-medium text-ink">{tr("选择默认模型")}</span>
                 <span className="text-[10.5px] text-ink-4">
-                  {realProviders.length > 0 ? tr("{count} 个 DeepSeek 服务", { count: realProviders.length }) : tr("仅离线演示")}
+                  {gatewayProfiles.length > 0
+                    ? tr("{count} 个多平台档位", { count: gatewayProfiles.length })
+                    : realProviders.length > 0
+                      ? tr("{count} 个 DeepSeek 服务", { count: realProviders.length })
+                      : tr("仅离线演示")}
                 </span>
               </div>
 
@@ -355,7 +422,61 @@ export function ModelPicker({
                   </div>
                 ) : null}
 
-                {groups.length === 0 ? (
+                {gatewayProfiles.length > 0 ? (
+                  <div className="mb-1.5 border-b border-line pb-1.5">
+                    {gatewayProfiles.map((prof) => {
+                      const modelList = prof.models && prof.models.length > 0 ? prof.models : [prof.model];
+                      const isActiveProfile = gatewayState?.defaultProfileId === prof.id;
+                      return (
+                        <div key={prof.id} className="mb-1 last:mb-0">
+                          <div className="flex items-center gap-1.5 px-2 py-1">
+                            <span className="truncate text-[10.5px] font-medium tracking-wide text-ink-4">
+                              {prof.name}
+                            </span>
+                            <span className="shrink-0 rounded-full border border-line px-1.5 font-mono text-[9.5px] text-ink-4">
+                              {prof.protocol}
+                            </span>
+                          </div>
+                          {modelList.map((mid) => {
+                            const selected = isActiveProfile && prof.model === mid;
+                            const key = `gw:${prof.id}:${mid}`;
+                            return (
+                              <button
+                                key={key}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={selected}
+                                disabled={busy !== null}
+                                onClick={() => void chooseGatewayModel(prof, mid)}
+                                className={cn(
+                                  "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left transition-colors duration-150 disabled:cursor-not-allowed",
+                                  selected
+                                    ? "bg-accent-soft text-accent"
+                                    : "text-ink-2 hover:bg-surface-2 hover:text-ink",
+                                )}
+                              >
+                                <span className="flex size-4 shrink-0 items-center justify-center">
+                                  {selected ? <Check className="size-3.5" /> : null}
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                  <span className="block truncate font-mono text-[12px]">
+                                    {mid}
+                                  </span>
+                                  <span className="block truncate text-[10px] text-ink-4">
+                                    {tr("上下文 {size}", { size: formatTokens(prof.contextWindow) })}
+                                  </span>
+                                </span>
+                                {busy === key ? <Spinner size="sm" /> : null}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
+                {groups.length === 0 && gatewayProfiles.length === 0 ? (
                   <p className="px-2.5 py-4 text-center text-[11.5px] text-ink-4">
                      {tr("还没有已启用的 Provider，去设置里添加一个吧。")}
                   </p>

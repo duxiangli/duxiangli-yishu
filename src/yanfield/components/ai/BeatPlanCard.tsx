@@ -4,16 +4,27 @@ import * as React from "react";
 import { ListChecks, Plus, Shield, Sparkles, Trash2 } from "lucide-react";
 import { Badge, Button, IconButton, Input } from "@/components/ui/kit";
 import { useT } from "@/lib/i18n";
-import type { BeatPlanItem, BeatPlanPayload } from "@/lib/ai/agent/v2/types";
+import type { BeatPlanItem, BeatPlanPayload, BeatProgressState } from "@/lib/ai/agent/v2/types";
 
 interface BeatPlanCardProps {
   plan: BeatPlanPayload;
   busy?: boolean;
+  composeMode?: "whole_chapter" | "beat_by_beat";
+  onComposeModeChange?: (mode: "whole_chapter" | "beat_by_beat") => void;
+  beatProgress?: BeatProgressState | null;
   onApprove: (beats: BeatPlanItem[]) => void;
   onCancel?: () => void;
 }
 
-export function BeatPlanCard({ plan, busy, onApprove, onCancel }: BeatPlanCardProps) {
+export function BeatPlanCard({
+  plan,
+  busy,
+  composeMode = "whole_chapter",
+  onComposeModeChange,
+  beatProgress,
+  onApprove,
+  onCancel,
+}: BeatPlanCardProps) {
   const tr = useT();
   const [beats, setBeats] = React.useState<BeatPlanItem[]>(() => plan.beats);
 
@@ -109,21 +120,79 @@ export function BeatPlanCard({ plan, busy, onApprove, onCancel }: BeatPlanCardPr
         </div>
       ) : null}
 
-      <div className="flex items-center justify-end gap-1.5 border-t border-line pt-2">
-        {onCancel ? (
-          <Button size="sm" variant="ghost" onClick={onCancel} disabled={busy}>
-            {tr("取消")}
+      {beatProgress ? (
+        <div className="space-y-1 rounded-md border border-accent/30 bg-accent-soft/40 px-2 py-1.5 text-[10.5px]">
+          <div className="flex items-center justify-between gap-2 text-accent">
+            <span>
+              {tr("逐拍精写进度：第 {current}/{total} 拍", {
+                current: beatProgress.beatIndex,
+                total: beatProgress.totalBeats,
+              })}
+            </span>
+            <span>
+              {beatProgress.status === "done" && beatProgress.tier1IssuesCount > 0
+                ? tr("快检 {count} 处待留意", { count: beatProgress.tier1IssuesCount })
+                : beatProgress.status === "aborted"
+                  ? tr("已中止")
+                  : tr("进行中")}
+            </span>
+          </div>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface">
+            <div
+              className="h-full bg-accent transition-all"
+              style={{
+                width: `${Math.min(100, Math.round((beatProgress.beatIndex / Math.max(1, beatProgress.totalBeats)) * 100))}%`,
+              }}
+            />
+          </div>
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-line pt-2">
+        {onComposeModeChange ? (
+          <div className="inline-flex rounded border border-line bg-surface-2/60 p-0.5 text-[10.5px]">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onComposeModeChange("beat_by_beat")}
+              className={`rounded px-1.5 py-0.5 transition-colors ${
+                composeMode === "beat_by_beat"
+                  ? "bg-accent text-white"
+                  : "text-ink-2 hover:text-ink"
+              }`}
+            >
+              {tr("逐拍精写（更稳）")}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onComposeModeChange("whole_chapter")}
+              className={`rounded px-1.5 py-0.5 transition-colors ${
+                composeMode === "whole_chapter"
+                  ? "bg-accent text-white"
+                  : "text-ink-2 hover:text-ink"
+              }`}
+            >
+              {tr("整章直出（更快）")}
+            </button>
+          </div>
+        ) : <span />}
+        <div className="flex items-center gap-1.5">
+          {onCancel ? (
+            <Button size="sm" variant="ghost" onClick={onCancel} disabled={busy}>
+              {tr("取消")}
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={busy || beats.every((b) => !b.goal.trim())}
+            icon={<Sparkles className="size-3" />}
+            onClick={() => onApprove(beats.filter((b) => b.goal.trim()))}
+          >
+            {tr("按此节拍生成正文")}
           </Button>
-        ) : null}
-        <Button
-          size="sm"
-          variant="primary"
-          disabled={busy || beats.every((b) => !b.goal.trim())}
-          icon={<Sparkles className="size-3" />}
-          onClick={() => onApprove(beats.filter((b) => b.goal.trim()))}
-        >
-          {tr("按此节拍生成正文")}
-        </Button>
+        </div>
       </div>
     </div>
   );

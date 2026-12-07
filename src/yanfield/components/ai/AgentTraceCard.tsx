@@ -7,20 +7,25 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
+  Database,
   ShieldAlert,
   Wrench,
 } from "lucide-react";
-import { Badge, Button } from "@/components/ui/kit";
+import { Badge, Button, useToast } from "@/components/ui/kit";
 import { useT } from "@/lib/i18n";
-import type { AgentTraceItem, CriticReport } from "@/lib/ai/agent/v2/types";
+import type { AgentTraceItem, CriticReport, MemoryPatchProposal } from "@/lib/ai/agent/v2/types";
+import { copyText } from "@/lib/ui/clipboard";
 import { cn } from "@/lib/ui/cn";
 
 interface AgentTraceCardProps {
   traces: AgentTraceItem[];
   criticReport?: CriticReport | null;
+  memoryPatches?: MemoryPatchProposal[];
   onAutoRepair?: (report: CriticReport) => void;
   onDismissCritic?: () => void;
   repairing?: boolean;
+  repairDone?: boolean;
 }
 
 const TOOL_LABEL: Record<string, string> = {
@@ -33,19 +38,26 @@ const TOOL_LABEL: Record<string, string> = {
   read_outline: "读取大纲",
   propose_outline_beat: "场次节拍",
   propose_text_patch: "正文补丁",
+  trace_entity_timeline: "实体时间线",
+  check_voice_samples: "对白口吻样本",
+  verify_timeline_sequence: "时间线体检",
+  propose_memory_patch: "记忆补丁建议",
 };
 
 export function AgentTraceCard({
   traces,
   criticReport,
+  memoryPatches = [],
   onAutoRepair,
   onDismissCritic,
   repairing,
+  repairDone,
 }: AgentTraceCardProps) {
   const tr = useT();
+  const { toast } = useToast();
   const [expanded, setExpanded] = React.useState(false);
 
-  if (traces.length === 0 && !criticReport) return null;
+  if (traces.length === 0 && !criticReport && memoryPatches.length === 0) return null;
 
   const uniqueTools = [...new Set(traces.map((t) => tr(TOOL_LABEL[t.toolName] ?? t.toolName)))].slice(0, 3);
   const hasHighIssue = Boolean(criticReport && !criticReport.passed);
@@ -91,6 +103,11 @@ export function AgentTraceCard({
                       <span className="font-medium text-ink">
                         {tr(TOOL_LABEL[t.toolName] ?? t.toolName)}
                       </span>
+                      {t.parallelGroupId ? (
+                        <span className="rounded bg-accent-soft px-1 py-0.2 text-[9.5px] text-accent">
+                          {tr("并发")}
+                        </span>
+                      ) : null}
                       <span className="truncate text-[10px] text-ink-3">{t.argsSummary}</span>
                     </div>
                     {t.resultSummary ? (
@@ -125,12 +142,19 @@ export function AgentTraceCard({
           data-agent-critic-alert="true"
           className="space-y-2 rounded-lg border border-danger/45 bg-danger/10 p-2.5 text-[11px]"
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-medium text-danger">
               <ShieldAlert className="size-3.5 shrink-0" />
               <span>{tr("写后一致性自检发现 {count} 处高危冲突", { count: criticReport.issues.length })}</span>
             </div>
-            <Badge tone="danger">{criticReport.score}/100</Badge>
+            <div className="flex items-center gap-1">
+              <Badge tone="default">
+                {criticReport.tier === "hybrid" || criticReport.usedModelReview
+                  ? tr("混合语义终审")
+                  : tr("规则快检")}
+              </Badge>
+              <Badge tone="danger">{criticReport.score}/100</Badge>
+            </div>
           </div>
           <div className="space-y-1">
             {criticReport.issues.slice(0, 4).map((iss, idx) => (
@@ -155,13 +179,52 @@ export function AgentTraceCard({
               <Button
                 size="sm"
                 variant="primary"
-                disabled={repairing}
+                disabled={repairing || repairDone}
                 onClick={() => onAutoRepair(criticReport)}
               >
-                {repairing ? tr("自修中…") : tr("一键定向自修")}
+                {repairDone
+                  ? tr("已完成本轮自修")
+                  : repairing
+                    ? tr("自修中…")
+                    : tr("一键定向自修")}
               </Button>
             ) : null}
           </div>
+        </div>
+      ) : null}
+
+      {/* 记忆补丁建议卡片（仅展示预览与复制，绝不自动写入 memory.db） */}
+      {memoryPatches.length > 0 ? (
+        <div
+          data-agent-memory-patches="true"
+          className="space-y-1.5 rounded-lg border border-accent/35 bg-surface-2/60 p-2.5 text-[11px]"
+        >
+          <div className="flex items-center gap-1.5 font-medium text-ink">
+            <Database className="size-3.5 text-accent" />
+            <span>{tr("记忆库补丁建议（需人工确认，未自动写入）")}</span>
+          </div>
+          {memoryPatches.map((mp) => (
+            <div
+              key={mp.id}
+              className="space-y-1 rounded border border-line bg-surface p-2 text-[10.5px]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <Badge tone="accent">{mp.patchType}</Badge>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void copyText(JSON.stringify(mp, null, 2));
+                    toast({ title: tr("已复制记忆补丁建议"), tone: "success" });
+                  }}
+                  className="inline-flex items-center gap-1 text-[10px] text-ink-3 hover:text-accent"
+                >
+                  <Copy className="size-3" />
+                  <span>{tr("复制建议")}</span>
+                </button>
+              </div>
+              <div className="break-words text-ink">{mp.reason}</div>
+            </div>
+          ))}
         </div>
       ) : null}
     </div>

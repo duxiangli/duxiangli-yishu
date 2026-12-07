@@ -108,7 +108,7 @@ export type AiStreamEvent =
   | { type: "delta"; text: string }
   | { type: "reasoning"; text: string }
   | { type: "agent_step_start"; step: number; maxSteps: number; skill: import("@/lib/ai/agent/v2/types").AgentSkillId }
-  | { type: "tool_call_start"; id: string; step: number; name: string; argsSummary: string }
+  | { type: "tool_call_start"; id: string; step: number; name: string; argsSummary: string; parallelGroupId?: string }
   | {
       type: "tool_call_result";
       id: string;
@@ -118,9 +118,18 @@ export type AiStreamEvent =
       summary: string;
       durationMs: number;
       errorCode?: string;
+      parallelGroupId?: string;
     }
   | { type: "beat_plan"; plan: import("@/lib/ai/agent/v2/types").BeatPlanPayload }
+  | {
+      type: "beat_progress";
+      beatIndex: number;
+      totalBeats: number;
+      status: "running" | "done" | "aborted";
+      tier1IssuesCount: number;
+    }
   | { type: "text_patch"; proposal: import("@/lib/ai/agent/v2/types").TextPatchProposal }
+  | { type: "memory_patch_proposal"; proposal: import("@/lib/ai/agent/v2/types").MemoryPatchProposal }
   | { type: "critic_report"; report: import("@/lib/ai/agent/v2/types").CriticReport }
   | { type: "action"; action: AiAction }
   | { type: "done"; usage: AiUsage; messageId?: ID }
