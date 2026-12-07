@@ -14,7 +14,8 @@ import {
   Switch,
   useToast,
 } from "@/components/ui/kit";
-import { apiDelete, apiPatch, apiPost, notifyDataChanged, useApi } from "@/lib/client/api";
+import { apiDelete, apiPatch, apiPost, notifyDataChanged, useApi, useDataChanged } from "@/lib/client/api";
+import type { AiProfilesStatePublic } from "@/lib/ai/providers/types";
 import { getProviderPreset } from "@/lib/defaults";
 import type { AppSettings, ProviderConfig } from "@/lib/types";
 import { providerShowsBalance, type ProviderBalance } from "@/lib/ai/balance";
@@ -46,7 +47,13 @@ const MODEL_SEP = "\u001f";
 export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
   const tr = useT();
   const providersApi = useApi<ProviderListResponse>("/api/providers");
+  const gatewayApi = useApi<AiProfilesStatePublic>("/api/ai/providers");
   const { toast } = useToast();
+
+  useDataChanged(() => {
+    void providersApi.refresh();
+    void gatewayApi.refresh();
+  }, ["providers"]);
 
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<ProviderConfig | null>(null);
@@ -139,19 +146,46 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
 
   const onSaved = async (provider: ProviderConfig) => {
     setDialogOpen(false);
-    await providersApi.refresh();
+    await Promise.all([providersApi.refresh(), gatewayApi.refresh()]);
     toast({ title: editing ? tr("已更新") : tr("已添加"), description: provider.name, tone: "success" });
-    // 首次添加服务时顺手设为默认模型
-    if (settings && !editing && provider.enabled && !settings.models.chat.providerId && provider.models[0]) {
-      const next = { providerId: provider.id, model: provider.models[0].id };
-      update({ models: { chat: next, prose: next } });
+    // 启用服务且带模型时，若当前未配置默认模型（且无活跃多平台档位）则顺手设为默认
+    if (settings && provider.enabled && provider.models[0] && !activeGatewayProfile) {
+      const currentInvalid =
+        !settings.models.chat.providerId ||
+        !settings.models.chat.model ||
+        !items.some(
+          (item) =>
+            item.id === settings.models.chat.providerId &&
+            item.enabled &&
+            item.models.some((model) => model.id === settings.models.chat.model),
+        );
+      if (currentInvalid) {
+        const next = { providerId: provider.id, model: provider.models[0].id };
+        update({ models: { chat: next, prose: next } });
+      }
     }
   };
 
+  const enabledGatewayProfiles = React.useMemo(
+    () =>
+      (gatewayApi.data?.profiles ?? []).filter(
+        (profile) => profile.enabled && ((profile.models && profile.models.length > 0) || Boolean(profile.model.trim())),
+      ),
+    [gatewayApi.data?.profiles],
+  );
+  const activeGatewayProfile = React.useMemo(
+    () =>
+      enabledGatewayProfiles.find((profile) => profile.id === gatewayApi.data?.defaultProfileId) ??
+      enabledGatewayProfiles[0] ??
+      null,
+    [enabledGatewayProfiles, gatewayApi.data?.defaultProfileId],
+  );
   const activeProviders = items.filter((provider) => provider.enabled && provider.available !== false && provider.models.length > 0);
+  const hasAnyAvailableModel = enabledGatewayProfiles.length > 0 || activeProviders.length > 0;
   const defaultSelection = settings?.models.chat;
-  const currentDefault =
-    defaultSelection?.providerId && defaultSelection.model
+  const currentDefault = activeGatewayProfile
+    ? `gw:${activeGatewayProfile.id}${MODEL_SEP}${activeGatewayProfile.model}`
+    : defaultSelection?.providerId && defaultSelection.model
       ? `${defaultSelection.providerId}${MODEL_SEP}${defaultSelection.model}`
       : "";
   const modelProviders = items.filter(
@@ -159,9 +193,9 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
   );
   const currentProvider = items.find((provider) => provider.id === defaultSelection?.providerId);
   const currentModel = currentProvider?.models.find((model) => model.id === defaultSelection?.model);
-  const currentContextWindow = currentModel?.contextWindow;
+  const currentContextWindow = activeGatewayProfile ? activeGatewayProfile.contextWindow : currentModel?.contextWindow;
 
-  const changeDefaultModel = (value: string) => {
+  const changeDefaultModel = async (value: string) => {
     if (!settings) return;
     if (!value) {
       const cleared = { providerId: null, model: "" };
@@ -170,7 +204,28 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
     }
     const splitAt = value.indexOf(MODEL_SEP);
     if (splitAt < 0) return;
-    const next = { providerId: value.slice(0, splitAt), model: value.slice(splitAt + 1) };
+    const rawProvider = value.slice(0, splitAt);
+    const modelId = value.slice(splitAt + 1);
+    if (rawProvider.startsWith("gw:")) {
+      const profileId = rawProvider.slice(3);
+      try {
+        const next = await apiPatch<AiProfilesStatePublic>("/api/ai/providers", {
+          defaultProfileId: profileId,
+          profile: { id: profileId, model: modelId },
+        });
+        gatewayApi.setData(next);
+        notifyDataChanged("providers");
+        toast({ title: tr("默认模型已切换"), description: modelId, tone: "success" });
+      } catch (cause) {
+        toast({
+          title: tr("切换失败"),
+          description: cause instanceof Error ? cause.message : tr("请稍后再试"),
+          tone: "error",
+        });
+      }
+      return;
+    }
+    const next = { providerId: rawProvider, model: modelId };
     update({ models: { chat: next, prose: next } });
   };
 
@@ -207,9 +262,9 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
       <Card className="p-4">
         <h3 className="text-[13px] font-medium text-ink">{tr("默认模型")}</h3>
         <p className="mt-1 text-[11.5px] leading-5 text-ink-3">{tr("AI 对话与写作任务都使用这个模型；可随时切换。")}</p>
-        {activeProviders.length === 0 ? (
+        {!hasAnyAvailableModel ? (
           <p className="mt-3 rounded-md border border-dashed border-line bg-surface-2/50 px-3 py-2.5 text-[11.5px] leading-5 text-ink-3">
-            {tr("还没有可用的模型：先在上方添加并启用一个 DeepSeek 服务，并至少保留一个模型。")}
+            {tr("还没有可用的模型：请先在下方多平台模型档位或模型服务中添加并启用一个档位，并至少保留一个可用模型。")}
           </p>
         ) : (
           <>
@@ -217,10 +272,22 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
               <select
                 aria-label={tr("默认模型")}
                 value={currentDefault}
-                onChange={(event) => changeDefaultModel(event.target.value)}
+                onChange={(event) => void changeDefaultModel(event.target.value)}
                 className="h-9 w-full cursor-pointer appearance-none rounded-md border border-line bg-surface px-3 pr-8 text-sm text-ink outline-none transition-colors duration-200 focus:border-accent/60 focus:ring-2 focus:ring-accent/10"
               >
                 <option value="">{tr("未选择")}</option>
+                {enabledGatewayProfiles.map((profile) => {
+                  const modelList = profile.models && profile.models.length > 0 ? profile.models : [profile.model];
+                  return (
+                    <optgroup key={`gw:${profile.id}`} label={`${profile.name} (${profile.protocol})`}>
+                      {modelList.map((mid) => (
+                        <option key={mid} value={`gw:${profile.id}${MODEL_SEP}${mid}`}>
+                          {mid}
+                        </option>
+                      ))}
+                    </optgroup>
+                  );
+                })}
                 {modelProviders.map((provider) => (
                   <optgroup key={provider.id} label={tr(provider.name)} disabled={!provider.enabled || provider.available === false}>
                     {provider.models.map((model) => (
@@ -237,13 +304,19 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
               />
             </div>
             <p className="mt-1.5 text-[10.5px] leading-5 text-ink-3">
-              {currentProvider && currentModel
-                ? `${tr("当前：{provider} · {model}", { provider: tr(currentProvider.name), model: currentModel.label })}${
+              {activeGatewayProfile
+                ? `${tr("当前：{provider} · {model}", { provider: activeGatewayProfile.name, model: activeGatewayProfile.model })}${
                     typeof currentContextWindow === "number" && currentContextWindow > 0
                       ? tr(" · 上下文约 {tokens}K tokens", { tokens: Math.round(currentContextWindow / 1000) })
                       : ""
                   }`
-                : tr("选择一个模型后，AI 面板与所有写作任务都会使用它。")}
+                : currentProvider && currentModel
+                  ? `${tr("当前：{provider} · {model}", { provider: tr(currentProvider.name), model: currentModel.label })}${
+                      typeof currentContextWindow === "number" && currentContextWindow > 0
+                        ? tr(" · 上下文约 {tokens}K tokens", { tokens: Math.round(currentContextWindow / 1000) })
+                        : ""
+                    }`
+                  : tr("选择一个模型后，AI 面板与所有写作任务都会使用它。")}
             </p>
           </>
         )}

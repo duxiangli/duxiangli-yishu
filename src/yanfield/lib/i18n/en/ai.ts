@@ -903,4 +903,11 @@ export const ai: Record<string, TranslateValue> = {
   "复制报告": "Copy report",
   "当前为只读诊断 / 规划报告，不会覆盖正文": "Read-only diagnostic / planning report; does not overwrite prose",
   "提示：修订稿（{after} 字）远少于当前原文（{before} 字）。若只需修改局部段落，建议先在编辑器中选中目标段落再打开上下对照，避免误删其余章节正文。": "Note: The revised draft ({after} words) is much shorter than the current chapter ({before} words). Select only the target passage in the editor before comparing to avoid deleting the rest of the chapter.",
+  "还没有可用的模型。去设置里添加并启用一个多平台模型档位并填写 API Key，补全和衍生才会按这本书来写。": "No model available yet. Add and enable a multi-platform model profile with an API key in Settings so completions and derivations follow this book.",
+  "{count} 个模型服务": {
+    one: "{count} model provider",
+    other: "{count} model providers",
+  },
+  "演示模式不会调用外部服务，适合先体验流程；在设置中配置多平台模型档位并填入 API Key 即可接入真实模型。": "Demo mode makes no external calls and lets you try the workflow; configure a multi-platform model profile with an API key in Settings to use a real model.",
+  "添加 / 启用多平台模型档位，配置默认模型": "Add or enable multi-platform model profiles and set a default model",
 }

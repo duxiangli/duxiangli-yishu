@@ -97,7 +97,7 @@ export function ModelPicker({
     [gatewayState?.profiles],
   );
   const activeGatewayProfile = React.useMemo(
-    () => gatewayProfiles.find((p) => p.id === gatewayState?.defaultProfileId) ?? null,
+    () => gatewayProfiles.find((p) => p.id === gatewayState?.defaultProfileId) ?? gatewayProfiles[0] ?? null,
     [gatewayProfiles, gatewayState?.defaultProfileId],
   );
 
@@ -139,13 +139,15 @@ export function ModelPicker({
           ? tr("DeepSeek · {model}", { model: shortModel(target.model) })
           : tr(target.modelLabel);
 
-  /** 当前模型是否仍存在于已启用 Provider 列表中 */
+  /** 当前实际生效模型是否仍存在于已启用列表中（已选中有效多平台档位时不误报旧配置失效） */
   const currentInList = React.useMemo(() => {
     if (!currentProviderId || !currentModel) return false;
     const provider = groups.find((item) => item.id === currentProviderId);
     return Boolean(provider && provider.models.some((model) => model.id === currentModel));
   }, [groups, currentProviderId, currentModel]);
-  const staleCurrent = fetched && Boolean(currentProviderId) && Boolean(currentModel) && !currentInList;
+  const hasReadyModel = Boolean(activeGatewayProfile) || Boolean(target?.ready);
+  const activeContextWindow = activeGatewayProfile?.contextWindow ?? target?.contextWindow;
+  const staleCurrent = !activeGatewayProfile && fetched && Boolean(currentProviderId) && Boolean(currentModel) && !currentInList;
   const staleText = `${target?.providerName ?? currentProviderId ?? tr("未知 Provider")} / ${currentModel}`;
 
   const openSettings = React.useCallback((section = "providers") => {
@@ -325,11 +327,11 @@ export function ModelPicker({
         aria-haspopup="dialog"
         aria-expanded={open}
         title={
-          target?.ready
+          hasReadyModel
             ? tr("默认模型：{label}{context}（点击切换）", {
                 label,
-                context: target.contextWindow
-                  ? tr(" · 上下文 {size}", { size: formatTokens(target.contextWindow) })
+                context: activeContextWindow
+                  ? tr(" · 上下文 {size}", { size: formatTokens(activeContextWindow) })
                   : "",
               })
             : tr("还没有可用的模型，点击选择或去设置")
@@ -350,7 +352,7 @@ export function ModelPicker({
         <span
           className={cn(
             "size-1.5 shrink-0 rounded-full",
-            target?.ready ? "bg-success" : "bg-gold",
+            hasReadyModel ? "bg-success" : "bg-gold",
           )}
           aria-hidden
         />
@@ -376,7 +378,7 @@ export function ModelPicker({
                   {gatewayProfiles.length > 0
                     ? tr("{count} 个多平台档位", { count: gatewayProfiles.length })
                     : realProviders.length > 0
-                      ? tr("{count} 个 DeepSeek 服务", { count: realProviders.length })
+                      ? tr("{count} 个模型服务", { count: realProviders.length })
                       : tr("仅离线演示")}
                 </span>
               </div>
@@ -388,11 +390,11 @@ export function ModelPicker({
                 <p className="mt-2 text-[10px] leading-relaxed text-ink-4">{tr("仅显示当前接口已适配的档位。默认不额外指定参数；提高强度可能增加等待与 token 消耗。")}</p>
               </div>:null}
               <div className="scroll-thin max-h-[min(380px,55vh)] overflow-y-auto p-1.5">
-                {realProviders.length === 0 ? (
+                {!activeGatewayProfile && gatewayProfiles.length === 0 && realProviders.length === 0 ? (
                   <div className="mx-1 mb-1.5 rounded-sm border border-gold/25 bg-gold-soft/70 px-2.5 py-2 text-[11px] leading-relaxed text-ink-2 dark:bg-gold-soft/30">
                     <p className="font-medium text-ink">{tr("正在使用离线演示模式（无需 Key）")}</p>
                     <p className="mt-0.5 text-ink-3">
-                      {tr("演示模式不会调用外部服务，适合先体验流程；填入 DeepSeek API Key 即可接入真实模型。")}
+                      {tr("演示模式不会调用外部服务，适合先体验流程；在设置中配置多平台模型档位并填入 API Key 即可接入真实模型。")}
                     </p>
                   </div>
                 ) : null}
@@ -426,7 +428,7 @@ export function ModelPicker({
                   <div className="mb-1.5 border-b border-line pb-1.5">
                     {gatewayProfiles.map((prof) => {
                       const modelList = prof.models && prof.models.length > 0 ? prof.models : [prof.model];
-                      const isActiveProfile = gatewayState?.defaultProfileId === prof.id;
+                      const isActiveProfile = activeGatewayProfile?.id === prof.id;
                       return (
                         <div key={prof.id} className="mb-1 last:mb-0">
                           <div className="flex items-center gap-1.5 px-2 py-1">
@@ -563,7 +565,7 @@ export function ModelPicker({
                   <span className="min-w-0 flex-1">
                     <span className="block">{tr("管理模型服务")}</span>
                     <span className="block text-[10.5px] text-ink-4">
-                      {tr("添加 / 启用 DeepSeek 服务，配置默认模型")}
+                      {tr("添加 / 启用多平台模型档位，配置默认模型")}
                     </span>
                   </span>
                 </button>

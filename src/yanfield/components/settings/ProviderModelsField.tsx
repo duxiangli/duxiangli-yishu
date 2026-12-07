@@ -57,9 +57,11 @@ export function ProviderModelsField({
   const [probeNote, setProbeNote] = React.useState<string | null>(null);
   const [draft, setDraft] = React.useState("");
 
-  const officialDeepSeek = /^https?:\/\/api\.deepseek\.com(?:\/|$)/i.test(baseUrl.trim());
-  const needsKey = kind === "deepseek" && officialDeepSeek;
-  const canFetch = !needsKey || apiKey.trim().length > 0 || providerId !== null;
+  const trimmedBaseUrl = baseUrl.trim();
+  const isLocalEndpoint = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?(?:\/|$)/i.test(trimmedBaseUrl);
+  const officialDeepSeek = /^https?:\/\/api\.deepseek\.com(?:\/|$)/i.test(trimmedBaseUrl);
+  const needsKey = !isLocalEndpoint && kind === "deepseek" && officialDeepSeek;
+  const canFetch = Boolean(trimmedBaseUrl) && (!needsKey || apiKey.trim().length > 0 || providerId !== null);
   const canProbe = models.length > 0 && canFetch;
 
   const fetchModels = async () => {
@@ -133,16 +135,33 @@ export function ProviderModelsField({
     }
   };
 
-  const addManual = () => {
-    const id = draft.trim();
-    if (!id) return;
-    if (models.some((model) => model.id === id)) {
-      toast({ title: tr("这个模型已在列表里"), description: id, tone: "error" });
+  const addManual = (rawText?: string) => {
+    const source = rawText ?? draft;
+    const ids = source
+      .split(/[,，;\n\r]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (ids.length === 0) return;
+
+    const existing = new Set(models.map((model) => model.id));
+    const added: ModelOption[] = [];
+    for (const id of ids) {
+      if (existing.has(id)) continue;
+      existing.add(id);
+      added.push({ id, label: id });
+    }
+
+    if (added.length === 0) {
+      toast({ title: tr("模型均已在列表里"), description: ids[0], tone: "default" });
       setDraft("");
       return;
     }
-    onChange([...models, { id, label: id }]);
+
+    onChange([...models, ...added]);
     setDraft("");
+    if (added.length > 1) {
+      toast({ title: tr("已批量添加 {count} 个模型", { count: added.length }), tone: "success" });
+    }
   };
 
   const removeModel = (id: string) => {
@@ -221,22 +240,45 @@ export function ProviderModelsField({
             aria-label={tr("手动添加模型")}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
+            onPaste={(event) => {
+              const pasted = event.clipboardData.getData("text");
+              if (pasted && /[\r\n,，;]/.test(pasted)) {
+                event.preventDefault();
+                const normalized = pasted
+                  .split(/[,，;\r\n]+/)
+                  .map((item) => item.trim())
+                  .filter(Boolean)
+                  .join(", ");
+                setDraft((prev) => (prev.trim() ? `${prev.trim()}, ${normalized}` : normalized));
+              }
+            }}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.preventDefault();
                 addManual();
               }
             }}
-            placeholder={tr("手动添加模型 id，例如 deepseek-chat，回车添加")}
+            placeholder={tr("手动添加模型 id（支持逗号/换行批量粘贴），回车添加")}
           />
         </div>
-        <Button variant="secondary" size="md" icon={<Plus className="size-3.5" />} onClick={addManual} disabled={!draft.trim()}>
+        <Button
+          variant="secondary"
+          size="md"
+          className="shrink-0 whitespace-nowrap"
+          icon={<Plus className="size-3.5" />}
+          onClick={() => addManual()}
+          disabled={!draft.trim()}
+        >
           {tr("添加")}
         </Button>
       </div>
 
       {!canFetch ? (
-        <p className="mt-1.5 text-[10.5px] leading-5 text-ink-3">{tr("填写 DeepSeek API Key 后才能拉取模型列表（演示服务可直接拉取）。")}</p>
+        <p className="mt-1.5 text-[10.5px] leading-5 text-ink-3">
+          {!trimmedBaseUrl
+            ? tr("请先填写接口地址（Base URL）后再拉取模型列表。")
+            : tr("填写 API Key 后即可拉取模型列表；本地推理端点（localhost / 127.0.0.1）可直接无 Key 拉取。")}
+        </p>
       ) : null}
       {probeNote ? <p className="mt-1.5 text-[10.5px] leading-5 text-ink-3">{probeNote}</p> : null}
       {error ? <p className={cn("mt-1.5 text-[10.5px] leading-5 text-danger")}>{error}</p> : null}

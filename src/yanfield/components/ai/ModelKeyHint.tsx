@@ -2,6 +2,7 @@
 
 import { useT } from "@/lib/i18n";
 import { useApi } from "@/lib/client/api";
+import type { AiProfilesStatePublic } from "@/lib/ai/providers/types";
 import { openSettingsDialog } from "@/components/settings/open";
 import type { AppSettings, ProviderConfig, ProviderKind } from "@/lib/types";
 
@@ -16,7 +17,13 @@ export function ModelKeyHint() {
   const tr = useT();
   const settings = useApi<AppSettings>("/api/settings");
   const providers = useApi<{ items: ListedProvider[] }>("/api/providers");
+  const gateway = useApi<AiProfilesStatePublic>("/api/ai/providers");
   if (!settings.data || !providers.data) return null;
+
+  const hasEnabledGateway = (gateway.data?.profiles ?? []).some(
+    (profile) => profile.enabled && ((profile.models && profile.models.length > 0) || Boolean(profile.model.trim())),
+  );
+  if (hasEnabledGateway) return null;
 
   const list = providers.data.items.filter((item) => item.enabled);
   const wanted = settings.data.models.chat.providerId;
@@ -24,7 +31,7 @@ export function ModelKeyHint() {
 
   let text = "";
   if (!provider) {
-    text = tr("还没有可用的模型。去设置里添加一个 DeepSeek 服务并填写 API Key，补全和衍生才会按这本书来写。");
+    text = tr("还没有可用的模型。去设置里添加并启用一个多平台模型档位并填写 API Key，补全和衍生才会按这本书来写。");
   } else if (provider.kind === "harness" && !settings.data.models.chat.model) {
     text = tr("已接上 DeepSeek Harness，但还没选择模型。去设置里拉取或填写模型 ID。");
   } else if (provider.kind === "demo") {
