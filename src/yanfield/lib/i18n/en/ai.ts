@@ -910,4 +910,9 @@ export const ai: Record<string, TranslateValue> = {
   },
   "演示模式不会调用外部服务，适合先体验流程；在设置中配置多平台模型档位并填入 API Key 即可接入真实模型。": "Demo mode makes no external calls and lets you try the workflow; configure a multi-platform model profile with an API key in Settings to use a real model.",
   "添加 / 启用多平台模型档位，配置默认模型": "Add or enable multi-platform model profiles and set a default model",
+  "报告输出已达长度上限并提前截断，可点击「继续补全」接续未完成条目，或重试本轮。": "Report output reached the length limit and was truncated. Click \"Continue\" to finish remaining items or retry.",
+  "上一轮输出在末尾被截断，请紧接上文中断处继续完整补全剩余条目（不要重复前文），确保每条建议都包含完整的【定位】与【改法】。": "The previous output was truncated at the end. Continue directly from where it stopped without repeating earlier text, ensuring every item includes both location and actionable fix.",
+  "继续补全": "Continue",
+  "还没有可用的 AI 模型，去设置添加模型档位或启用离线演示": "No AI model available. Add a model profile in Settings or enable offline demo",
+  "还没有可用的 AI 模型，发送会失败；请到「设置 → 模型服务」添加并启用模型档位，或启用离线演示模式。": "No AI model available; sending will fail. Add and enable a model profile under Settings → Model Services, or enable offline demo mode.",
 }

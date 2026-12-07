@@ -130,39 +130,43 @@ export const ChatMessageView = React.memo(function ChatMessageView({
         ) : null}
 
         {message.status === "error" && (message.errorTitle || message.error) ? (
-          <div className="mt-2 rounded-md border border-danger/25 bg-danger/10 px-2.5 py-2 text-[12px] leading-relaxed">
+          <div className="mt-2 rounded-md border border-danger/25 bg-danger/10 px-3 py-2.5 text-[12px] leading-relaxed">
             <div className="flex items-start gap-2 text-danger">
               <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
               <span className="min-w-0 flex-1 break-words font-medium">
                 {tr(message.errorTitle || message.error)}
               </span>
-              {canRetry ? (
-                <button
-                  type="button"
-                  onClick={() => onRetry?.(message)}
-                  className="shrink-0 underline decoration-danger/40 underline-offset-2 transition-colors hover:decoration-danger"
-                >
-                  {tr("重试")}
-                </button>
-              ) : null}
             </div>
             {message.errorHint ? (
               <p className="mt-1.5 pl-[22px] text-[11.5px] leading-relaxed text-ink-2 dark:text-ink-2">
                 {message.errorHint}
               </p>
             ) : null}
-            {message.errorAction === "settings-models" ? (
-              <Link
-                href="/settings"
-                onClick={(event) => {
-                  event.preventDefault();
-                  openSettingsDialog("providers");
-                }}
-                className="ml-[22px] mt-1.5 inline-flex items-center gap-1 text-[11.5px] font-medium text-accent transition-opacity duration-150 hover:opacity-80"
-              >
-                {tr("去「设置 → 模型服务」检查")}
-                <span aria-hidden>→</span>
-              </Link>
+            {canRetry || message.errorAction === "settings-models" ? (
+              <div className="mt-2 flex flex-wrap items-center gap-3 pl-[22px]">
+                {canRetry ? (
+                  <button
+                    type="button"
+                    onClick={() => onRetry?.(message)}
+                    className="inline-flex shrink-0 items-center rounded border border-danger/30 bg-surface/80 px-2.5 py-0.5 text-[11.5px] font-medium text-danger transition-colors hover:bg-danger/10"
+                  >
+                    {tr("重试")}
+                  </button>
+                ) : null}
+                {message.errorAction === "settings-models" ? (
+                  <Link
+                    href="/settings"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      openSettingsDialog("providers");
+                    }}
+                    className="inline-flex items-center gap-1 text-[11.5px] font-medium text-accent transition-opacity duration-150 hover:opacity-80"
+                  >
+                    {tr("去「设置 → 模型服务」检查")}
+                    <span aria-hidden>→</span>
+                  </Link>
+                ) : null}
+              </div>
             ) : null}
           </div>
         ) : null}

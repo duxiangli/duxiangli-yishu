@@ -92,7 +92,7 @@ export function resolveTarget(role: "chat" | "prose"): ResolvedTarget {
   const settings = getSettings();
   const enabled = listProviders().filter((provider) => provider.enabled);
   if (enabled.length === 0) {
-    throw new ApiError("还没有可用的 AI 模型：请到「设置 → 模型」添加一个 Provider，或启用离线演示模式。", 400);
+    throw new ApiError("还没有可用的 AI 模型：请到「设置 → 模型服务」添加并启用模型档位，或启用离线演示模式。", 400);
   }
   // 对话和写作共用一个默认模型，存在 chat；prose 只是同一份拷贝。
   const wanted = settings.models.chat;

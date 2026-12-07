@@ -96,6 +96,10 @@ export interface AgentRun {
   skillId?: string;
   /** 是否为只读技能（审计/考据等，禁止直接覆盖正文） */
   readOnlySkill?: boolean;
+  /** 输出是否因达到长度上限（length / max_tokens）被截断 */
+  truncated?: boolean;
+  /** 上游流式结束原因（如 stop / length / max_tokens） */
+  finishReason?: string;
   references: AgentReference[]; usage: AiUsage; model: string; provider: string;
   preview: string; createdAt: string; updatedAt: string;
 }

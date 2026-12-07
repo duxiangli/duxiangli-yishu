@@ -414,6 +414,32 @@ export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,
       </details>)}
       <button type="button" className="mt-2 text-accent underline" onClick={async()=>{try{await copyText(JSON.stringify({runId:run.id,errorCode:run.errorCode,model:run.model,provider:run.provider,diagnostics:run.diagnostics},null,2));toast({title:tr("已复制调试信息"),tone:"success"});}catch{toast({title:tr("复制失败，请手动选中调试详情"),tone:"error"});}}}>{tr("复制调试信息")}</button>
     </details>:null}
+    {settled && run.truncated ? (
+      <div
+        role="status"
+        className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-gold/30 bg-gold-soft/45 px-2.5 py-2 text-[11.5px] leading-relaxed text-ink-2"
+      >
+        <CircleAlert className="size-3.5 shrink-0 text-gold" aria-hidden />
+        <span className="min-w-0 flex-1">
+          {tr("报告输出已达长度上限并提前截断，可点击「继续补全」接续未完成条目，或重试本轮。")}
+        </span>
+        {onContinue ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy || disabled}
+            onClick={() =>
+              onContinue(
+                tr("上一轮输出在末尾被截断，请紧接上文中断处继续完整补全剩余条目（不要重复前文），确保每条建议都包含完整的【定位】与【改法】。"),
+                runId,
+              )
+            }
+          >
+            {tr("继续补全")}
+          </Button>
+        ) : null}
+      </div>
+    ) : null}
     {settled && discussion && reply.trim().length > 0 ? (() => {
       const nonProseSkill =
         Boolean(run.readOnlySkill) ||

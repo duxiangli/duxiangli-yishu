@@ -1,6 +1,6 @@
 import * as repo from "@/lib/repo"
 import { ApiError } from "@/lib/api-utils"
-import { resolveTarget, mergeContextConfig } from "@/lib/ai/engine"
+import { resolveTarget, mergeContextConfig, type ResolvedTarget } from "@/lib/ai/engine"
 import { historyLimitsFor, trimChatHistory } from "@/lib/ai/history"
 import { agentPreamble, styleAssetsPrompt } from "@/lib/ai/prompts"
 import { estimateTokens, uid } from "@/lib/ui/cn"
@@ -60,7 +60,37 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
       )
     }
   }
-  const target=resolveTarget("chat")
+  const activeTaskRole = request.skill
+    ? getAgentSkill(request.skill).role
+    : (preLocalRewriteMode ? "rewrite" : "writing")
+  const activeGatewayProfile = resolveProfileForRole(activeTaskRole, request.profileId)
+  const nowIso = new Date().toISOString()
+  const gatewayTarget: ResolvedTarget | null =
+    activeGatewayProfile && activeGatewayProfile.profile.model.trim()
+      ? {
+          provider: {
+            id: activeGatewayProfile.profile.id,
+            kind: "deepseek",
+            name: activeGatewayProfile.profile.name,
+            baseUrl: activeGatewayProfile.profile.baseUrl,
+            apiKey: "",
+            enabled: activeGatewayProfile.profile.enabled,
+            models: [
+              {
+                id: activeGatewayProfile.profile.model,
+                label: activeGatewayProfile.profile.model,
+                contextWindow: activeGatewayProfile.profile.contextWindow,
+                maxOutputTokens: activeGatewayProfile.profile.maxOutputTokens,
+              },
+            ],
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+          model: activeGatewayProfile.profile.model,
+          role: "chat",
+        }
+      : null
+  const target = gatewayTarget ?? resolveTarget("chat")
   const config=mergeContextConfig(request.context)
   const selection=config.includeSelection?request.selection:undefined
   const model = target.provider.models.find(item => item.id === target.model)
@@ -179,11 +209,6 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
   };
 
   try {
-    const activeTaskRole = request.skill
-      ? getAgentSkill(request.skill).role
-      : (isLocalRewriteMode ? "rewrite" : "writing")
-    const activeGatewayProfile = resolveProfileForRole(activeTaskRole, request.profileId)
-
     // A-2 Agent 2.0 多步工具循环 + Plan-Write-Critic 闭环（仅在显式传 skill/enableBeatPlan/enableCritic 等新参数且有可用档位时激活，保持老请求 100% 兼容）
     const useAgentV2 = Boolean(
       activeGatewayProfile &&
@@ -252,6 +277,13 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
             run.usage.cacheReportedInputTokens = (run.usage.cacheReportedInputTokens ?? 0) + inTok
           }
           checkpoint()
+        } else if (ev.type === "done") {
+          const reason = (ev.finishReason ?? "").toLowerCase()
+          if (ev.finishReason) run.finishReason = ev.finishReason
+          if (reason === "length" || reason === "max_tokens" || reason === "max_output_tokens") {
+            run.truncated = true
+            checkpoint()
+          }
         } else if (
           ev.type === "agent_step_start" ||
           ev.type === "tool_call_start" ||
@@ -272,7 +304,8 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
     } else {
     const shouldUseUnifiedGateway = Boolean(
       activeGatewayProfile &&
-        (target.provider.kind === "demo" ||
+        (Boolean(gatewayTarget) ||
+          target.provider.kind === "demo" ||
           activeGatewayProfile.profile.protocol !== "openai_chat" ||
           isLocalRewriteMode ||
           Boolean(request.profileId)),
@@ -334,6 +367,13 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
             run.usage.cacheReportedInputTokens = (run.usage.cacheReportedInputTokens ?? 0) + inTok
           }
           checkpoint()
+        } else if (ev.type === "done") {
+          const reason = (ev.finishReason ?? "").toLowerCase()
+          if (ev.finishReason) run.finishReason = ev.finishReason
+          if (reason === "length" || reason === "max_tokens" || reason === "max_output_tokens") {
+            run.truncated = true
+            checkpoint()
+          }
         }
       }
       if (!receivedGatewayText && run.summary === "正在理解任务") {

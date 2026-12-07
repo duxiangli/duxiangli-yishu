@@ -8,7 +8,7 @@
  * - AbortSignal 全链路穿透。
  * 服务端专用模块，纳入 scripts/check-arch.mjs FORBIDDEN_BROWSER_FILES。
  */
-import { streamUnifiedCompletion } from "@/lib/ai/providers/router";
+import { resolveProfileForRole, streamUnifiedCompletion } from "@/lib/ai/providers/router";
 import type { UnifiedMessage, UnifiedToolCall } from "@/lib/ai/providers/types";
 import * as repo from "@/lib/repo";
 import { runBeatByBeatComposer } from "./beat-composer";
@@ -202,6 +202,9 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
     const dynamicParts: string[] = [
       skill.systemInstruction,
       "【输出规范】请高效合并只读查证（尽量并发调用），不要在调用工具前输出长篇过程旁白；查证完成后一次性输出用户要求的完整最终结果。",
+      skill.readOnly || skill.id === "plot_architect"
+        ? "【完整性要求】输出诊断、审计或规划建议时，每条建议必须完整写出【定位】与【改法】（或【问题】与【方案】），行文精炼直击要害，严禁在条目中间半句截断。"
+        : "",
       input.dynamicSystemContext?.trim() || "",
     ];
     if (beatModeActive) {
@@ -230,8 +233,16 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
     let lastToolSignature = "";
     let totalSteps = 0;
     let finalDraftText = "";
+    let finalFinishReason = "stop";
     let emittedBeatPlan: BeatPlanPayload | null = null;
     const proposedPatches: TextPatchProposal[] = [];
+
+    // 诊断/审计/规划类只读长报告提高输出 Token 下限（至少 8192，避免含推理 Token 时在条目中间被 max_tokens 截断）
+    const resolvedProfile = resolveProfileForRole(skill.role, input.profileId);
+    const reportMaxOutputTokens =
+      skill.readOnly || skill.id === "plot_architect"
+        ? Math.max(resolvedProfile?.profile.maxOutputTokens ?? 8192, 8192)
+        : resolvedProfile?.profile.maxOutputTokens;
 
     for (let step = 1; step <= maxSteps; step += 1) {
       input.signal?.throwIfAborted();
@@ -244,12 +255,13 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
       const isFinalWrapUp = step >= maxSteps;
       const stepToolCalls: UnifiedToolCall[] = [];
       let stepText = "";
+      let stepFinishReason: string | undefined;
 
       if (isFinalWrapUp && step > 1) {
         messages.push({
           role: "user",
           content:
-            "【系统收口指令】本轮工具查证步数已达上限，工具已关闭。请立刻停止继续查证，不要再输出“继续读取/继续核对/继续查证”等过程性语句，直接基于以上已查证到的全部资料，完整输出用户要求的最终结果。",
+            "【系统收口指令】本轮工具查证步数已达上限，工具已关闭。请立刻停止继续查证，不要再输出“继续读取/继续核对/继续查证”等过程性语句，直接基于以上已查证到的全部资料，完整输出用户要求的最终结果；每条建议必须完整写出【定位】与【改法】，不得在条目中间截断。",
         });
       }
 
@@ -261,6 +273,7 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
           messages,
           tools: isFinalWrapUp ? undefined : toolDefs,
           toolChoice: isFinalWrapUp ? "none" : "auto",
+          maxOutputTokens: reportMaxOutputTokens,
           temperature: skill.readOnly ? 0.2 : 0.6,
           signal: input.signal,
         },
@@ -279,6 +292,8 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
           stepToolCalls.push({ id: ev.id, name: ev.name, arguments: ev.arguments });
         } else if (ev.type === "usage") {
           yield ev;
+        } else if (ev.type === "done" && ev.finishReason) {
+          stepFinishReason = ev.finishReason;
         }
       }
 
@@ -287,6 +302,7 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
           yield { type: "text_delta", text: stepText };
         }
         finalDraftText = stepText;
+        finalFinishReason = stepFinishReason || "stop";
         break;
       }
 
@@ -499,7 +515,7 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
       yield { type: "critic_report", report };
     }
 
-    yield { type: "done", finishReason: "stop", totalSteps };
+    yield { type: "done", finishReason: finalFinishReason, totalSteps };
   } finally {
     if (connectedMcpServers.length > 0) {
       await cleanupAuthorizedMcpSessions(connectedMcpServers);
