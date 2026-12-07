@@ -39,10 +39,16 @@ export const PATCH = handle<{ id: string }>(async (request, { params }) => {
         })
       : memes.getMeme(params.id);
     if (!updated) return notFound("热梗不存在");
-    if (typeof body.pinned === "boolean" || typeof body.muted === "boolean") {
+    if (
+      typeof body.pinned === "boolean" ||
+      typeof body.muted === "boolean" ||
+      body.lifecycle === "active" ||
+      body.lifecycle === "archived"
+    ) {
       updated = setMemeLiveFlags(params.id, {
         pinned: typeof body.pinned === "boolean" ? body.pinned : undefined,
         muted: typeof body.muted === "boolean" ? body.muted : undefined,
+        lifecycle: body.lifecycle === "active" || body.lifecycle === "archived" ? body.lifecycle : undefined,
       });
     }
     return ok(updated);

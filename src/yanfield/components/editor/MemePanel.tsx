@@ -2,29 +2,32 @@
 
 import * as React from "react";
 import {
+  ArchiveRestore,
+  CalendarSearch,
+  Check,
   Download,
-  EyeOff,
-  Pencil,
+  MoreHorizontal,
   Pin,
   Plus,
   RefreshCw,
   Settings2,
   Sparkles,
-  Trash2,
   Upload,
   Wand2,
 } from "lucide-react";
-import { Badge, Button, Card, EmptyState, IconButton, Input, Switch, useToast } from "@/components/ui/kit";
-import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from "@/lib/client/api";
+import { Badge, Button, EmptyState, IconButton, Input, Switch, useToast } from "@/components/ui/kit";
+import { apiDelete, apiGet, apiPatch, apiPost } from "@/lib/client/api";
 import { useEditorBridge } from "@/lib/editor/bridge";
 import { handToAssistant } from "@/lib/editor/hand-off";
-import { filterCoolingMemes, memeCooldownRemainingDays } from "@/lib/memes/cooldown";
+import { memeCooldownRemainingDays } from "@/lib/memes/cooldown";
 import { useT } from "@/lib/i18n";
 import type {
   AppSettings,
   Meme,
   MemeAdaptation,
+  MemeHistoryCatalogItem,
   MemeIntensity,
+  MemeLiveSyncSourcePublic,
   MemeLiveSyncSourceResult,
   MemeLiveSyncStatusSummary,
   MemePlatform,
@@ -32,11 +35,28 @@ import type {
 } from "@/lib/types";
 import { cn } from "@/lib/ui/cn";
 import type { MemePack } from "@/lib/memes/pack";
+import { MemeDetailPopover, MemeOverflowMenu, type MemeDetailTarget } from "./MemeDetailPopover";
 
 interface MemeListResponse {
   items: Meme[];
   subscriptions: MemeSubscription[];
   categories: string[];
+}
+
+interface MemeHistoryResponse {
+  archivedItems: Meme[];
+  catalogItems: MemeHistoryCatalogItem[];
+  archiveSources: MemeLiveSyncSourcePublic[];
+  eras: string[];
+}
+
+interface RemoteArchivePreviewItem {
+  title: string;
+  summary: string;
+  tags: string[];
+  era: string;
+  targetDate: string;
+  alreadyImported: boolean;
 }
 
 interface SyncResponse {
@@ -49,6 +69,9 @@ interface SyncResponse {
   sourceResults: MemeLiveSyncSourceResult[];
 }
 
+type PanelTab = "live" | "history" | "enabled";
+type HistorySubSource = "archived" | "catalog" | "remote";
+
 const PLATFORM_LABEL: Record<MemePlatform, string> = {
   bilibili: "B站",
   weibo: "微博",
@@ -58,17 +81,19 @@ const PLATFORM_LABEL: Record<MemePlatform, string> = {
   custom: "自定义",
 };
 
-const PLATFORM_FILTERS: Array<{ id: string; label: string }> = [
-  { id: "all", label: "全部" },
-  { id: "multi", label: "多平台爆梗" },
-  { id: "bilibili", label: "B站" },
-  { id: "weibo", label: "微博" },
-  { id: "zhihu", label: "知乎" },
-  { id: "douyin", label: "抖音" },
-  { id: "tieba", label: "贴吧" },
-  { id: "pinned", label: "已置顶" },
-  { id: "manual", label: "手工" },
-];
+const ERA_LABEL: Record<string, string> = {
+  "2010s": "2010s 经典",
+  "2020s": "2020–2025",
+  ming_qing: "明清市井",
+  classic: "经典典故",
+};
+
+const HISTORY_GROUP_LABEL: Record<string, string> = {
+  internet_2010s: "2010s 经典",
+  trending_2020_2025: "2020–2025",
+  ancient_idiom: "历史典故",
+  webnovel_trope: "网文通用",
+};
 
 function formatRelativeTime(iso: string | null | undefined, tr: ReturnType<typeof useT>): string {
   if (!iso) return tr("尚未更新");
@@ -79,15 +104,6 @@ function formatRelativeTime(iso: string | null | undefined, tr: ReturnType<typeo
   const hours = Math.floor(mins / 60);
   if (hours < 24) return tr("{count} 小时前", { count: hours });
   return tr("{count} 天前", { count: Math.floor(hours / 24) });
-}
-
-const INTENSITY_LABEL: Record<MemeIntensity, string> = { light: "轻", medium: "中", heavy: "重" };
-const ADAPTATION_LABEL: Record<MemeAdaptation, string> = { auto: "自动", direct: "原梗直用", adapted: "题材化用" };
-const INTENSITY_ORDER = { light: 1, medium: 2, heavy: 3 } as const;
-
-function categoryEnabled(category: string, subscriptions: MemeSubscription[]): boolean {
-  if (!subscriptions.length) return true;
-  return subscriptions.some((item) => item.category === category && item.enabled);
 }
 
 interface MemePanelProps {
@@ -101,21 +117,50 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
   const tr = useT();
   const { toast } = useToast();
   const bridge = useEditorBridge();
+
+  // 主列表与三页签状态
+  const [activeTab, setActiveTab] = React.useState<PanelTab>("live");
   const [data, setData] = React.useState<MemeListResponse>({ items: [], subscriptions: [], categories: [] });
+  const [enabledCount, setEnabledCount] = React.useState(0);
   const [loading, setLoading] = React.useState(true);
   const [query, setQuery] = React.useState("");
-  const [category, setCategory] = React.useState("");
   const [platformFilter, setPlatformFilter] = React.useState("all");
   const [freshness, setFreshness] = React.useState<"all" | "24h" | "72h">("all");
+
+  // 历史页签状态
+  const [historySub, setHistorySub] = React.useState<HistorySubSource>("catalog");
+  const [historyEra, setHistoryEra] = React.useState("all");
+  const [historyData, setHistoryData] = React.useState<MemeHistoryResponse>({
+    archivedItems: [],
+    catalogItems: [],
+    archiveSources: [],
+    eras: ["2020s", "2010s", "ming_qing", "classic"],
+  });
+  const [historyLoading, setHistoryLoading] = React.useState(false);
+  const [selectedCatalogIds, setSelectedCatalogIds] = React.useState<Set<string>>(() => new Set());
+  const [selectedArchivedIds, setSelectedArchivedIds] = React.useState<Set<string>>(() => new Set());
+  const [pullingHistory, setPullingHistory] = React.useState(false);
+
+  // 按日期拉取远程历史归档状态
+  const [archiveSourceId, setArchiveSourceId] = React.useState("");
+  const [archiveDate, setArchiveDate] = React.useState(() => new Date().toISOString().slice(0, 10));
+  const [remotePreview, setRemotePreview] = React.useState<RemoteArchivePreviewItem[]>([]);
+  const [selectedRemoteTitles, setSelectedRemoteTitles] = React.useState<Set<string>>(() => new Set());
+
+  // 源配置与同步状态
   const [syncSummary, setSyncSummary] = React.useState<MemeLiveSyncStatusSummary | null>(null);
   const [syncing, setSyncing] = React.useState(false);
-  const [enrichingId, setEnrichingId] = React.useState<string | null>(null);
+  const [enrichingIds, setEnrichingIds] = React.useState<Set<string>>(() => new Set());
   const [sourcesOpen, setSourcesOpen] = React.useState(false);
   const [customName, setCustomName] = React.useState("");
   const [customKind, setCustomKind] = React.useState<"rss" | "custom_json">("rss");
   const [customUrl, setCustomUrl] = React.useState("");
+  const [customArchiveUrl, setCustomArchiveUrl] = React.useState("");
   const [fallbackDrafts, setFallbackDrafts] = React.useState<Record<string, string>>({});
+  const [archiveUrlDrafts, setArchiveUrlDrafts] = React.useState<Record<string, string>>({});
   const [cookieDrafts, setCookieDrafts] = React.useState<Record<string, string>>({});
+
+  // 新建 / 编辑 / 勾选 / Portal 浮层状态
   const [adding, setAdding] = React.useState(false);
   const [phrase, setPhrase] = React.useState("");
   const [draftCategory, setDraftCategory] = React.useState("");
@@ -127,28 +172,56 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [editPhrase, setEditPhrase] = React.useState("");
   const [editCategory, setEditCategory] = React.useState("");
-  const [importStrategy, setImportStrategy] = React.useState<"skip" | "update" | "replace">("skip");
+  const [detailTarget, setDetailTarget] = React.useState<MemeDetailTarget | null>(null);
+  const [overflowState, setOverflowState] = React.useState<{ meme: Meme; rect: DOMRect } | null>(null);
   const fileRef = React.useRef<HTMLInputElement | null>(null);
 
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
       const params = new URLSearchParams({ novelId });
+      params.set("tab", activeTab === "enabled" ? "enabled" : "live");
       if (query.trim()) params.set("q", query.trim());
-      if (category) params.set("category", category);
       if (platformFilter === "pinned") {
         params.set("pinnedOnly", "1");
       } else if (platformFilter !== "all") {
         params.set("platform", platformFilter);
       }
       if (freshness !== "all") params.set("freshness", freshness);
-      setData(await apiGet<MemeListResponse>(`/api/memes?${params.toString()}`));
+      const res = await apiGet<MemeListResponse>(`/api/memes?${params.toString()}`);
+      setData(res);
+      if (activeTab === "enabled" && !query.trim() && platformFilter === "all" && freshness === "all") {
+        setEnabledCount(res.items.length);
+      } else {
+        const enabledRes = await apiGet<MemeListResponse>(
+          `/api/memes?novelId=${encodeURIComponent(novelId)}&tab=enabled`,
+        );
+        setEnabledCount(enabledRes.items.length);
+      }
     } catch (cause) {
       toast({ title: tr("热梗库加载失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
     } finally {
       setLoading(false);
     }
-  }, [category, freshness, novelId, platformFilter, query, toast, tr]);
+  }, [activeTab, freshness, novelId, platformFilter, query, toast, tr]);
+
+  const loadHistory = React.useCallback(async () => {
+    setHistoryLoading(true);
+    try {
+      const params = new URLSearchParams({ novelId });
+      if (query.trim()) params.set("q", query.trim());
+      if (historyEra !== "all") params.set("era", historyEra);
+      const res = await apiGet<MemeHistoryResponse>(`/api/memes/history?${params.toString()}`);
+      setHistoryData(res);
+      if (!archiveSourceId && res.archiveSources.length > 0) {
+        setArchiveSourceId(res.archiveSources[0].id);
+      }
+    } catch (cause) {
+      toast({ title: tr("历史热梗加载失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [archiveSourceId, historyEra, novelId, query, toast, tr]);
 
   const loadSources = React.useCallback(async () => {
     try {
@@ -161,15 +234,33 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
         }
         return next;
       });
+      setArchiveUrlDrafts((prev) => {
+        const next = { ...prev };
+        for (const s of summary.sources) {
+          if (next[s.id] === undefined) next[s.id] = s.historyArchiveUrl ?? "";
+        }
+        return next;
+      });
     } catch {
-      /* 本地源信息读取失败不阻塞热梗列表 */
+      /* 本地源信息读取失败不阻塞列表 */
     }
   }, []);
 
-  React.useEffect(() => { void load() }, [load]);
-  React.useEffect(() => { void loadSources() }, [loadSources]);
+  React.useEffect(() => {
+    setDetailTarget(null);
+    setOverflowState(null);
+    if (activeTab === "history") {
+      void loadHistory();
+    } else {
+      void load();
+    }
+  }, [activeTab, historySub, load, loadHistory]);
 
-  // 仅当 memes.enabled && liveSync.enabled 同时开启时启用定时自动同步心跳，关闭或卸载时严格清理定时器
+  React.useEffect(() => {
+    void loadSources();
+  }, [loadSources]);
+
+  // 仅当 memes.enabled && liveSync.enabled 同时开启时启用自动同步心跳，关闭或卸载时严格清理
   React.useEffect(() => {
     if (!config.enabled || !syncSummary?.liveSyncEnabled) return;
     const intervalMs = Math.max(15, syncSummary.syncIntervalMinutes || 60) * 60_000;
@@ -181,11 +272,15 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
           }
         })
         .catch(() => {
-          /* 后台心跳失败静默忽略，状态体现在源健康胶囊中 */
+          /* 后台心跳失败静默忽略 */
         });
     }, intervalMs);
     return () => window.clearInterval(timer);
   }, [config.enabled, load, loadSources, syncSummary?.liveSyncEnabled, syncSummary?.syncIntervalMinutes]);
+
+  const refreshAll = async () => {
+    await Promise.all([load(), activeTab === "history" ? loadHistory() : Promise.resolve()]);
+  };
 
   const handleSyncNow = async () => {
     if (syncing) return;
@@ -201,7 +296,7 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
         }),
         tone: "success",
       });
-      await Promise.all([load(), loadSources()]);
+      await Promise.all([refreshAll(), loadSources()]);
     } catch (cause) {
       toast({
         title: tr("热梗同步失败"),
@@ -213,10 +308,34 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
     }
   };
 
+  const handleToggleEnabled = async (meme: Meme, enabled: boolean) => {
+    try {
+      await apiPatch(`/api/memes/${encodeURIComponent(meme.id)}`, { enabled });
+      await refreshAll();
+    } catch (cause) {
+      toast({ title: tr("保存失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
+    }
+  };
+
   const handleTogglePin = async (meme: Meme) => {
     try {
       await apiPatch(`/api/memes/${encodeURIComponent(meme.id)}`, { pinned: !meme.pinned });
-      await load();
+      await refreshAll();
+    } catch (cause) {
+      toast({ title: tr("保存失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
+    }
+  };
+
+  const handleToggleArchive = async (meme: Meme) => {
+    const nextLifecycle = meme.lifecycle === "archived" ? "active" : "archived";
+    try {
+      await apiPatch(`/api/memes/${encodeURIComponent(meme.id)}`, { lifecycle: nextLifecycle });
+      toast({
+        title: nextLifecycle === "active" ? tr("已恢复并启用") : tr("已移入历史归档"),
+        description: meme.phrase,
+        tone: "success",
+      });
+      await refreshAll();
     } catch (cause) {
       toast({ title: tr("保存失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
     }
@@ -226,23 +345,122 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
     try {
       await apiPatch(`/api/memes/${encodeURIComponent(meme.id)}`, { muted: true });
       toast({ title: tr("已屏蔽该热梗"), description: meme.phrase, tone: "success" });
-      await load();
+      await refreshAll();
     } catch (cause) {
       toast({ title: tr("保存失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
     }
   };
 
-  const handleEnrich = async (meme: Meme) => {
-    if (enrichingId) return;
-    setEnrichingId(meme.id);
+  const handleEnrichIds = async (ids: string[], label?: string) => {
+    const targets = ids.slice(0, 10);
+    if (!targets.length || enrichingIds.size > 0) return;
+    setEnrichingIds(new Set(targets));
     try {
-      await apiPost("/api/memes/enrich", { memeIds: [meme.id] });
-      toast({ title: tr("已提炼写作梗卡"), description: meme.phrase, tone: "success" });
-      await load();
+      await apiPost("/api/memes/enrich", { memeIds: targets });
+      toast({
+        title: tr("已提炼写作梗卡"),
+        description: label ?? tr("已为 {count} 条热梗生成写作梗卡", { count: targets.length }),
+        tone: "success",
+      });
+      await refreshAll();
     } catch (cause) {
       toast({ title: tr("梗卡提炼失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
     } finally {
-      setEnrichingId(null);
+      setEnrichingIds(new Set());
+    }
+  };
+
+  const handleImportCatalog = async (ids: string[]) => {
+    if (!ids.length || pullingHistory) return;
+    setPullingHistory(true);
+    try {
+      const res = await apiPost<{ inserted: number; restored: number; skipped: number }>("/api/memes/history/pull", {
+        mode: "catalog",
+        novelId,
+        catalogIds: ids,
+        enableImported: true,
+      });
+      setSelectedCatalogIds(new Set());
+      toast({
+        title: tr("历史梗已加入并启用"),
+        description: tr("新增 {inserted} · 恢复 {restored} · 已存在 {skipped}", res),
+        tone: "success",
+      });
+      await Promise.all([load(), loadHistory()]);
+    } catch (cause) {
+      toast({ title: tr("历史梗导入失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
+    } finally {
+      setPullingHistory(false);
+    }
+  };
+
+  const handleBatchRestoreArchived = async () => {
+    const ids = [...selectedArchivedIds];
+    if (!ids.length || pullingHistory) return;
+    setPullingHistory(true);
+    try {
+      for (const id of ids) {
+        await apiPatch(`/api/memes/${encodeURIComponent(id)}`, { lifecycle: "active" });
+      }
+      setSelectedArchivedIds(new Set());
+      toast({ title: tr("已批量恢复历史梗"), description: tr("共恢复并启用 {count} 条", { count: ids.length }), tone: "success" });
+      await Promise.all([load(), loadHistory()]);
+    } catch (cause) {
+      toast({ title: tr("恢复失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
+    } finally {
+      setPullingHistory(false);
+    }
+  };
+
+  const handlePreviewRemoteArchive = async () => {
+    if (!archiveSourceId || pullingHistory) return;
+    setPullingHistory(true);
+    try {
+      const res = await apiPost<{ previewItems?: RemoteArchivePreviewItem[] }>("/api/memes/history/pull", {
+        mode: "remote_archive",
+        novelId,
+        sourceId: archiveSourceId,
+        date: archiveDate,
+        previewOnly: true,
+      });
+      const items = res.previewItems ?? [];
+      setRemotePreview(items);
+      setSelectedRemoteTitles(new Set(items.filter((i) => !i.alreadyImported).slice(0, 5).map((i) => i.title)));
+      if (!items.length) {
+        toast({ title: tr("该日期暂无归档条目") });
+      }
+    } catch (cause) {
+      toast({ title: tr("拉取历史归档失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
+    } finally {
+      setPullingHistory(false);
+    }
+  };
+
+  const handleCommitRemoteArchive = async () => {
+    const titles = [...selectedRemoteTitles];
+    if (!archiveSourceId || !titles.length || pullingHistory) return;
+    setPullingHistory(true);
+    try {
+      const res = await apiPost<{ inserted: number; restored: number; skipped: number }>("/api/memes/history/pull", {
+        mode: "remote_archive",
+        novelId,
+        sourceId: archiveSourceId,
+        date: archiveDate,
+        selectedTitles: titles,
+        enableImported: true,
+      });
+      setRemotePreview([]);
+      setSelectedRemoteTitles(new Set());
+      toast({
+        title: tr("已导入远程历史归档"),
+        description: tr("新增 {inserted} · 恢复 {restored} · 跳过 {skipped}", res),
+        tone: "success",
+      });
+      await Promise.all([load(), loadHistory()]);
+    } catch (cause) {
+      toast({ title: tr("导入历史归档失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
+    } finally {
+      setPullingHistory(false);
     }
   };
 
@@ -253,23 +471,16 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
         name: customName.trim(),
         kind: customKind,
         primaryUrl: customUrl.trim(),
+        historyArchiveUrl: customArchiveUrl.trim() || null,
       });
       setCustomName("");
       setCustomUrl("");
+      setCustomArchiveUrl("");
       toast({ title: tr("已添加自定义热梗源"), tone: "success" });
-      await loadSources();
+      await Promise.all([loadSources(), loadHistory()]);
     } catch (cause) {
       toast({ title: tr("添加热梗源失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
     }
-  };
-
-  const resetDraft = () => {
-    setPhrase("");
-    setDraftCategory("");
-    setDraftIntensity(config.defaultIntensity);
-    setDraftAdaptation(config.defaultAdaptation);
-    setDraftCooldown(String(config.cooldownDays));
-    setDraftSource("");
   };
 
   const create = async () => {
@@ -285,35 +496,44 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
         source: draftSource,
       });
       setAdding(false);
-      resetDraft();
+      setPhrase("");
+      setDraftCategory("");
+      setDraftSource("");
       toast({ title: tr("热梗已保存"), description: meme.phrase, tone: "success" });
-      await load();
+      await refreshAll();
     } catch (cause) {
       toast({ title: tr("热梗保存失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
     }
   };
 
-  const insert = async (meme: Meme) => {
-    if (!bridge) return;
-    bridge.insertText(meme.phrase);
+  const insertPhrase = async (text: string, meme?: Meme) => {
+    if (!bridge) {
+      toast({ title: tr("请先打开章节编辑器") });
+      return;
+    }
+    bridge.insertText(text);
     bridge.focus();
-    if (chapterId) {
+    if (meme && chapterId) {
       try {
         await apiPost(`/api/memes/${encodeURIComponent(meme.id)}/use`, { novelId, chapterId });
       } catch {
-        // 文本已经写入；计次失败不阻塞写作，刷新后会显示旧统计。
+        /* 计次失败不阻塞正文插入 */
       }
     }
     onInserted?.();
-    toast({ title: tr("已插入光标处"), description: meme.phrase, tone: "success" });
-    await load();
+    toast({ title: tr("已插入光标处"), description: text, tone: "success" });
+    if (meme) await refreshAll();
   };
 
   const remove = async (meme: Meme) => {
     try {
       await apiDelete(`/api/memes/${encodeURIComponent(meme.id)}`);
-      setSelected((current) => { const next = new Set(current); next.delete(meme.id); return next; });
-      await load();
+      setSelected((cur) => {
+        const next = new Set(cur);
+        next.delete(meme.id);
+        return next;
+      });
+      await refreshAll();
     } catch (cause) {
       toast({ title: tr("删除失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
     }
@@ -324,18 +544,9 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
     try {
       await apiPatch(`/api/memes/${encodeURIComponent(editingId)}`, { phrase: editPhrase, category: editCategory });
       setEditingId(null);
-      await load();
+      await refreshAll();
     } catch (cause) {
       toast({ title: tr("保存失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
-    }
-  };
-
-  const toggleSubscription = async (value: string, enabled: boolean) => {
-    try {
-      await apiPut("/api/memes/subscriptions", { novelId, category: value, enabled });
-      await load();
-    } catch (cause) {
-      toast({ title: tr("订阅更新失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
     }
   };
 
@@ -357,24 +568,21 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
   const importPack = async (file: File) => {
     try {
       const pack = JSON.parse(await file.text());
-      const result = await apiPost<{ created: number; updated: number; deleted: number }>("/api/memes/pack", { novelId, pack, strategy: importStrategy });
+      const result = await apiPost<{ created: number; updated: number; deleted: number }>("/api/memes/pack", {
+        novelId,
+        pack,
+        strategy: "skip",
+      });
       toast({ title: tr("梗包已导入"), description: tr("新增 {created} · 更新 {updated} · 删除 {deleted}", result), tone: "success" });
-      await load();
+      await refreshAll();
     } catch (cause) {
       toast({ title: tr("导入梗包失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
     }
   };
 
-  const handoff = async () => {
-    const chosen = data.items.filter((meme) => selected.has(meme.id));
-    const auto = chosen.length ? [] : filterCoolingMemes(data.items.filter((meme) => meme.enabled), Date.now())
-      .filter((meme) => categoryEnabled(meme.category, data.subscriptions))
-      .slice(0, INTENSITY_ORDER[config.defaultIntensity]);
-    const ids = [...chosen, ...auto].map((meme) => meme.id);
-    if (!ids.length) {
-      toast({ title: tr("没有可用的热梗"), description: tr("先收集热梗，或等待冷却结束。"), tone: "error" });
-      return;
-    }
+  const handoffSelected = () => {
+    const ids = data.items.filter((m) => selected.has(m.id)).map((m) => m.id);
+    if (!ids.length) return;
     handToAssistant({
       reference: chapterId ? { type: "chapter", id: chapterId, label: "当前章节" } : null,
       taskId: "meme-inject",
@@ -386,176 +594,462 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
     toast({ title: tr("已交给 AI"), description: tr("审阅确认落盘后才会计入使用。"), tone: "success" });
   };
 
-  const categories = [...new Set([...data.categories, ...data.items.map((meme) => meme.category)])];
-  const subscriptionMap = new Map(data.subscriptions.map((item) => [item.category, item.enabled]));
+  const builtins = syncSummary?.sources.filter((s) => s.kind === "builtin" && s.enabled) ?? [];
+  const failedBuiltins = builtins.filter((s) => Boolean(s.lastError));
+  const okBuiltins = builtins.length - failedBuiltins.length;
+
+  const selectClass =
+    "h-7 min-w-0 rounded-md border border-line bg-surface px-1.5 text-[11px] text-ink outline-none focus:border-accent";
+
+  const renderMemeCard = (meme: Meme, mode: "live" | "archived") => {
+    const isSelected = mode === "archived" ? selectedArchivedIds.has(meme.id) : selected.has(meme.id);
+    const remaining = memeCooldownRemainingDays(meme, Date.now());
+    const platforms = meme.platforms ?? [];
+    const visibleBadges = platforms.length > 0
+      ? platforms.slice(0, 2).map((p) => ({ key: p, label: tr(PLATFORM_LABEL[p]) }))
+      : [{ key: "cat", label: meme.category }];
+    const overflowBadgeCount = platforms.length > 2 ? platforms.length - 2 : 0;
+    const eraText =
+      mode === "archived"
+        ? (meme.era ? (ERA_LABEL[meme.era] ? tr(ERA_LABEL[meme.era]) : meme.era) : (meme.lastSeenDate ?? tr("已归档")))
+        : (meme.lastSeenAt ? formatRelativeTime(meme.lastSeenAt, tr) : (meme.era ?? ""));
+    const summaryText = meme.enrichedCard?.meaning ?? meme.summary ?? "";
+    const isEnriching = enrichingIds.has(meme.id);
+
+    const toggleSelect = () => {
+      if (mode === "archived") {
+        setSelectedArchivedIds((cur) => {
+          const next = new Set(cur);
+          if (next.has(meme.id)) next.delete(meme.id);
+          else next.add(meme.id);
+          return next;
+        });
+      } else {
+        setSelected((cur) => {
+          const next = new Set(cur);
+          if (next.has(meme.id)) next.delete(meme.id);
+          else next.add(meme.id);
+          return next;
+        });
+      }
+    };
+
+    if (editingId === meme.id) {
+      return (
+        <div key={meme.id} className="min-w-0 space-y-1.5 rounded-lg border border-accent/50 bg-surface p-2">
+          <Input value={editPhrase} onChange={(e) => setEditPhrase(e.target.value)} className="h-7 text-[11.5px]" />
+          <Input value={editCategory} onChange={(e) => setEditCategory(e.target.value)} className="h-7 text-[11.5px]" />
+          <div className="flex justify-end gap-1.5">
+            <Button size="sm" variant="ghost" onClick={() => setEditingId(null)}>{tr("取消")}</Button>
+            <Button size="sm" variant="primary" onClick={() => void saveEdit()}>{tr("保存")}</Button>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        key={meme.id}
+        data-meme-card={meme.id}
+        className={cn(
+          "group relative flex min-w-0 flex-col gap-1.5 rounded-lg border bg-surface p-2 transition-colors",
+          isSelected ? "border-accent/60 bg-accent/5" : "border-line hover:border-line-2",
+        )}
+      >
+        {/* 第 1 层：勾选框 + 全宽标题 + 右侧紧凑 Switch */}
+        <div className="flex min-w-0 items-start gap-1.5">
+          <input
+            type="checkbox"
+            aria-label={tr("选中热梗")}
+            checked={isSelected}
+            onChange={toggleSelect}
+            className="mt-0.5 size-3.5 shrink-0 accent-[var(--accent)]"
+          />
+          <button
+            type="button"
+            data-meme-title="true"
+            onClick={() => setDetailTarget({ kind: "meme", meme })}
+            className="min-w-0 flex-1 text-left text-[12px] font-medium leading-snug text-ink line-clamp-2 break-words hover:text-accent"
+          >
+            {meme.pinned ? <Pin className="mr-1 inline size-3 text-accent" aria-hidden /> : null}
+            {meme.phrase}
+          </button>
+          <div className="shrink-0 pt-0.5">
+            {mode === "archived" ? (
+              <IconButton
+                size="sm"
+                label={tr("恢复启用")}
+                onClick={() => void handleToggleArchive(meme)}
+              >
+                <ArchiveRestore className="size-3.5 text-accent" />
+              </IconButton>
+            ) : (
+              <Switch
+                checked={meme.enabled}
+                onChange={(next) => void handleToggleEnabled(meme, next)}
+              />
+            )}
+          </div>
+        </div>
+
+        {/* 第 2 层：最多 2 个紧凑微标（超 2 折叠 +N）+ 时期标签 + 单行摘要 */}
+        <div className="flex min-w-0 flex-wrap items-center gap-1 text-[10px] text-ink-3">
+          {visibleBadges.map((b) => (
+            <Badge key={b.key} tone={platforms.length >= 2 ? "accent" : undefined}>
+              {b.label}
+            </Badge>
+          ))}
+          {overflowBadgeCount > 0 ? <Badge>+{overflowBadgeCount}</Badge> : null}
+          {eraText ? <span className="truncate">{eraText}</span> : null}
+          {remaining > 0 ? (
+            <span className="truncate text-gold">{tr("冷却 {days} 天", { days: remaining })}</span>
+          ) : null}
+        </div>
+        {summaryText ? (
+          <p className="min-w-0 line-clamp-1 break-words text-[10.5px] leading-snug text-ink-3">
+            {summaryText}
+          </p>
+        ) : null}
+
+        {/* 第 3 层：按需操作栏（默认隐藏，hover / focus-within / 选中时展开） */}
+        <div
+          className={cn(
+            "items-center justify-between gap-1 border-t border-line/70 pt-1.5",
+            isSelected ? "flex" : "hidden group-hover:flex group-focus-within:flex",
+          )}
+        >
+          <div className="flex min-w-0 items-center gap-1">
+            <Button
+              size="sm"
+              variant="secondary"
+              aria-label={tr("插入光标处")}
+              disabled={!bridge}
+              onClick={() => void insertPhrase(meme.phrase, meme)}
+              className="h-6 px-2 text-[10.5px]"
+            >
+              {tr("插入")}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={isEnriching}
+              onClick={() => void handleEnrichIds([meme.id], meme.phrase)}
+              icon={<Wand2 className={cn("size-3", isEnriching && "animate-pulse")} />}
+              className="h-6 px-2 text-[10.5px]"
+            >
+              {tr("AI 提炼")}
+            </Button>
+          </div>
+          <IconButton
+            size="sm"
+            label={tr("更多操作")}
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              setOverflowState({ meme, rect });
+            }}
+          >
+            <MoreHorizontal className="size-3.5" />
+          </IconButton>
+        </div>
+      </div>
+    );
+  };
 
   return (
-    <div data-yf-layout="memes" className="@container/memes flex h-full min-h-0 flex-col">
-      <div className="shrink-0 space-y-2 border-b border-line px-3 py-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h2 className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink"><Sparkles className="size-3.5 text-ink-3" aria-hidden />{tr("热梗库")}</h2>
-            <p className="mt-0.5 truncate text-[10.5px] text-ink-3">
-              {syncSummary?.lastSyncAt
-                ? tr("上次更新：{time}", { time: formatRelativeTime(syncSummary.lastSyncAt, tr) })
-                : tr("本地收集与按需五平台热梗同步")}
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <IconButton label={tr("热梗源配置")} size="sm" onClick={() => setSourcesOpen((v) => !v)}><Settings2 className="size-3.5" /></IconButton>
-            <IconButton label={tr("导入梗包")} size="sm" onClick={() => fileRef.current?.click()}><Upload className="size-3.5" /></IconButton>
-            <IconButton label={tr("导出本书梗包")} size="sm" onClick={() => void exportPack()}><Download className="size-3.5" /></IconButton>
-            <IconButton label={tr("新建热梗")} size="sm" onClick={() => setAdding((value) => !value)}><Plus className="size-3.5" /></IconButton>
-          </div>
-        </div>
-
-        {/* 顶部实时更新条 + 5 平台健康胶囊 */}
-        <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-line bg-surface-2/60 px-2 py-1.5">
-          <Button
+    <div
+      data-yf-layout="memes"
+      className="@container/memes flex h-full min-h-0 min-w-0 flex-col overflow-x-hidden"
+    >
+      {/* 顶部紧凑 3 行控制区 */}
+      <div className="shrink-0 space-y-1.5 border-b border-line px-2.5 py-2">
+        {/* 第 1 行：搜索框 + 立即更新 + 紧凑健康胶囊 + 源配置 + 新建 */}
+        <div className="flex min-w-0 items-center gap-1">
+          <Input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={tr("搜索热梗或典故…")}
+            className="h-7 min-w-0 flex-1 text-[11px]"
+          />
+          <IconButton
+            label={syncing ? tr("更新中…") : tr("立即更新热梗")}
             size="sm"
-            variant="secondary"
             disabled={syncing}
             onClick={() => void handleSyncNow()}
-            icon={<RefreshCw className={cn("size-3", syncing && "animate-spin")} />}
           >
-            {syncing ? tr("更新中…") : tr("立即更新热梗")}
-          </Button>
-          {syncSummary ? (() => {
-            const builtins = syncSummary.sources.filter((s) => s.kind === "builtin" && s.enabled);
-            const failed = builtins.filter((s) => Boolean(s.lastError));
-            const okCount = builtins.length - failed.length;
-            return (
-              <button
-                type="button"
-                onClick={() => setSourcesOpen((v) => !v)}
+            <RefreshCw className={cn("size-3.5", syncing && "animate-spin")} />
+          </IconButton>
+          {syncSummary ? (
+            <button
+              type="button"
+              onClick={() => setSourcesOpen((v) => !v)}
+              title={
+                failedBuiltins.length > 0
+                  ? tr("{ok}/{total} 平台正常（{failed} 异常）", {
+                      ok: okBuiltins,
+                      total: builtins.length,
+                      failed: failedBuiltins.map((s) => tr(PLATFORM_LABEL[s.platform])).join("、"),
+                    })
+                  : tr("{ok}/{total} 平台正常", { ok: okBuiltins, total: builtins.length })
+              }
+              className={cn(
+                "inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-1.5 text-[10px] font-medium transition-colors",
+                failedBuiltins.length > 0
+                  ? "border-danger/40 bg-danger/10 text-danger"
+                  : "border-line bg-surface-2 text-ink-2 hover:text-ink",
+              )}
+            >
+              <span
                 className={cn(
-                  "inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-colors",
-                  failed.length > 0
-                    ? "border-gold/35 bg-gold/15 text-gold"
-                    : "border-line bg-surface text-ink-2 hover:text-ink",
+                  "size-1.5 rounded-full",
+                  failedBuiltins.length > 0 ? "bg-danger" : "bg-emerald-500",
                 )}
-              >
-                <span className="truncate">
-                  {failed.length > 0
-                    ? tr("{ok}/{total} 平台正常（{failed} 异常）", {
-                        ok: okCount,
-                        total: builtins.length,
-                        failed: failed.map((s) => tr(PLATFORM_LABEL[s.platform])).join("、"),
-                      })
-                    : tr("{ok}/{total} 平台正常", { ok: okCount, total: builtins.length })}
-                </span>
-              </button>
-            );
-          })() : null}
+              />
+              <span>{okBuiltins}/{builtins.length}</span>
+            </button>
+          ) : null}
+          <IconButton
+            label={tr("热梗源配置")}
+            size="sm"
+            onClick={() => setSourcesOpen((v) => !v)}
+          >
+            <Settings2 className="size-3.5" />
+          </IconButton>
+          <IconButton
+            label={tr("新建热梗")}
+            size="sm"
+            onClick={() => setAdding((v) => !v)}
+          >
+            <Plus className="size-3.5" />
+          </IconButton>
         </div>
 
-        {/* 源配置折叠区 */}
+        {/* 第 2 行：三段式切换栏 实时 | 历史 | 已启用 (N) */}
+        <div
+          role="tablist"
+          aria-label={tr("热梗视图切换")}
+          className="grid grid-cols-3 gap-0.5 rounded-md border border-line bg-surface-2/70 p-0.5 text-[11px]"
+        >
+          {(
+            [
+              { id: "live", label: tr("实时") },
+              { id: "history", label: tr("历史") },
+              { id: "enabled", label: tr("已启用 ({count})", { count: enabledCount }) },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              data-meme-tab={tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={cn(
+                "truncate rounded px-1.5 py-1 text-center font-medium transition-colors",
+                activeTab === tab.id
+                  ? "bg-surface text-ink shadow-xs"
+                  : "text-ink-3 hover:text-ink",
+              )}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {/* 第 3 行：单行紧凑筛选 */}
+        {activeTab === "history" ? (
+          <div className="flex min-w-0 items-center gap-1">
+            <select
+              aria-label={tr("历史来源")}
+              value={historySub}
+              onChange={(e) => setHistorySub(e.target.value as HistorySubSource)}
+              className={cn(selectClass, "flex-1")}
+            >
+              <option value="catalog">{tr("经典与典故库")}</option>
+              <option value="archived">{tr("往期归档")} ({historyData.archivedItems.length})</option>
+              <option value="remote">{tr("按日期拉取")}</option>
+            </select>
+            {historySub !== "remote" ? (
+              <select
+                aria-label={tr("年代筛选")}
+                value={historyEra}
+                onChange={(e) => setHistoryEra(e.target.value)}
+                className={cn(selectClass, "w-[44%]")}
+              >
+                <option value="all">{tr("全部年代")}</option>
+                {historyData.eras.map((era) => (
+                  <option key={era} value={era}>
+                    {ERA_LABEL[era] ? tr(ERA_LABEL[era]) : era}
+                  </option>
+                ))}
+              </select>
+            ) : null}
+          </div>
+        ) : (
+          <div className="flex min-w-0 items-center gap-1">
+            <select
+              aria-label={tr("平台筛选")}
+              value={platformFilter}
+              onChange={(e) => setPlatformFilter(e.target.value)}
+              className={cn(selectClass, "flex-1")}
+            >
+              <option value="all">{tr("全部平台")}</option>
+              <option value="multi">{tr("多平台爆梗")}</option>
+              <option value="pinned">{tr("已置顶")}</option>
+              <option value="bilibili">{tr("B站")}</option>
+              <option value="weibo">{tr("微博")}</option>
+              <option value="zhihu">{tr("知乎")}</option>
+              <option value="douyin">{tr("抖音")}</option>
+              <option value="tieba">{tr("贴吧")}</option>
+              <option value="manual">{tr("手工")}</option>
+            </select>
+            <select
+              aria-label={tr("时效筛选")}
+              value={freshness}
+              onChange={(e) => setFreshness(e.target.value as "all" | "24h" | "72h")}
+              className={cn(selectClass, "w-[36%]")}
+            >
+              <option value="all">{tr("全部时效")}</option>
+              <option value="24h">{tr("24h内")}</option>
+              <option value="72h">{tr("72h内")}</option>
+            </select>
+          </div>
+        )}
+
+        {/* 折叠抽屉：热梗源配置（默认折叠，不占高度） */}
         {sourcesOpen && syncSummary ? (
-          <div className="space-y-2 rounded-md border border-line bg-surface-2/40 p-2 text-[11px]">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-2 rounded-lg border border-line bg-surface-2/60 p-2 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate font-medium text-ink">{tr("定时自动同步")}</span>
               <Switch
                 checked={syncSummary.liveSyncEnabled}
-                label={tr("开启定时自动刷新")}
-                onChange={async (liveSyncEnabled) => {
-                  try {
-                    setSyncSummary(await apiPatch<MemeLiveSyncStatusSummary>("/api/memes/sources", { liveSyncEnabled }));
-                  } catch (cause) {
-                    toast({ title: tr("保存失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
-                  }
-                }}
+                onChange={(next) =>
+                  void apiPatch<MemeLiveSyncStatusSummary>("/api/memes/sources", { liveSyncEnabled: next })
+                    .then((s) => setSyncSummary(s))
+                    .catch((err) => toast({ title: tr("保存失败"), description: err instanceof Error ? err.message : undefined, tone: "error" }))
+                }
               />
-              <label className="flex items-center gap-1 text-[10.5px] text-ink-3">
-                {tr("间隔(分)")}
-                <input
-                  type="number"
-                  min={15}
-                  max={1440}
-                  defaultValue={syncSummary.syncIntervalMinutes}
-                  onBlur={async (e) => {
-                    const mins = Number.parseInt(e.target.value, 10);
-                    if (Number.isFinite(mins) && mins >= 15) {
-                      try {
-                        setSyncSummary(await apiPatch<MemeLiveSyncStatusSummary>("/api/memes/sources", { syncIntervalMinutes: mins }));
-                      } catch {
-                        /* ignore */
-                      }
-                    }
-                  }}
-                  className="w-16 rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink"
-                />
-              </label>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-1.5 border-y border-line/70 py-1.5">
+              <span className="text-[10.5px] text-ink-3">{tr("梗包备份")}</span>
+              <div className="flex items-center gap-1">
+                <Button size="sm" variant="ghost" icon={<Upload className="size-3" />} onClick={() => fileRef.current?.click()} className="h-6 px-1.5 text-[10px]">
+                  {tr("导入")}
+                </Button>
+                <Button size="sm" variant="ghost" icon={<Download className="size-3" />} onClick={() => void exportPack()} className="h-6 px-1.5 text-[10px]">
+                  {tr("导出")}
+                </Button>
+              </div>
+            </div>
+
+            <div className="max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
               {syncSummary.sources.map((src) => (
-                <div key={src.id} className="space-y-1 rounded border border-line/80 bg-surface p-1.5">
-                  <div className="flex items-center justify-between gap-1">
-                    <Switch
-                      checked={src.enabled}
-                      label={src.name}
-                      onChange={async (enabled) => {
-                        try {
-                          setSyncSummary(await apiPatch<MemeLiveSyncStatusSummary>("/api/memes/sources", { sourceId: src.id, enabled }));
-                        } catch (cause) {
-                          toast({ title: tr("保存失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
+                <div key={src.id} className="space-y-1 rounded border border-line bg-surface p-1.5">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="truncate font-medium text-ink">{src.name}</span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Switch
+                        checked={src.enabled}
+                        onChange={(next) =>
+                          void apiPatch<MemeLiveSyncStatusSummary>("/api/memes/sources", { sourceId: src.id, enabled: next })
+                            .then((s) => setSyncSummary(s))
+                            .catch((err) => toast({ title: tr("保存失败"), description: err instanceof Error ? err.message : undefined, tone: "error" }))
                         }
-                      }}
-                    />
-                    <div className="flex items-center gap-1">
-                      {src.hasCookie ? <Badge tone="accent">{tr("已配Cookie")}</Badge> : null}
+                      />
                       {src.kind !== "builtin" ? (
-                        <IconButton
-                          label={tr("删除自定义源")}
+                        <Button
                           size="sm"
-                          onClick={async () => {
-                            try {
-                              await apiDelete(`/api/memes/sources?sourceId=${encodeURIComponent(src.id)}`);
-                              await loadSources();
-                            } catch (cause) {
-                              toast({ title: tr("删除失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
-                            }
-                          }}
+                          variant="ghost"
+                          className="h-5 px-1 text-[10px] text-danger"
+                          onClick={() =>
+                            void apiDelete(`/api/memes/sources?sourceId=${encodeURIComponent(src.id)}`)
+                              .then(() => Promise.all([loadSources(), loadHistory()]))
+                              .catch((err) => toast({ title: tr("删除失败"), description: err instanceof Error ? err.message : undefined, tone: "error" }))
+                          }
                         >
-                          <Trash2 className="size-3" />
-                        </IconButton>
+                          {tr("删")}
+                        </Button>
                       ) : null}
                     </div>
                   </div>
-                  {src.lastError ? <p className="break-words text-[10px] text-danger">{src.lastError}</p> : null}
-                  <div className="flex flex-wrap items-center gap-1">
-                    <input
-                      type="url"
+                  {src.lastError ? <p className="truncate text-[10px] text-danger">{src.lastError}</p> : null}
+                  <div className="flex gap-1">
+                    <Input
                       value={fallbackDrafts[src.id] ?? ""}
-                      onChange={(e) => setFallbackDrafts((p) => ({ ...p, [src.id]: e.target.value }))}
-                      placeholder={tr("备用镜像 / RSSHub 地址（可选）")}
-                      className="min-w-0 flex-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-ink"
-                    />
-                    <input
-                      type="password"
-                      value={cookieDrafts[src.id] ?? ""}
-                      onChange={(e) => setCookieDrafts((p) => ({ ...p, [src.id]: e.target.value }))}
-                      placeholder={src.hasCookie ? tr("留空保持原Cookie") : tr("本地Cookie（可选）")}
-                      className="w-28 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-ink"
+                      onChange={(e) => setFallbackDrafts((prev) => ({ ...prev, [src.id]: e.target.value }))}
+                      placeholder={tr("备用 RSS/HTTPS 地址")}
+                      className="h-6 min-w-0 flex-1 text-[10px]"
                     />
                     <Button
                       size="sm"
                       variant="ghost"
-                      onClick={async () => {
-                        try {
-                          const payload: Record<string, unknown> = {
-                            sourceId: src.id,
-                            fallbackUrl: (fallbackDrafts[src.id] ?? "").trim(),
-                          };
-                          if (cookieDrafts[src.id] !== undefined && cookieDrafts[src.id] !== "") {
-                            payload.cookie = cookieDrafts[src.id];
-                          }
-                          setSyncSummary(await apiPatch<MemeLiveSyncStatusSummary>("/api/memes/sources", payload));
-                          setCookieDrafts((p) => ({ ...p, [src.id]: "" }));
-                          toast({ title: tr("热梗源已更新"), tone: "success" });
-                        } catch (cause) {
-                          toast({ title: tr("保存失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" });
-                        }
-                      }}
+                      className="h-6 shrink-0 px-1.5 text-[10px]"
+                      onClick={() =>
+                        void apiPatch<MemeLiveSyncStatusSummary>("/api/memes/sources", {
+                          sourceId: src.id,
+                          fallbackUrl: (fallbackDrafts[src.id] ?? "").trim() || null,
+                        })
+                          .then((s) => {
+                            setSyncSummary(s);
+                            toast({ title: tr("已保存备用地址"), tone: "success" });
+                          })
+                          .catch((err) => toast({ title: tr("保存失败"), description: err instanceof Error ? err.message : undefined, tone: "error" }))
+                      }
+                    >
+                      {tr("保存")}
+                    </Button>
+                  </div>
+                  <div className="flex gap-1">
+                    <Input
+                      value={archiveUrlDrafts[src.id] ?? ""}
+                      onChange={(e) => setArchiveUrlDrafts((prev) => ({ ...prev, [src.id]: e.target.value }))}
+                      placeholder={tr("历史归档模板，如 https://.../{date}.json")}
+                      className="h-6 min-w-0 flex-1 text-[10px]"
+                    />
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 shrink-0 px-1.5 text-[10px]"
+                      onClick={() =>
+                        void apiPatch<MemeLiveSyncStatusSummary>("/api/memes/sources", {
+                          sourceId: src.id,
+                          historyArchiveUrl: (archiveUrlDrafts[src.id] ?? "").trim() || null,
+                        })
+                          .then((s) => {
+                            setSyncSummary(s);
+                            void loadHistory();
+                            toast({ title: tr("已保存历史归档模板"), tone: "success" });
+                          })
+                          .catch((err) => toast({ title: tr("保存失败"), description: err instanceof Error ? err.message : undefined, tone: "error" }))
+                      }
+                    >
+                      {tr("保存")}
+                    </Button>
+                  </div>
+                  <div className="flex gap-1">
+                    <Input
+                      type="password"
+                      value={cookieDrafts[src.id] ?? ""}
+                      onChange={(e) => setCookieDrafts((prev) => ({ ...prev, [src.id]: e.target.value }))}
+                      placeholder={src.hasCookie ? tr("已加密保存 Cookie（留空清空）") : tr("可选 Cookie")}
+                      className="h-6 min-w-0 flex-1 text-[10px]"
+                    />
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 shrink-0 px-1.5 text-[10px]"
+                      onClick={() =>
+                        void apiPatch<MemeLiveSyncStatusSummary>("/api/memes/sources", {
+                          sourceId: src.id,
+                          cookie: (cookieDrafts[src.id] ?? "").trim() || null,
+                        })
+                          .then((s) => {
+                            setSyncSummary(s);
+                            setCookieDrafts((prev) => ({ ...prev, [src.id]: "" }));
+                            toast({ title: tr("凭据已更新"), tone: "success" });
+                          })
+                          .catch((err) => toast({ title: tr("保存失败"), description: err instanceof Error ? err.message : undefined, tone: "error" }))
+                      }
                     >
                       {tr("保存")}
                     </Button>
@@ -564,265 +1058,332 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
               ))}
             </div>
 
-            {/* 添加自定义 RSS / JSON 源 */}
-            <div className="space-y-1 border-t border-line/60 pt-1.5">
-              <div className="text-[10.5px] font-medium text-ink-2">{tr("添加自定义 RSS / JSON 源")}</div>
-              <div className="flex flex-wrap gap-1">
-                <input
-                  type="text"
-                  value={customName}
-                  onChange={(e) => setCustomName(e.target.value)}
-                  placeholder={tr("源名称")}
-                  className="w-24 rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink"
-                />
-                <select
-                  value={customKind}
-                  onChange={(e) => setCustomKind(e.target.value as "rss" | "custom_json")}
-                  className="rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink"
-                >
-                  <option value="rss">RSS / Atom</option>
+            <div className="space-y-1 border-t border-line pt-1.5">
+              <div className="text-[10.5px] font-medium text-ink-2">{tr("添加自定义源")}</div>
+              <div className="flex gap-1">
+                <Input value={customName} onChange={(e) => setCustomName(e.target.value)} placeholder={tr("名称")} className="h-6 min-w-0 flex-1 text-[10.5px]" />
+                <select value={customKind} onChange={(e) => setCustomKind(e.target.value as "rss" | "custom_json")} className={cn(selectClass, "h-6 text-[10.5px]")}>
+                  <option value="rss">RSS</option>
                   <option value="custom_json">JSON</option>
                 </select>
-                <input
-                  type="url"
-                  value={customUrl}
-                  onChange={(e) => setCustomUrl(e.target.value)}
-                  placeholder="https://..."
-                  className="min-w-0 flex-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink"
-                />
-                <Button size="sm" variant="secondary" disabled={!customName.trim() || !customUrl.trim()} onClick={() => void handleAddCustomSource()}>
-                  {tr("添加")}
-                </Button>
               </div>
+              <Input value={customUrl} onChange={(e) => setCustomUrl(e.target.value)} placeholder="https://example.com/feed.xml" className="h-6 text-[10.5px]" />
+              <Input value={customArchiveUrl} onChange={(e) => setCustomArchiveUrl(e.target.value)} placeholder={tr("可选历史模板 https://.../{date}.json")} className="h-6 text-[10.5px]" />
+              <Button size="sm" variant="secondary" className="w-full" onClick={() => void handleAddCustomSource()}>
+                {tr("添加源")}
+              </Button>
             </div>
           </div>
         ) : null}
 
-        {/* 平台与新鲜度筛选栏 */}
-        <div className="flex flex-wrap items-center gap-1">
-          {PLATFORM_FILTERS.map((pf) => (
-            <button
-              key={pf.id}
-              type="button"
-              onClick={() => setPlatformFilter(pf.id)}
-              className={cn(
-                "rounded-full border px-2 py-0.5 text-[10px] transition-colors",
-                platformFilter === pf.id
-                  ? "border-accent/40 bg-accent-soft text-accent"
-                  : "border-line bg-surface text-ink-3 hover:text-ink",
-              )}
-            >
-              {tr(pf.label)}
-            </button>
-          ))}
-          <select
-            aria-label={tr("按新鲜度筛选")}
-            value={freshness}
-            onChange={(e) => setFreshness(e.target.value as "all" | "24h" | "72h")}
-            className="ml-auto rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-ink-2"
-          >
-            <option value="all">{tr("全部时间")}</option>
-            <option value="24h">{tr("24小时内")}</option>
-            <option value="72h">{tr("72小时内")}</option>
-          </select>
-        </div>
-        <div className="flex gap-2">
-          <Input aria-label={tr("搜索热梗")} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={tr("搜索短语或标签")} className="min-w-0" />
-          <select
-            aria-label={tr("按分类筛选")}
-            value={category}
-            onChange={(event) => setCategory(event.target.value)}
-            className="w-28 shrink-0 rounded-md border border-line bg-surface px-2 text-[11.5px] text-ink focus-visible:outline-accent"
-          >
-            <option value="">{tr("全部分类")}</option>
-            {categories.map((item) => <option key={item} value={item}>{item}</option>)}
-          </select>
-        </div>
-        <div className="flex items-center justify-between gap-2 text-[10.5px] text-ink-3">
-          <label className="flex items-center gap-1.5">
-            {tr("导入策略")}
-            <select value={importStrategy} onChange={(event) => setImportStrategy(event.target.value as typeof importStrategy)} className="rounded border border-line bg-surface px-1 py-0.5">
-              <option value="skip">{tr("跳过重复")}</option>
-              <option value="update">{tr("更新重复")}</option>
-              <option value="replace">{tr("替换本书")}</option>
-            </select>
-          </label>
-          <span>{tr("已选 {count} 条", { count: selected.size })}</span>
-        </div>
+        {/* 折叠抽屉：新建热梗 */}
+        {adding ? (
+          <div className="space-y-1.5 rounded-lg border border-line bg-surface-2/60 p-2">
+            <Input value={phrase} onChange={(e) => setPhrase(e.target.value)} placeholder={tr("热梗短语")} className="h-7 text-[11.5px]" />
+            <div className="flex gap-1">
+              <Input value={draftCategory} onChange={(e) => setDraftCategory(e.target.value)} placeholder={tr("分类（默认通用）")} className="h-7 min-w-0 flex-1 text-[11px]" />
+              <Input value={draftCooldown} type="number" min={0} max={365} onChange={(e) => setDraftCooldown(e.target.value)} placeholder={tr("冷却天")} className="h-7 w-16 text-[11px]" />
+            </div>
+            <div className="flex gap-1">
+              <select value={draftIntensity} onChange={(e) => setDraftIntensity(e.target.value as MemeIntensity)} className={cn(selectClass, "flex-1")}>
+                <option value="light">{tr("轻度")}</option>
+                <option value="medium">{tr("中度")}</option>
+                <option value="heavy">{tr("重度")}</option>
+              </select>
+              <select value={draftAdaptation} onChange={(e) => setDraftAdaptation(e.target.value as MemeAdaptation)} className={cn(selectClass, "flex-1")}>
+                <option value="auto">{tr("自动")}</option>
+                <option value="direct">{tr("直用")}</option>
+                <option value="adapted">{tr("化用")}</option>
+              </select>
+            </div>
+            <Input value={draftSource} onChange={(e) => setDraftSource(e.target.value)} placeholder={tr("来源说明（纯文本）")} className="h-7 text-[11px]" />
+            <div className="flex justify-end gap-1">
+              <Button size="sm" variant="ghost" onClick={() => setAdding(false)}>{tr("取消")}</Button>
+              <Button size="sm" variant="primary" onClick={() => void create()}>{tr("保存")}</Button>
+            </div>
+          </div>
+        ) : null}
+
         <input
           ref={fileRef}
           type="file"
           accept=".json,application/json"
           className="hidden"
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = "";
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
             if (file) void importPack(file);
           }}
         />
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto scroll-thin">
-        {adding ? (
-          <Card className="m-3 space-y-2 p-3">
-            <Input label={tr("热梗短语")} value={phrase} onChange={(event) => setPhrase(event.target.value)} placeholder={tr("例如：这波不亏")} autoFocus />
-            <Input label={tr("分类")} value={draftCategory} onChange={(event) => setDraftCategory(event.target.value)} placeholder={tr("例如：反讽 / 网络 / 方言")} />
-            <div className="grid grid-cols-2 gap-2">
-              <label className="text-[11px] text-ink-3">
-                {tr("浓度")}
-                <select value={draftIntensity} onChange={(event) => setDraftIntensity(event.target.value as MemeIntensity)} className="mt-1 w-full rounded-md border border-line bg-surface px-2 py-1.5 text-[11.5px]">
-                  {(Object.keys(INTENSITY_LABEL) as MemeIntensity[]).map((value) => <option key={value} value={value}>{tr(INTENSITY_LABEL[value])}</option>)}
-                </select>
-              </label>
-              <label className="text-[11px] text-ink-3">
-                {tr("用法")}
-                <select value={draftAdaptation} onChange={(event) => setDraftAdaptation(event.target.value as MemeAdaptation)} className="mt-1 w-full rounded-md border border-line bg-surface px-2 py-1.5 text-[11.5px]">
-                  {(Object.keys(ADAPTATION_LABEL) as MemeAdaptation[]).map((value) => <option key={value} value={value}>{tr(ADAPTATION_LABEL[value])}</option>)}
-                </select>
-              </label>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <Input label={tr("冷却天数")} type="number" min={0} max={365} value={draftCooldown} onChange={(event) => setDraftCooldown(event.target.value)} />
-              <Input label={tr("来源（纯文本）")} value={draftSource} onChange={(event) => setDraftSource(event.target.value)} placeholder={tr("读稿 / 聊天 / 自拟")} />
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button size="sm" variant="ghost" onClick={() => { setAdding(false); resetDraft() }}>{tr("取消")}</Button>
-              <Button size="sm" variant="primary" disabled={!phrase.trim()} onClick={() => void create()}>{tr("保存热梗")}</Button>
-            </div>
-          </Card>
-        ) : null}
-
-        {loading ? <p className="px-3 py-4 text-[11px] text-ink-3">{tr("加载中…")}</p> : data.items.length ? (
-          <ul className="space-y-1.5 p-2">
-            {data.items.map((meme) => {
-              const cooling = memeCooldownRemainingDays(meme, Date.now());
-              const active = selected.has(meme.id);
-              const editing = editingId === meme.id;
-              return (
-                <li key={meme.id} className={cn("rounded-md border p-2", active ? "border-accent/40 bg-accent-soft/30" : "border-line bg-surface")}>
-                  {editing ? (
-                    <div className="space-y-2">
-                      <Input aria-label={tr("热梗短语")} value={editPhrase} onChange={(event) => setEditPhrase(event.target.value)} />
-                      <Input aria-label={tr("分类")} value={editCategory} onChange={(event) => setEditCategory(event.target.value)} />
-                      <div className="flex justify-end gap-1">
-                        <Button size="sm" variant="ghost" onClick={() => setEditingId(null)}>{tr("取消")}</Button>
-                        <Button size="sm" variant="primary" onClick={() => void saveEdit()}>{tr("保存")}</Button>
-                      </div>
+      {/* 主列表区 */}
+      <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto overflow-x-hidden p-2">
+        {activeTab === "history" ? (
+          historySub === "remote" ? (
+            <div className="space-y-2">
+              <div className="space-y-1.5 rounded-lg border border-line bg-surface-2/50 p-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-ink">
+                  <CalendarSearch className="size-3.5 text-ink-3" />
+                  <span>{tr("按日期拉取历史归档")}</span>
+                </div>
+                {historyData.archiveSources.length === 0 ? (
+                  <p className="text-[11px] leading-relaxed text-ink-3">
+                    {tr("尚未配置支持历史归档模板的热梗源。请点击右上角「源配置」，为任意源填写含 {date} 的 HTTPS 归档模板地址。")}
+                  </p>
+                ) : (
+                  <>
+                    <select
+                      aria-label={tr("历史归档源")}
+                      value={archiveSourceId}
+                      onChange={(e) => setArchiveSourceId(e.target.value)}
+                      className={cn(selectClass, "w-full")}
+                    >
+                      {historyData.archiveSources.map((s) => (
+                        <option key={s.id} value={s.id}>{s.name}</option>
+                      ))}
+                    </select>
+                    <div className="flex gap-1">
+                      <Input
+                        type="date"
+                        value={archiveDate}
+                        onChange={(e) => setArchiveDate(e.target.value)}
+                        className="h-7 min-w-0 flex-1 text-[11px]"
+                      />
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={pullingHistory}
+                        onClick={() => void handlePreviewRemoteArchive()}
+                      >
+                        {pullingHistory ? tr("拉取中…") : tr("拉取历史梗")}
+                      </Button>
                     </div>
-                  ) : (
-                    <>
-                      <div className="flex items-start gap-2">
-                        <input
-                          type="checkbox"
-                          aria-label={tr("选择热梗")}
-                          checked={active}
-                          onChange={(event) => setSelected((current) => {
-                            const next = new Set(current);
-                            if (event.target.checked) next.add(meme.id); else next.delete(meme.id);
+                  </>
+                )}
+              </div>
+
+              {remotePreview.map((item) => {
+                const checked = selectedRemoteTitles.has(item.title);
+                return (
+                  <div
+                    key={item.title}
+                    data-meme-card={`remote:${item.title}`}
+                    className={cn(
+                      "flex min-w-0 flex-col gap-1 rounded-lg border bg-surface p-2",
+                      checked ? "border-accent/60 bg-accent/5" : "border-line",
+                    )}
+                  >
+                    <div className="flex min-w-0 items-start gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={item.alreadyImported}
+                        onChange={() =>
+                          setSelectedRemoteTitles((cur) => {
+                            const next = new Set(cur);
+                            if (next.has(item.title)) next.delete(item.title);
+                            else next.add(item.title);
                             return next;
-                          })}
-                          className="mt-0.5 size-4 shrink-0 accent-accent"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1">
-                            {meme.pinned ? <Pin className="size-3 shrink-0 text-gold" aria-label={tr("已置顶")} /> : null}
-                            <p className="break-words text-[12px] font-medium text-ink">{meme.phrase}</p>
-                          </div>
-                          <p className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-ink-3">
-                            {(meme.platforms ?? []).map((p) => (
-                              <Badge key={p} tone={(meme.platforms?.length ?? 0) >= 2 ? "accent" : "default"}>
-                                {tr(PLATFORM_LABEL[p])}
-                              </Badge>
-                            ))}
-                            <Badge tone="default">{meme.category}</Badge>
-                            <span>{tr(INTENSITY_LABEL[meme.intensity])} · {tr(ADAPTATION_LABEL[meme.adaptation])}</span>
-                            {meme.lastSeenAt ? <span>· {formatRelativeTime(meme.lastSeenAt, tr)}</span> : null}
-                            {meme.usageCount ? <span>· {tr("用过 {count} 次", { count: meme.usageCount })}</span> : null}
-                            {cooling > 0 ? <span className="text-gold">· {tr("冷却 {count} 天", { count: cooling })}</span> : null}
-                            {!meme.enabled ? <span className="text-ink-4">· {tr("已停用")}</span> : null}
-                          </p>
-                          {meme.enrichedCard ? (
-                            <div className="mt-1 space-y-0.5 rounded bg-surface-2/70 px-1.5 py-1 text-[10px] text-ink-2">
-                              <p className="break-words">{meme.enrichedCard.meaning}</p>
-                              <p className="break-words text-ink-3">{meme.enrichedCard.sampleDialogue}</p>
-                            </div>
-                          ) : meme.source ? (
-                            <p className="mt-0.5 truncate text-[10px] text-ink-4">{meme.source}</p>
-                          ) : null}
-                        </div>
-                        <div className="flex shrink-0 flex-wrap items-center gap-0.5">
-                          <IconButton label={tr("插入光标处")} size="sm" onClick={() => void insert(meme)}><Wand2 className="size-3.5" /></IconButton>
-                          <IconButton
-                            label={tr("AI 提炼梗卡")}
-                            size="sm"
-                            disabled={enrichingId === meme.id}
-                            onClick={() => void handleEnrich(meme)}
-                          >
-                            <Sparkles className={cn("size-3.5", enrichingId === meme.id && "animate-pulse text-accent")} />
-                          </IconButton>
-                          <IconButton
-                            label={meme.pinned ? tr("取消置顶") : tr("置顶")}
-                            size="sm"
-                            onClick={() => void handleTogglePin(meme)}
-                          >
-                            <Pin className={cn("size-3.5", meme.pinned && "text-gold")} />
-                          </IconButton>
-                          <IconButton label={tr("屏蔽")} size="sm" onClick={() => void handleMute(meme)}><EyeOff className="size-3.5" /></IconButton>
-                          <IconButton label={tr("编辑热梗")} size="sm" onClick={() => { setEditingId(meme.id); setEditPhrase(meme.phrase); setEditCategory(meme.category) }}><Pencil className="size-3.5" /></IconButton>
-                          <IconButton label={tr("删除热梗")} size="sm" onClick={() => void remove(meme)}><Trash2 className="size-3.5" /></IconButton>
-                        </div>
+                          })
+                        }
+                        className="mt-0.5 size-3.5 shrink-0 accent-[var(--accent)]"
+                      />
+                      <div data-meme-title="true" className="min-w-0 flex-1 text-[12px] font-medium leading-snug text-ink line-clamp-2 break-words">
+                        {item.title}
                       </div>
-                      <div className="mt-1 flex items-center justify-between gap-2 pl-6">
-                        <Switch checked={meme.enabled} label={tr("启用热梗")} onChange={async (enabled) => {
-                          try { await apiPatch(`/api/memes/${encodeURIComponent(meme.id)}`, { enabled }); await load(); }
-                          catch (cause) { toast({ title: tr("保存失败"), description: cause instanceof Error ? cause.message : undefined, tone: "error" }) }
-                        }} />
-                        <span className="text-[9.5px] text-ink-4">{meme.cooldownDays ? tr("冷却 {count} 天", { count: meme.cooldownDays }) : tr("无冷却")}</span>
-                      </div>
-                    </>
+                      {item.alreadyImported ? <Badge>{tr("已有")}</Badge> : null}
+                    </div>
+                    {item.summary ? (
+                      <p className="line-clamp-1 text-[10.5px] text-ink-3">{item.summary}</p>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          ) : historySub === "archived" ? (
+            historyLoading ? (
+              <p className="p-3 text-[11.5px] text-ink-3">{tr("正在加载历史归档…")}</p>
+            ) : historyData.archivedItems.length === 0 ? (
+              <EmptyState
+                title={tr("暂无往期归档热梗")}
+                description={tr("超过保留期的同步热梗会自动归档至此，随时可一键恢复。")}
+                className="py-8"
+              />
+            ) : (
+              historyData.archivedItems.map((meme) => renderMemeCard(meme, "archived"))
+            )
+          ) : historyLoading ? (
+            <p className="p-3 text-[11.5px] text-ink-3">{tr("正在加载历史梗库…")}</p>
+          ) : historyData.catalogItems.length === 0 ? (
+            <EmptyState title={tr("没有匹配的历史梗")} description={tr("试试切换年代或清空搜索词。")} className="py-8" />
+          ) : (
+            historyData.catalogItems.map((item) => {
+              const checked = selectedCatalogIds.has(item.id);
+              return (
+                <div
+                  key={item.id}
+                  data-meme-card={item.id}
+                  className={cn(
+                    "group flex min-w-0 flex-col gap-1.5 rounded-lg border bg-surface p-2 transition-colors",
+                    checked ? "border-accent/60 bg-accent/5" : "border-line hover:border-line-2",
                   )}
-                </li>
+                >
+                  <div className="flex min-w-0 items-start gap-1.5">
+                    <input
+                      type="checkbox"
+                      aria-label={tr("选中历史梗")}
+                      checked={checked}
+                      disabled={item.alreadyImported}
+                      onChange={() =>
+                        setSelectedCatalogIds((cur) => {
+                          const next = new Set(cur);
+                          if (next.has(item.id)) next.delete(item.id);
+                          else next.add(item.id);
+                          return next;
+                        })
+                      }
+                      className="mt-0.5 size-3.5 shrink-0 accent-[var(--accent)]"
+                    />
+                    <button
+                      type="button"
+                      data-meme-title="true"
+                      onClick={() => setDetailTarget({ kind: "catalog", item })}
+                      className="min-w-0 flex-1 text-left text-[12px] font-medium leading-snug text-ink line-clamp-2 break-words hover:text-accent"
+                    >
+                      {item.title}
+                    </button>
+                    {item.alreadyImported ? (
+                      <Badge className="shrink-0">
+                        <Check className="mr-0.5 inline size-2.5" />
+                        {tr("已加入")}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <div className="flex min-w-0 flex-wrap items-center gap-1 text-[10px] text-ink-3">
+                    <Badge tone="accent">{tr(HISTORY_GROUP_LABEL[item.group] ?? item.era)}</Badge>
+                    {item.genreTags.slice(0, 1).map((tag) => (
+                      <Badge key={tag}>{tag}</Badge>
+                    ))}
+                    {item.genreTags.length > 1 ? <Badge>+{item.genreTags.length - 1}</Badge> : null}
+                  </div>
+                  <p className="min-w-0 line-clamp-1 break-words text-[10.5px] leading-snug text-ink-3">
+                    {item.summary}
+                  </p>
+                </div>
               );
-            })}
-          </ul>
-        ) : (
+            })
+          )
+        ) : loading ? (
+          <p className="p-3 text-[11.5px] text-ink-3">{tr("正在加载热梗库…")}</p>
+        ) : data.items.length === 0 ? (
           <EmptyState
-            icon={<Sparkles className="size-5" />}
-            title={tr("还没有热梗")}
-            description={tr("在正文里选中一句话，点“收为热梗”；或在这里手动新建。")}
-            className="py-10"
+            title={activeTab === "enabled" ? tr("暂无已启用热梗") : tr("还没有热梗")}
+            description={
+              activeTab === "enabled"
+                ? tr("在「实时」或「历史」页签中勾选并启用热梗。")
+                : tr("点击右上角刷新同步热梗，或切换到「历史」页挑选经典热梗与典故。")
+            }
+            className="py-8"
           />
+        ) : (
+          data.items.map((meme) => renderMemeCard(meme, "live"))
         )}
       </div>
 
-      {categories.length ? (
-        <div className="shrink-0 border-t border-line px-3 py-2">
-          <p className="text-[10.5px] text-ink-3">{tr("分类订阅（自动择梗只从订阅分类里选）")}</p>
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {categories.map((item) => {
-              const enabled = subscriptionMap.get(item) ?? true;
-              return (
-                <button
-                  key={item}
-                  type="button"
-                  onClick={() => void toggleSubscription(item, !enabled)}
-                  className={cn("rounded-full border px-2 py-0.5 text-[10px] transition-colors", enabled ? "border-accent/40 bg-accent-soft text-accent" : "border-line text-ink-3")}
-                  aria-pressed={enabled}
-                >
-                  {item}
-                </button>
-              );
-            })}
-          </div>
+      {/* 底部按需悬浮确认条（克制化：无勾选时不占高度） */}
+      {activeTab === "history" && historySub === "catalog" && selectedCatalogIds.size > 0 ? (
+        <div className="shrink-0 border-t border-line bg-surface-2/90 px-2.5 py-2">
+          <Button
+            size="sm"
+            variant="primary"
+            className="w-full"
+            disabled={pullingHistory}
+            icon={<Plus className="size-3.5" />}
+            onClick={() => void handleImportCatalog([...selectedCatalogIds])}
+          >
+            {tr("已选 {count} 条历史梗 · 加入本书并启用", { count: selectedCatalogIds.size })}
+          </Button>
         </div>
       ) : null}
 
-      <div className="shrink-0 border-t border-line p-2.5">
-        <Button variant="primary" size="sm" fullWidth icon={<Sparkles className="size-3.5" />} onClick={() => void handoff()}>
-          {selected.size ? tr("把选中的 {count} 条交给 AI", { count: selected.size }) : tr("自动择梗交给 AI")}
-        </Button>
-        <p className="mt-1 text-center text-[9.5px] text-ink-4">{tr("AI 改动需审阅确认，取消或还原不计次")}</p>
-      </div>
+      {activeTab === "history" && historySub === "archived" && selectedArchivedIds.size > 0 ? (
+        <div className="shrink-0 border-t border-line bg-surface-2/90 px-2.5 py-2">
+          <Button
+            size="sm"
+            variant="primary"
+            className="w-full"
+            disabled={pullingHistory}
+            icon={<ArchiveRestore className="size-3.5" />}
+            onClick={() => void handleBatchRestoreArchived()}
+          >
+            {tr("恢复并启用已选 {count} 条历史梗", { count: selectedArchivedIds.size })}
+          </Button>
+        </div>
+      ) : null}
+
+      {activeTab === "history" && historySub === "remote" && selectedRemoteTitles.size > 0 ? (
+        <div className="shrink-0 border-t border-line bg-surface-2/90 px-2.5 py-2">
+          <Button
+            size="sm"
+            variant="primary"
+            className="w-full"
+            disabled={pullingHistory}
+            icon={<Plus className="size-3.5" />}
+            onClick={() => void handleCommitRemoteArchive()}
+          >
+            {tr("导入已选 {count} 条归档并启用", { count: selectedRemoteTitles.size })}
+          </Button>
+        </div>
+      ) : null}
+
+      {activeTab !== "history" && selected.size > 0 ? (
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-line bg-surface-2/90 px-2.5 py-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            className="min-w-0 flex-1"
+            disabled={enrichingIds.size > 0}
+            icon={<Wand2 className="size-3" />}
+            onClick={() => void handleEnrichIds([...selected])}
+          >
+            <span className="truncate">{tr("批量 AI 提炼梗卡（已选 {count} 条）", { count: selected.size })}</span>
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            icon={<Sparkles className="size-3" />}
+            onClick={handoffSelected}
+          >
+            {tr("融入")}
+          </Button>
+        </div>
+      ) : null}
+
+      {/* Portal 详情浮卡与溢出菜单 */}
+      <MemeDetailPopover
+        target={detailTarget}
+        onClose={() => setDetailTarget(null)}
+        onInsertPhrase={(text, meme) => void insertPhrase(text, meme)}
+        onImportCatalog={(item) => void handleImportCatalog([item.id])}
+        onRestoreMeme={(meme) => void handleToggleArchive(meme)}
+      />
+
+      <MemeOverflowMenu
+        meme={overflowState?.meme ?? null}
+        anchorRect={overflowState?.rect ?? null}
+        onClose={() => setOverflowState(null)}
+        onViewDetail={(meme) => setDetailTarget({ kind: "meme", meme })}
+        onTogglePin={(meme) => void handleTogglePin(meme)}
+        onEdit={(meme) => {
+          setEditingId(meme.id);
+          setEditPhrase(meme.phrase);
+          setEditCategory(meme.category);
+        }}
+        onToggleArchive={(meme) => void handleToggleArchive(meme)}
+        onMute={(meme) => void handleMute(meme)}
+        onDelete={(meme) => void remove(meme)}
+      />
     </div>
   );
 }
