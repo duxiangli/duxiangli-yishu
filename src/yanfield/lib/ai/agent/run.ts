@@ -3,7 +3,7 @@ import { ApiError } from "@/lib/api-utils"
 import { resolveTarget, mergeContextConfig, type ResolvedTarget } from "@/lib/ai/engine"
 import { historyLimitsFor, trimChatHistory } from "@/lib/ai/history"
 import { agentPreamble, styleAssetsPrompt } from "@/lib/ai/prompts"
-import { estimateTokens, uid } from "@/lib/ui/cn"
+import { countWords, estimateTokens, stripHtml, uid } from "@/lib/ui/cn"
 import type { AiStreamEvent } from "@/lib/types"
 import type { AiMessage } from "@/lib/ai/provider"
 import { createCompletion, messageTokens } from "./complete"
@@ -15,7 +15,10 @@ import { runTools, toolError } from "./loop"
 import { proseEditor } from "./prose"
 import { proposalsNeedRecap } from "./recap"
 import { displayAgentReply } from "./reply"
-import { getRun, saveRun } from "./store"
+import { getRun, propose, saveRun } from "./store"
+import { editProse, writerPlainText } from "./prose-edit"
+import { proseHtml } from "./schema"
+import type { TextPatchProposal } from "./v2/types"
 import type { AgentRequest, AgentRun, AgentStep, Fields } from "./types"
 import { openWorkspace } from "./workspace"
 import { retrieveRag } from "@/lib/ai/rag-status"
@@ -64,33 +67,47 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
     ? getAgentSkill(request.skill).role
     : (preLocalRewriteMode ? "rewrite" : "writing")
   const activeGatewayProfile = resolveProfileForRole(activeTaskRole, request.profileId)
+  let legacyTarget: ResolvedTarget | null = null
+  try {
+    legacyTarget = resolveTarget("chat")
+  } catch {
+    legacyTarget = null
+  }
+  const preferGatewayTarget = Boolean(
+    activeGatewayProfile &&
+      activeGatewayProfile.profile.model.trim() &&
+      (!legacyTarget ||
+        legacyTarget.provider.kind === "demo" ||
+        request.skill !== undefined ||
+        Boolean(request.profileId) ||
+        activeGatewayProfile.profile.protocol !== "openai_chat"),
+  )
   const nowIso = new Date().toISOString()
-  const gatewayTarget: ResolvedTarget | null =
-    activeGatewayProfile && activeGatewayProfile.profile.model.trim()
-      ? {
-          provider: {
-            id: activeGatewayProfile.profile.id,
-            kind: "deepseek",
-            name: activeGatewayProfile.profile.name,
-            baseUrl: activeGatewayProfile.profile.baseUrl,
-            apiKey: "",
-            enabled: activeGatewayProfile.profile.enabled,
-            models: [
-              {
-                id: activeGatewayProfile.profile.model,
-                label: activeGatewayProfile.profile.model,
-                contextWindow: activeGatewayProfile.profile.contextWindow,
-                maxOutputTokens: activeGatewayProfile.profile.maxOutputTokens,
-              },
-            ],
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          },
-          model: activeGatewayProfile.profile.model,
-          role: "chat",
-        }
-      : null
-  const target = gatewayTarget ?? resolveTarget("chat")
+  const gatewayTarget: ResolvedTarget | null = preferGatewayTarget && activeGatewayProfile
+    ? {
+        provider: {
+          id: activeGatewayProfile.profile.id,
+          kind: "deepseek",
+          name: activeGatewayProfile.profile.name,
+          baseUrl: activeGatewayProfile.profile.baseUrl,
+          apiKey: "",
+          enabled: activeGatewayProfile.profile.enabled,
+          models: [
+            {
+              id: activeGatewayProfile.profile.model,
+              label: activeGatewayProfile.profile.model,
+              contextWindow: activeGatewayProfile.profile.contextWindow,
+              maxOutputTokens: activeGatewayProfile.profile.maxOutputTokens,
+            },
+          ],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        model: activeGatewayProfile.profile.model,
+        role: "chat",
+      }
+    : null
+  const target = gatewayTarget ?? legacyTarget ?? resolveTarget("chat")
   const config=mergeContextConfig(request.context)
   const selection=config.includeSelection?request.selection:undefined
   const model = target.provider.models.find(item => item.id === target.model)
@@ -223,6 +240,8 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
       run.skillId = skillSpec.id
       run.readOnlySkill = skillSpec.readOnly
       let receivedV2Text = false
+      const v2TextPatches: TextPatchProposal[] = []
+      let v2EmittedBeatPlan = false
       const zoneAPrefix = memoryContext?.zones?.A.content?.trim() || undefined
       const dynamicSystemContext = [
         memoryContext?.systemConstraintBlock,
@@ -294,17 +313,112 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
           ev.type === "memory_patch_proposal" ||
           ev.type === "critic_report"
         ) {
+          if (ev.type === "text_patch") v2TextPatches.push(ev.proposal)
+          if (ev.type === "beat_plan") v2EmittedBeatPlan = true
           yield ev
         }
       }
       if (!receivedV2Text && run.summary === "正在理解任务") {
         run.summary = ""
       }
-      run.status = "complete"
+
+      // 将 Agent 3.0 可写改稿结果转为标准 pending 章节候选（不静默写库），以自动唤起主写作区 AgentReview 上下文对照审阅
+      const isProseWriteSkill = !skillSpec.readOnly && (skillSpec.id === "scene_writer" || skillSpec.id === "character_polish")
+      if (isProseWriteSkill && !v2EmittedBeatPlan && request.chapterId) {
+        const chapter = repo.getChapter(request.chapterId)
+        if (chapter) {
+          const sourceHtml = chapter.content ?? ""
+          const sourcePlain = stripHtml(sourceHtml)
+          let workingHtml: string | null = null
+
+          if (v2TextPatches.length > 0) {
+            let accHtml = sourceHtml
+            let changed = false
+            for (const patch of v2TextPatches) {
+              const orig = patch.anchorQuote.trim()
+              const repl = writerPlainText(patch.replacementText)
+              if (!orig && repl) {
+                accHtml = accHtml + proseHtml(repl)
+                changed = true
+              } else if (orig) {
+                try {
+                  accHtml = editProse(accHtml, [{ original: orig, replacement: repl }])
+                  changed = true
+                } catch {
+                  const plain = stripHtml(accHtml)
+                  const idx = plain.indexOf(orig)
+                  if (idx >= 0) {
+                    const nextPlain = plain.slice(0, idx) + repl + plain.slice(idx + orig.length)
+                    accHtml = proseHtml(nextPlain)
+                    changed = true
+                  }
+                }
+              }
+            }
+            if (changed && accHtml !== sourceHtml) workingHtml = accHtml
+          } else if (run.summary.trim()) {
+            const revised = writerPlainText(run.summary)
+            if (revised) {
+              if (request.writingPreset === "continue") {
+                workingHtml = sourceHtml + proseHtml(revised)
+              } else if (selection && selection.trim()) {
+                const sel = selection.trim()
+                try {
+                  workingHtml = editProse(sourceHtml, [{ original: sel, replacement: revised }])
+                } catch {
+                  const preferredFrom =
+                    typeof request.selectionReference?.from === "number" &&
+                    sourcePlain.slice(request.selectionReference.from, request.selectionReference.from + sel.length) === sel
+                      ? request.selectionReference.from
+                      : sourcePlain.indexOf(sel)
+                  if (preferredFrom >= 0) {
+                    const nextPlain =
+                      sourcePlain.slice(0, preferredFrom) + revised + sourcePlain.slice(preferredFrom + sel.length)
+                    workingHtml = proseHtml(nextPlain)
+                  }
+                }
+              } else if (
+                request.writingPreset === "polish" ||
+                request.writingPreset === "deai" ||
+                request.writingPreset === "expand" ||
+                skillSpec.id === "character_polish"
+              ) {
+                const minWords = Math.min(80, Math.floor(countWords(sourcePlain) * 0.25))
+                if (countWords(revised) >= minWords) {
+                  workingHtml = proseHtml(revised)
+                }
+              } else if (skillSpec.id === "scene_writer" && countWords(revised) >= 60) {
+                workingHtml = sourceHtml + proseHtml(revised)
+              }
+            }
+          }
+
+          if (workingHtml && workingHtml !== sourceHtml) {
+            const change = propose(
+              run,
+              "chapter",
+              chapter.id,
+              { content: workingHtml },
+              request.message,
+              chapter.title,
+              undefined,
+              false,
+            )
+            change.before = { title: chapter.title, content: sourceHtml }
+            run.status = "ready"
+            checkpoint()
+            yield { type: "agent", run }
+          }
+        }
+      }
+
+      if (run.status !== "ready") {
+        run.status = "complete"
+      }
     } else {
     const shouldUseUnifiedGateway = Boolean(
       activeGatewayProfile &&
-        (Boolean(gatewayTarget) ||
+        (preferGatewayTarget ||
           target.provider.kind === "demo" ||
           activeGatewayProfile.profile.protocol !== "openai_chat" ||
           isLocalRewriteMode ||
