@@ -16,6 +16,10 @@ import { textToInsertHtml, useEditorBridge } from "@/lib/editor/bridge";
 import { useT } from "@/lib/i18n";
 import type { AgentId, AiAction, AppSettings, ChatSession, DashboardStats, ProviderConfig } from "@/lib/types";
 import type { AiProfilesStatePublic } from "@/lib/ai/providers/types";
+import { AGENT_SKILLS, getAgentSkill } from "@/lib/ai/agent/v2/skills";
+import type { AgentSkillId, AgentTraceItem, BeatPlanItem, BeatPlanPayload, CriticReport } from "@/lib/ai/agent/v2/types";
+import { AgentTraceCard } from "./AgentTraceCard";
+import { BeatPlanCard } from "./BeatPlanCard";
 import { copyText } from "@/lib/ui/clipboard";
 import { cn } from "@/lib/ui/cn";
 import { usePanelBreakpoints } from "@/lib/ui/hooks";
@@ -151,6 +155,17 @@ export function AiPanel({
     [gatewayApi.data?.profiles],
   );
   const [selectedProfileId, setSelectedProfileId] = React.useState<string>("");
+  const [activeSkill, setActiveSkill] = React.useState<AgentSkillId>("scene_writer");
+  const [enableBeatPlan, setEnableBeatPlan] = React.useState(false);
+  const [enableCritic, setEnableCritic] = React.useState(true);
+  const [allowMcp, setAllowMcp] = React.useState(false);
+  const [v2Traces, setV2Traces] = React.useState<AgentTraceItem[]>([]);
+  const [v2BeatPlan, setV2BeatPlan] = React.useState<BeatPlanPayload | null>(null);
+  const [v2CriticReport, setV2CriticReport] = React.useState<CriticReport | null>(null);
+  const [criticRepairUsed, setCriticRepairUsed] = React.useState(false);
+  const lastAgentPromptRef = React.useRef("");
+  const approvedBeatsRef = React.useRef<BeatPlanItem[] | undefined>(undefined);
+  const suppressCriticOnceRef = React.useRef(false);
   const activeGatewayProfile = React.useMemo(() => {
     const id = selectedProfileId || gatewayApi.data?.roleAssignments?.writing || gatewayApi.data?.defaultProfileId || "";
     return enabledProfiles.find((p) => p.id === id) ?? enabledProfiles[0] ?? null;
@@ -375,6 +390,13 @@ export function AiPanel({
         mentions: references,
         context: requestContext.context,
         profileId: activeGatewayProfile?.id,
+        ...(activeGatewayProfile ? {
+          skill: activeSkill,
+          enableBeatPlan,
+          approvedBeats: approvedBeatsRef.current,
+          enableCritic: suppressCriticOnceRef.current ? false : enableCritic,
+          allowMcp,
+        } : {}),
         excludedTagIds: panel.excludedTagIds.length > 0 ? panel.excludedTagIds : undefined,
         castEntityIds: panel.task?.castEntityIds?.length ? panel.task.castEntityIds : undefined,
         mode: panel.task?.mode,
@@ -419,6 +441,39 @@ export function AiPanel({
           if (event.type === "delta") {
             agentReply += event.text;
             chat.patchExchange(assistantId, { agentReply });
+          }
+          if (event.type === "tool_call_start") {
+            setV2Traces((prev) => [
+              ...prev,
+              {
+                id: event.id,
+                step: event.step,
+                toolName: event.name,
+                argsSummary: event.argsSummary,
+                status: "running",
+              },
+            ]);
+          }
+          if (event.type === "tool_call_result") {
+            setV2Traces((prev) =>
+              prev.map((item) =>
+                item.id === event.id
+                  ? {
+                      ...item,
+                      ok: event.ok,
+                      resultSummary: event.summary,
+                      durationMs: event.durationMs,
+                      status: event.ok ? "done" : "error",
+                    }
+                  : item,
+              ),
+            );
+          }
+          if (event.type === "beat_plan") {
+            setV2BeatPlan(event.plan);
+          }
+          if (event.type === "critic_report") {
+            setV2CriticReport(event.report);
           }
           if (event.type === "agent-preview" && currentRun) {
             currentRun = { ...currentRun, preview: currentRun.preview + event.text };
@@ -751,6 +806,108 @@ export function AiPanel({
             </span>
           </div>
         ) : null}
+        {v2Traces.length > 0 || v2CriticReport ? (
+          <div className="mb-1.5 px-2.5">
+            <AgentTraceCard
+              traces={v2Traces}
+              criticReport={v2CriticReport}
+              repairing={chat.streaming}
+              onDismissCritic={() => setV2CriticReport(null)}
+              onAutoRepair={
+                criticRepairUsed
+                  ? undefined
+                  : (report) => {
+                      const repairHints = report.issues
+                        .map((iss, idx) => `${idx + 1}. ${iss.reason}（${iss.fixHint}）`)
+                        .join("\n");
+                      setCriticRepairUsed(true);
+                      setV2CriticReport(null);
+                      setV2Traces([]);
+                      approvedBeatsRef.current = undefined;
+                      suppressCriticOnceRef.current = true;
+                      void sendAgent(
+                        `请仅针对以下自检高危冲突做一轮局部定向修复，不改动其他段落与锁金句：\n${repairHints}`,
+                      ).finally(() => {
+                        suppressCriticOnceRef.current = false;
+                      });
+                    }
+              }
+            />
+          </div>
+        ) : null}
+        {v2BeatPlan ? (
+          <div className="mb-1.5 px-2.5">
+            <BeatPlanCard
+              plan={v2BeatPlan}
+              busy={chat.streaming}
+              onCancel={() => setV2BeatPlan(null)}
+              onApprove={(beats) => {
+                setV2BeatPlan(null);
+                setV2Traces([]);
+                setV2CriticReport(null);
+                approvedBeatsRef.current = beats;
+                const prompt = lastAgentPromptRef.current || tr("按已确认场次节拍生成正文");
+                void sendAgent(prompt).finally(() => {
+                  approvedBeatsRef.current = undefined;
+                });
+              }}
+            />
+          </div>
+        ) : null}
+        {/* A-2 顶部紧凑技能切换胶囊与阶段开关 */}
+        <div className="mb-1 space-y-1 px-2.5 pt-1 text-[10.5px]">
+          <div className="flex flex-wrap items-center gap-1">
+            {AGENT_SKILLS.map((sk) => (
+              <button
+                key={sk.id}
+                type="button"
+                title={tr(sk.description)}
+                onClick={() => {
+                  setActiveSkill(sk.id);
+                  const spec = getAgentSkill(sk.id);
+                  setEnableBeatPlan(spec.defaultEnableBeatPlan);
+                  setEnableCritic(spec.defaultEnableCritic);
+                }}
+                className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                  activeSkill === sk.id
+                    ? "border-accent bg-accent-soft text-accent"
+                    : "border-line bg-surface text-ink-3 hover:text-ink"
+                }`}
+              >
+                {tr(sk.label)}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[10px] text-ink-3">
+            <label className="inline-flex cursor-pointer items-center gap-1">
+              <input
+                type="checkbox"
+                checked={enableBeatPlan}
+                onChange={(e) => setEnableBeatPlan(e.target.checked)}
+                className="size-3 accent-[var(--accent)]"
+              />
+              <span>{tr("节拍规划")}</span>
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1">
+              <input
+                type="checkbox"
+                checked={enableCritic}
+                onChange={(e) => setEnableCritic(e.target.checked)}
+                className="size-3 accent-[var(--accent)]"
+              />
+              <span>{tr("自动自检")}</span>
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1">
+              <input
+                type="checkbox"
+                checked={allowMcp}
+                onChange={(e) => setAllowMcp(e.target.checked)}
+                className="size-3 accent-[var(--accent)]"
+              />
+              <span>{tr("允许 MCP")}</span>
+            </label>
+          </div>
+        </div>
         {enabledProfiles.length > 0 && activeGatewayProfile ? (
           <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5 px-2.5 pt-1 text-[10.5px] text-ink-3">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -789,7 +946,14 @@ export function AiPanel({
           onModeChange={panel.setMode}
           mentions={panel.mentions}
           onMentionsChange={panel.setMentions}
-          onSend={() => void handleSend()}
+          onSend={() => {
+            lastAgentPromptRef.current = panel.draft;
+            setV2Traces([]);
+            setV2CriticReport(null);
+            setCriticRepairUsed(false);
+            if (!approvedBeatsRef.current) setV2BeatPlan(null);
+            void handleSend();
+          }}
           onStop={() => {
             codexAbortRef.current?.abort();
             editAbortRef.current?.abort();

@@ -27,6 +27,8 @@ import {
   resolveProfileForRole,
   streamUnifiedCompletion,
 } from "@/lib/ai/providers/router"
+import { runAgentV2Loop } from "./v2/loop"
+import { getAgentSkill } from "./v2/skills"
 import { buildDeterministicMemoryContext, buildLocalRewriteMemoryContext } from "@/lib/memory/context-builder"
 import { stripHtmlToPlainText } from "@/lib/memory/markdown"
 import { resolveAgentContextBudget } from "./context"
@@ -177,8 +179,79 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
   };
 
   try {
-    const activeTaskRole = isLocalRewriteMode ? "rewrite" : "writing"
+    const activeTaskRole = request.skill
+      ? getAgentSkill(request.skill).role
+      : (isLocalRewriteMode ? "rewrite" : "writing")
     const activeGatewayProfile = resolveProfileForRole(activeTaskRole, request.profileId)
+
+    // A-2 Agent 2.0 多步工具循环 + Plan-Write-Critic 闭环（仅在显式传 skill/enableBeatPlan/enableCritic 等新参数且有可用档位时激活，保持老请求 100% 兼容）
+    const useAgentV2 = Boolean(
+      activeGatewayProfile &&
+        (request.skill !== undefined ||
+          request.enableBeatPlan === true ||
+          (request.approvedBeats && request.approvedBeats.length > 0) ||
+          request.enableCritic !== undefined),
+    )
+
+    if (useAgentV2 && activeGatewayProfile) {
+      const zoneAPrefix = memoryContext?.zones?.A.content?.trim() || undefined
+      const dynamicSystemContext = [
+        memoryContext?.systemConstraintBlock,
+        memoryContext?.contextBlocksMarkdown,
+        ragText ? `【语义检索参考】\n${ragText}` : "",
+        styleAssetsPrompt(repo.getSettings()),
+      ]
+        .filter((s) => Boolean(s && s.trim()))
+        .join("\n\n")
+
+      for await (const ev of runAgentV2Loop({
+        novelId: novel.id,
+        chapterId: request.chapterId ?? null,
+        skill: request.skill,
+        message: request.message,
+        selection,
+        history: request.history,
+        castEntityIds: request.castEntityIds,
+        profileId: activeGatewayProfile.profile.id,
+        enableBeatPlan: request.enableBeatPlan,
+        approvedBeats: request.approvedBeats,
+        enableCritic: request.enableCritic,
+        maxSteps: request.maxSteps,
+        allowMcp: request.allowMcp,
+        zoneAPrefix,
+        dynamicSystemContext,
+        signal,
+      })) {
+        signal?.throwIfAborted()
+        if (ev.type === "reasoning_delta") {
+          yield { type: "reasoning", text: ev.text }
+        } else if (ev.type === "text_delta") {
+          run.summary += ev.text
+          checkpoint()
+          yield { type: "delta", text: ev.text }
+        } else if (ev.type === "usage") {
+          const inTok = ev.inputTokens ?? 0
+          const outTok = ev.outputTokens ?? 0
+          run.usage.promptTokens += inTok
+          run.usage.completionTokens += outTok
+          if (ev.cacheReadTokens !== undefined) {
+            run.usage.cachedInputTokens = (run.usage.cachedInputTokens ?? 0) + ev.cacheReadTokens
+            run.usage.cacheReportedInputTokens = (run.usage.cacheReportedInputTokens ?? 0) + inTok
+          }
+          checkpoint()
+        } else if (
+          ev.type === "agent_step_start" ||
+          ev.type === "tool_call_start" ||
+          ev.type === "tool_call_result" ||
+          ev.type === "beat_plan" ||
+          ev.type === "text_patch" ||
+          ev.type === "critic_report"
+        ) {
+          yield ev
+        }
+      }
+      run.status = "complete"
+    } else {
     const shouldUseUnifiedGateway = Boolean(
       activeGatewayProfile &&
         (target.provider.kind === "demo" ||
@@ -343,6 +416,7 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
         allowedTools: chapterTool ? new Set(tools.map(tool => tool.name)) : undefined })
       if (proposalsNeedRecap(run.changes, run.summary)) run.recap = true
       run.status = run.changes.some(change => change.state === "pending") ? "ready" : "complete"
+    }
     }
   } catch(error) {
     const aborted = signal?.aborted || (error instanceof Error && error.name === "AbortError")

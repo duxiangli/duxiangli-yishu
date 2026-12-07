@@ -23,22 +23,46 @@ function normalizeAnthropicBase(raw: string): string {
 
 function mergeAnthropicMessages(
   messages: UnifiedCompletionRequest["messages"],
-): Array<{ role: "user" | "assistant"; content: string }> {
-  const out: Array<{ role: "user" | "assistant"; content: string }> = [];
+): Array<{ role: "user" | "assistant"; content: string | Array<Record<string, unknown>> }> {
+  const out: Array<{ role: "user" | "assistant"; content: Array<Record<string, unknown>> }> = [];
   for (const m of messages) {
     if (m.role === "system") continue;
     const role: "user" | "assistant" = m.role === "assistant" ? "assistant" : "user";
+    const blocks: Array<Record<string, unknown>> = [];
+    if (m.role === "tool") {
+      blocks.push({
+        type: "tool_result",
+        tool_use_id: m.toolCallId || "toolu_0",
+        content: m.content,
+      });
+    } else if (m.role === "assistant" && m.toolCalls?.length) {
+      if (m.content.trim()) blocks.push({ type: "text", text: m.content });
+      for (const c of m.toolCalls) {
+        blocks.push({
+          type: "tool_use",
+          id: c.id,
+          name: c.name,
+          input: c.arguments ?? {},
+        });
+      }
+    } else {
+      blocks.push({ type: "text", text: m.content });
+    }
     const prev = out[out.length - 1];
     if (prev && prev.role === role) {
-      prev.content = `${prev.content}\n\n${m.content}`;
+      prev.content.push(...blocks);
     } else {
-      out.push({ role, content: m.content });
+      out.push({ role, content: blocks });
     }
   }
   if (out.length === 0 || out[0].role !== "user") {
-    out.unshift({ role: "user", content: "请继续。" });
+    out.unshift({ role: "user", content: [{ type: "text", text: "请继续。" }] });
   }
-  return out;
+  return out.map((entry) =>
+    entry.content.length === 1 && entry.content[0].type === "text"
+      ? { role: entry.role, content: String(entry.content[0].text ?? "") }
+      : entry,
+  );
 }
 
 function thinkingBudgetForEffort(effort: ReasoningEffort, maxTokens: number): number {
@@ -115,6 +139,19 @@ export const anthropicAdapter: ProviderAdapter = {
       if (typeof temp === "number" && Number.isFinite(temp)) body.temperature = temp;
     }
 
+    if (request.tools?.length && request.toolChoice !== "none") {
+      body.tools = request.tools.map((t) => ({
+        name: t.name,
+        description: t.description,
+        input_schema: t.parameters,
+      }));
+      if (request.toolChoice && typeof request.toolChoice === "object") {
+        body.tool_choice = { type: "tool", name: request.toolChoice.name };
+      } else {
+        body.tool_choice = { type: "auto" };
+      }
+    }
+
     const res = await fetch(endpoint, {
       method: "POST",
       headers,
@@ -145,6 +182,7 @@ export const anthropicAdapter: ProviderAdapter = {
     let cacheReadTokens: number | undefined;
     let cacheWriteTokens: number | undefined;
     let finishReason: string | undefined;
+    const activeToolBlocks = new Map<number, { id: string; name: string; jsonBuf: string }>();
 
     try {
       while (true) {
@@ -174,13 +212,41 @@ export const anthropicAdapter: ProviderAdapter = {
               if (typeof u.cache_read_input_tokens === "number") cacheReadTokens = u.cache_read_input_tokens;
               if (typeof u.cache_creation_input_tokens === "number") cacheWriteTokens = u.cache_creation_input_tokens;
             }
+          } else if (evType === "content_block_start") {
+            const idx = typeof parsed.index === "number" ? parsed.index : 0;
+            const cb = parsed.content_block as Record<string, unknown> | undefined;
+            if (cb?.type === "tool_use" && typeof cb.name === "string") {
+              activeToolBlocks.set(idx, {
+                id: typeof cb.id === "string" ? cb.id : `toolu_${idx}`,
+                name: cb.name,
+                jsonBuf: "",
+              });
+            }
           } else if (evType === "content_block_delta") {
+            const idx = typeof parsed.index === "number" ? parsed.index : 0;
             const delta = parsed.delta as Record<string, unknown> | undefined;
             if (!delta) continue;
             if (delta.type === "text_delta" && typeof delta.text === "string" && delta.text) {
               yield { type: "text_delta", text: delta.text };
             } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string" && delta.thinking) {
               yield { type: "reasoning_delta", text: delta.thinking };
+            } else if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
+              const blk = activeToolBlocks.get(idx);
+              if (blk) blk.jsonBuf += delta.partial_json;
+            }
+          } else if (evType === "content_block_stop") {
+            const idx = typeof parsed.index === "number" ? parsed.index : 0;
+            const blk = activeToolBlocks.get(idx);
+            if (blk) {
+              activeToolBlocks.delete(idx);
+              let args: Record<string, unknown> = {};
+              try {
+                const obj = JSON.parse(blk.jsonBuf || "{}");
+                if (obj && typeof obj === "object" && !Array.isArray(obj)) args = obj as Record<string, unknown>;
+              } catch {
+                /* ignore */
+              }
+              yield { type: "tool_call", id: blk.id, name: blk.name, arguments: args };
             }
           } else if (evType === "message_delta") {
             const delta = parsed.delta as Record<string, unknown> | undefined;

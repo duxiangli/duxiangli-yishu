@@ -121,6 +121,13 @@ export interface AgentRequest {
   allowConflictBacklogOverride?: boolean;
   /** 可选：指定本次写作/改写使用的多平台 ModelProfile ID。 */
   profileId?: string;
+  /** A-2 写作 Agent 2.0 技能、节拍规划、一致性终审与工具循环参数（全可选，向后兼容）。 */
+  skill?: import("./v2/types").AgentSkillId;
+  enableBeatPlan?: boolean;
+  approvedBeats?: import("./v2/types").BeatPlanItem[];
+  enableCritic?: boolean;
+  maxSteps?: number;
+  allowMcp?: boolean;
 }
 export const ENTITY_LABEL: Record<EntityKind, string> = {
   chapter: "正文", blueprint: "章纲", character: "角色", world: "设定", location: "地点", foreshadow: "伏笔", outline: "总纲", "volume-outline": "卷纲",

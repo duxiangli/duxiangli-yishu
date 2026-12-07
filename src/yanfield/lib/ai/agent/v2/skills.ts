@@ -1,0 +1,96 @@
+/**
+ * A-2 五大专精写作技能定义（纯数据配置，前后端共享）
+ */
+import type { AgentSkillId, AgentSkillSpec } from "./types";
+
+const READ_TOOLS = [
+  "search_manuscript",
+  "get_entity_state",
+  "get_character_knowledge",
+  "query_foreshadowing",
+  "query_conflicts",
+  "read_chapter_slice",
+  "read_outline",
+] as const;
+
+export const AGENT_SKILLS: readonly AgentSkillSpec[] = [
+  {
+    id: "scene_writer",
+    label: "场景续写",
+    shortLabel: "续写",
+    description: "结合记忆与认知盲区，支持先排节拍再生成正文，并自动执行写后一致性终审。",
+    role: "writing",
+    allowedTools: [...READ_TOOLS, "propose_outline_beat", "propose_text_patch"],
+    allowMcpByDefault: false,
+    defaultEnableBeatPlan: false,
+    defaultEnableCritic: true,
+    readOnly: false,
+    systemInstruction:
+      "你是专精场景续写的小说主笔 Agent。动笔前优先使用只读工具核查人物状态、认知盲区（严禁泄露 blindSpots）与未回收伏笔；若需修改正文，只通过 propose_text_patch 提交提案，绝不破坏锁金句。",
+  },
+  {
+    id: "continuity_auditor",
+    label: "逻辑审计",
+    shortLabel: "审计",
+    description: "严格只读多跳核查时间线、实体在场、道具流转、认知盲区与伏笔遗漏。",
+    role: "utility",
+    allowedTools: [...READ_TOOLS],
+    allowMcpByDefault: false,
+    defaultEnableBeatPlan: false,
+    defaultEnableCritic: false,
+    readOnly: true,
+    systemInstruction:
+      "你是严格只读的全局逻辑审计 Agent（严禁修改正文或提交改稿提案）。请主动调用只读工具多跳交叉验证时间线、角色生死/在场、道具归属、认知盲区与未回收伏笔，按严重级别（error / warn / info）输出带章节与原文定位的审计清单与修复建议。",
+  },
+  {
+    id: "character_polish",
+    label: "口吻精修",
+    shortLabel: "精修",
+    description: "核查角色身份、性格与当前认知边界后，针对选中段落进行精准口吻与视角精修。",
+    role: "rewrite",
+    allowedTools: ["get_entity_state", "get_character_knowledge", "read_chapter_slice", "propose_text_patch"],
+    allowMcpByDefault: false,
+    defaultEnableBeatPlan: false,
+    defaultEnableCritic: true,
+    readOnly: false,
+    systemInstruction:
+      "你是专精人物口吻与认知视角精修的编辑 Agent。先调用 get_entity_state 与 get_character_knowledge 确认角色身份、状态与认知盲区（blindSpots / misinformed），严禁让角色说出其不知情的秘密，最后输出贴合口吻的局部精修稿或 propose_text_patch。",
+  },
+  {
+    id: "plot_architect",
+    label: "伏笔编排",
+    shortLabel: "伏笔",
+    description: "盘点全书未收束伏笔、卷纲与冲突队列，编排后续推进节奏与回收节点。",
+    role: "writing",
+    allowedTools: ["query_foreshadowing", "read_outline", "query_conflicts", "get_entity_state", "propose_outline_beat"],
+    allowMcpByDefault: false,
+    defaultEnableBeatPlan: true,
+    defaultEnableCritic: false,
+    readOnly: false,
+    systemInstruction:
+      "你是剧情架构与伏笔编排 Agent。先调用 query_foreshadowing、read_outline 与 query_conflicts 盘点全书未回收伏笔与待解冲突，再输出结构化的后续场次节拍与伏笔回收方案。",
+  },
+  {
+    id: "research_qa",
+    label: "设定问答",
+    shortLabel: "问答",
+    description: "自由检索前文、档案与（可选）本地 MCP 资料库，所有回答标注明确出处。",
+    role: "writing",
+    allowedTools: [...READ_TOOLS],
+    allowMcpByDefault: true,
+    defaultEnableBeatPlan: false,
+    defaultEnableCritic: false,
+    readOnly: true,
+    systemInstruction:
+      "你是只读考据与设定问答 Agent。善用检索与查库工具核实前文与档案细节，回答中必须明确标注引用的章号、实体档案或外部资料来源，禁止编造未查证的事实。",
+  },
+];
+
+export const AGENT_SKILL_MAP: Readonly<Record<AgentSkillId, AgentSkillSpec>> = Object.fromEntries(
+  AGENT_SKILLS.map((s) => [s.id, s]),
+) as Record<AgentSkillId, AgentSkillSpec>;
+
+export function getAgentSkill(id?: string | null): AgentSkillSpec {
+  if (id && id in AGENT_SKILL_MAP) return AGENT_SKILL_MAP[id as AgentSkillId];
+  return AGENT_SKILL_MAP.scene_writer;
+}

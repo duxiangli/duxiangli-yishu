@@ -26,6 +26,18 @@ export const POST=handle(async request=>{
     mode:z.enum(["character_epistemic_rewrite","local_rewrite"]).optional(),
     allowConflictBacklogOverride:z.boolean().optional(),
     profileId:z.string().trim().min(1).max(80).optional(),
+    skill:z.enum(["scene_writer","continuity_auditor","character_polish","plot_architect","research_qa"]).optional(),
+    enableBeatPlan:z.boolean().optional(),
+    approvedBeats:z.array(z.object({
+      order:z.number().int().min(1),
+      goal:z.string().min(1).max(300),
+      participants:z.array(z.string().max(60)).default([]),
+      conflict:z.string().min(1).max(300),
+      epistemicGuardrails:z.array(z.string().max(200)).default([]),
+    })).max(12).optional(),
+    enableCritic:z.boolean().optional(),
+    maxSteps:z.number().int().min(1).max(10).optional(),
+    allowMcp:z.boolean().optional(),
     memes:z.object({
       ids:z.array(z.string().min(1)).min(1).max(20),
       intensity:z.enum(["light","medium","heavy"]).optional(),

@@ -20,8 +20,8 @@ function normalizeOpenAiBase(raw: string): string {
   return `${trimmed}/v1`;
 }
 
-function buildMessages(req: UnifiedCompletionRequest): Array<{ role: string; content: string }> {
-  const out: Array<{ role: string; content: string }> = [];
+function buildMessages(req: UnifiedCompletionRequest): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
   if (req.systemStaticPrefix?.trim()) {
     out.push({ role: "system", content: req.systemStaticPrefix });
   }
@@ -29,7 +29,28 @@ function buildMessages(req: UnifiedCompletionRequest): Array<{ role: string; con
     out.push({ role: "system", content: req.systemDynamicSuffix });
   }
   for (const m of req.messages) {
-    out.push({ role: m.role, content: m.content });
+    if (m.role === "tool") {
+      out.push({
+        role: "tool",
+        tool_call_id: m.toolCallId || "call_0",
+        content: m.content,
+      });
+    } else if (m.role === "assistant" && m.toolCalls?.length) {
+      out.push({
+        role: "assistant",
+        content: m.content || null,
+        tool_calls: m.toolCalls.map((c) => ({
+          id: c.id,
+          type: "function",
+          function: {
+            name: c.name,
+            arguments: JSON.stringify(c.arguments ?? {}),
+          },
+        })),
+      });
+    } else {
+      out.push({ role: m.role, content: m.content });
+    }
   }
   return out;
 }
@@ -118,6 +139,22 @@ export const openAiChatAdapter: ProviderAdapter = {
       body.response_format = { type: "json_object" };
     }
 
+    if (request.tools?.length && request.toolChoice !== "none") {
+      body.tools = request.tools.map((t) => ({
+        type: "function",
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+        },
+      }));
+      if (request.toolChoice && typeof request.toolChoice === "object") {
+        body.tool_choice = { type: "function", function: { name: request.toolChoice.name } };
+      } else {
+        body.tool_choice = request.toolChoice ?? "auto";
+      }
+    }
+
     const res = await fetch(endpoint, {
       method: "POST",
       headers,
@@ -137,6 +174,7 @@ export const openAiChatAdapter: ProviderAdapter = {
     }
 
     let finishReason: string | undefined;
+    const toolAcc = new Map<number, { id: string; name: string; argsRaw: string }>();
     for await (const chunk of readSseJson(res, request.signal)) {
       const choices = Array.isArray(chunk.choices) ? (chunk.choices as Array<Record<string, unknown>>) : [];
       for (const choice of choices) {
@@ -154,6 +192,19 @@ export const openAiChatAdapter: ProviderAdapter = {
         if (reasoning) yield { type: "reasoning_delta", text: reasoning };
         if (typeof delta.content === "string" && delta.content) {
           yield { type: "text_delta", text: delta.content };
+        }
+        if (Array.isArray(delta.tool_calls)) {
+          for (const rawTc of delta.tool_calls as Array<Record<string, unknown>>) {
+            const idx = typeof rawTc.index === "number" ? rawTc.index : 0;
+            const cur = toolAcc.get(idx) ?? { id: `call_${idx}`, name: "", argsRaw: "" };
+            if (typeof rawTc.id === "string" && rawTc.id) cur.id = rawTc.id;
+            const fn = rawTc.function as Record<string, unknown> | undefined;
+            if (fn) {
+              if (typeof fn.name === "string" && fn.name) cur.name += fn.name;
+              if (typeof fn.arguments === "string") cur.argsRaw += fn.arguments;
+            }
+            toolAcc.set(idx, cur);
+          }
         }
       }
 
@@ -176,6 +227,18 @@ export const openAiChatAdapter: ProviderAdapter = {
             typeof compDetails?.reasoning_tokens === "number" ? compDetails.reasoning_tokens : undefined,
         };
       }
+    }
+
+    for (const tc of [...toolAcc.entries()].sort((a, b) => a[0] - b[0]).map((e) => e[1])) {
+      if (!tc.name) continue;
+      let parsedArgs: Record<string, unknown> = {};
+      try {
+        const obj = JSON.parse(tc.argsRaw || "{}");
+        if (obj && typeof obj === "object" && !Array.isArray(obj)) parsedArgs = obj as Record<string, unknown>;
+      } catch {
+        /* fallback empty args */
+      }
+      yield { type: "tool_call", id: tc.id, name: tc.name, arguments: parsedArgs };
     }
 
     yield { type: "done", finishReason };

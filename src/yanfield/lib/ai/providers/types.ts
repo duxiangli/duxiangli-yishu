@@ -17,6 +17,8 @@ export type StructuredOutputMode = "json_schema" | "json_object" | "prompt_only"
 
 export type PromptCachingMode = "none" | "implicit_prefix" | "anthropic_ephemeral";
 
+export type ToolCallingMode = "native" | "prompt_fallback" | "none";
+
 export interface ModelCapabilities {
   streaming: boolean;
   structuredOutput: StructuredOutputMode;
@@ -24,6 +26,7 @@ export interface ModelCapabilities {
   reasoning: boolean;
   vision: boolean;
   customHeaders?: boolean;
+  toolCalling?: ToolCallingMode;
 }
 
 export interface ModelProfile {
@@ -54,9 +57,26 @@ export interface AiProfilesStatePublic {
   roleAssignments: RoleAssignments;
 }
 
+export interface UnifiedToolDefinition {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface UnifiedToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+export type UnifiedToolChoice = "auto" | "none" | { name: string };
+
 export interface UnifiedMessage {
-  role: "system" | "user" | "assistant";
+  role: "system" | "user" | "assistant" | "tool";
   content: string;
+  toolCalls?: UnifiedToolCall[];
+  toolCallId?: string;
+  toolName?: string;
 }
 
 export interface UnifiedResponseFormat {
@@ -75,12 +95,15 @@ export interface UnifiedCompletionRequest {
   maxOutputTokens?: number;
   responseFormat?: UnifiedResponseFormat;
   reasoningEffort?: ReasoningEffort;
+  tools?: UnifiedToolDefinition[];
+  toolChoice?: UnifiedToolChoice;
   signal?: AbortSignal;
 }
 
 export type UnifiedStreamEvent =
   | { type: "text_delta"; text: string }
   | { type: "reasoning_delta"; text: string }
+  | { type: "tool_call"; id: string; name: string; arguments: Record<string, unknown> }
   | {
       type: "usage";
       inputTokens?: number;

@@ -82,12 +82,20 @@ export const openAiResponsesAdapter: ProviderAdapter = {
     };
     if (creds.apiKey.trim()) headers.Authorization = `Bearer ${creds.apiKey.trim()}`;
 
-    const inputItems: Array<{ role: string; content: string }> = [];
+    const inputItems: Array<Record<string, unknown>> = [];
     if (request.systemDynamicSuffix?.trim()) {
       inputItems.push({ role: "developer", content: request.systemDynamicSuffix });
     }
     for (const m of request.messages) {
-      inputItems.push({ role: m.role === "system" ? "developer" : m.role, content: m.content });
+      if (m.role === "tool") {
+        inputItems.push({
+          type: "function_call_output",
+          call_id: m.toolCallId || "call_0",
+          output: m.content,
+        });
+      } else {
+        inputItems.push({ role: m.role === "system" ? "developer" : m.role, content: m.content });
+      }
     }
 
     const body: Record<string, unknown> = {
@@ -121,6 +129,19 @@ export const openAiResponsesAdapter: ProviderAdapter = {
       body.text = { format: { type: "json_object" } };
     }
 
+    if (request.tools?.length && request.toolChoice !== "none") {
+      body.tools = request.tools.map((t) => ({
+        type: "function",
+        name: t.name,
+        description: t.description,
+        parameters: t.parameters,
+      }));
+      body.tool_choice =
+        request.toolChoice && typeof request.toolChoice === "object"
+          ? { type: "function", name: request.toolChoice.name }
+          : (request.toolChoice ?? "auto");
+    }
+
     const res = await fetch(endpoint, {
       method: "POST",
       headers,
@@ -149,6 +170,23 @@ export const openAiResponsesAdapter: ProviderAdapter = {
         && data.delta
       ) {
         yield { type: "reasoning_delta", text: data.delta };
+      } else if (event === "response.output_item.done") {
+        const item = data.item as Record<string, unknown> | undefined;
+        if (item?.type === "function_call" && typeof item.name === "string") {
+          let args: Record<string, unknown> = {};
+          try {
+            const obj = JSON.parse(typeof item.arguments === "string" ? item.arguments : "{}");
+            if (obj && typeof obj === "object" && !Array.isArray(obj)) args = obj as Record<string, unknown>;
+          } catch {
+            /* ignore */
+          }
+          yield {
+            type: "tool_call",
+            id: typeof item.call_id === "string" ? item.call_id : `resp_call_${Date.now()}`,
+            name: item.name,
+            arguments: args,
+          };
+        }
       } else if (event === "response.completed") {
         const resp = (data.response ?? data) as Record<string, unknown>;
         finishReason = typeof resp.status === "string" ? resp.status : "completed";
