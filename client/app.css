@@ -66,6 +66,40 @@
   }
 }
 
+/* Windows 桌面端融合单顶栏（titleBarOverlay）：仅在桌面端注入 data-desktop-titlebar="overlay" 时生效，纯浏览器独立版零影响 */
+:host-context(html[data-desktop-titlebar="overlay"]) .yf-editor-header {
+  -webkit-app-region: drag;
+  user-select: none;
+  padding-right: max(144px, calc(100vw - env(titlebar-area-width, 100vw) + 12px));
+}
+
+:host-context(html[data-desktop-titlebar="overlay"]) .yf-desktop-titlebar-row {
+  -webkit-app-region: drag;
+  user-select: none;
+  padding-right: max(144px, calc(100vw - env(titlebar-area-width, 100vw) + 12px));
+}
+
+:host-context(html[data-desktop-titlebar="overlay"]) :is(.yf-editor-header, .yf-desktop-titlebar-row) :is(button, a, input, select, textarea, [role="button"], [data-no-drag="true"]) {
+  -webkit-app-region: no-drag;
+}
+
+:host-context(html[data-desktop-titlebar="overlay"]) .yf-library-drag {
+  display: block;
+  flex: 0 0 44px;
+  height: 44px;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+:host-context(html[data-desktop-titlebar="overlay"]) .yf-library-body {
+  padding-top: 0.75rem;
+}
+
+/* 防止全屏浮层/模态框的右上角关闭按钮落入原生 140x44 窗口控制按钮热区 */
+:host-context(html[data-desktop-titlebar="overlay"]) .yf-portal > div.fixed.inset-0 {
+  padding-top: max(44px, 0.75rem);
+}
+
 .yf-app .h-dvh {
   height: 100% !important;
   max-height: 100%;

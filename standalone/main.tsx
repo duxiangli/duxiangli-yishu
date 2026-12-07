@@ -48,6 +48,15 @@ function StandaloneDesk() {
     const portal = document.createElement("div")
     portal.className = "yf-portal"
     shadow.append(style, mount, portal)
+    const desktopBridge = (
+      window as Window & {
+        yanfieldDesktop?: { desktopTitlebarMode?: "overlay" | "native" }
+      }
+    ).yanfieldDesktop
+    const isOverlay = desktopBridge?.desktopTitlebarMode === "overlay"
+    if (isOverlay) {
+      document.documentElement.dataset.desktopTitlebar = "overlay"
+    }
     setThemeRoots([host, mount, portal])
     setYanfieldPortal(portal)
     applyTheme(getStoredTheme(), false)
@@ -64,6 +73,9 @@ function StandaloneDesk() {
     }
     return () => {
       media.removeEventListener("change", syncTheme)
+      if (isOverlay) {
+        delete document.documentElement.dataset.desktopTitlebar
+      }
       root?.unmount()
       setYanfieldPortal(null)
       setThemeRoots([])

@@ -61,7 +61,15 @@ try {
   assert.equal(result.autoCheckUpdates, false, "auto update must default off")
   assert.equal(result.autoUpdateSchedulerArmed, false, "default update scheduler must not be armed")
   assert.equal(result.updateCheckCalls, 0, "default startup must not call the updater")
-  console.log(`[yanfield] desktop smoke ok (Electron ${result.electron} / Node ${result.node}, encryption=${result.encryptionAvailable}, codec, staged backup, single-instance lock, portable database/assets, zero silent update checks)`)
+  assert.equal(result.noEnglishMenu, true, "native English File/Edit/View/Help menu must be removed")
+  assert.equal(result.editShortcutsPresent, true, "edit shortcuts must remain registered")
+  assert.equal(result.menuBarHiddenOnWin, true, "Windows menu bar must remain hidden")
+  assert.equal(result.titlebarOverlayIpc, true, "titleBarOverlay IPC must validate and apply light/dark themes")
+  assert.equal(result.titlebarAttrMatch, true, "data-desktop-titlebar=overlay must be set on win32")
+  assert.equal(result.headerClearance1440, true, "editor header buttons must clear right 138px window controls at 1440px")
+  assert.equal(result.headerClearance960, true, "editor header buttons must clear right 138px window controls at 960px")
+  assert.equal(result.titlebarConsoleErrors, 0, "zero console errors during desktop titlebar smoke")
+  console.log(`[yanfield] desktop smoke ok (Electron ${result.electron} / Node ${result.node}, encryption=${result.encryptionAvailable}, titleBarOverlay=ok, clearance 960/1440=ok, zero silent update checks)`)
 } catch (error) {
   failed = true
   console.error("[yanfield] desktop smoke FAILED:", error.message)

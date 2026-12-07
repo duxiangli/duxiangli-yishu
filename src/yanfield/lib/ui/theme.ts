@@ -90,6 +90,49 @@ export function applyUiFont(mode: UiFont, persist = true): void {
   }
 }
 
+function cssColorToHex(raw: string, fallback: string): string {
+  const s = raw.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s.toLowerCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+    return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`.toLowerCase();
+  }
+  const m = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (m) {
+    const hex = [m[1], m[2], m[3]]
+      .map((n) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, "0"))
+      .join("");
+    return `#${hex}`;
+  }
+  return fallback;
+}
+
+export function syncDesktopTitleBarOverlay(resolved?: "light" | "dark"): void {
+  if (typeof window === "undefined") return;
+  const bridge = (
+    window as Window & {
+      yanfieldDesktop?: {
+        desktopTitlebarMode?: "overlay" | "native";
+        setTitleBarOverlay?: (opts: { color: string; symbolColor: string; height?: number }) => Promise<unknown>;
+      };
+    }
+  ).yanfieldDesktop;
+  if (bridge?.desktopTitlebarMode !== "overlay" || typeof bridge.setTitleBarOverlay !== "function") return;
+  const theme = resolved ?? readSurfaceTheme();
+  const fallbackBg = theme === "dark" ? "#1b1e23" : "#fbf8f1";
+  const fallbackFg = theme === "dark" ? "#f2ede2" : "#201d18";
+  let color = fallbackBg;
+  let symbolColor = fallbackFg;
+  try {
+    const sampleNode = themeRoots[1] ?? themeRoots[0] ?? document.documentElement;
+    const style = window.getComputedStyle(sampleNode);
+    color = cssColorToHex(style.getPropertyValue("--surface"), fallbackBg);
+    symbolColor = cssColorToHex(style.getPropertyValue("--ink"), fallbackFg);
+  } catch {
+    /* use fallback */
+  }
+  void bridge.setTitleBarOverlay({ color, symbolColor, height: 44 }).catch(() => undefined);
+}
+
 export function applyTheme(mode: ThemeMode, persist = true): void {
   if (typeof document === "undefined") return;
   const resolved = resolveTheme(mode);
@@ -98,6 +141,7 @@ export function applyTheme(mode: ThemeMode, persist = true): void {
     element.dataset.theme = resolved;
     element.style.colorScheme = resolved;
   }
+  syncDesktopTitleBarOverlay(resolved);
   if (persist) {
     try {
       window.localStorage.setItem(THEME_KEY, mode);

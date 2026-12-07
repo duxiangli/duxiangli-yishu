@@ -125,6 +125,27 @@ function trustedIpcSender(event: { senderFrame?: { url: string } | null }): bool
   try { return new URL(event.senderFrame.url).origin === new URL(server.url).origin } catch { return false }
 }
 
+const TITLEBAR_OVERLAY_DEFAULT_HEIGHT = 44
+const TITLEBAR_HEX_RE = /^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$/
+
+function validateTitleBarOverlayOptions(raw: unknown): { color: string; symbolColor: string; height?: number } | null {
+  if (!raw || typeof raw !== "object") return null
+  const obj = raw as Record<string, unknown>
+  if (typeof obj.color !== "string" || !TITLEBAR_HEX_RE.test(obj.color)) return null
+  if (typeof obj.symbolColor !== "string" || !TITLEBAR_HEX_RE.test(obj.symbolColor)) return null
+  let height: number | undefined
+  if (obj.height !== undefined) {
+    if (typeof obj.height !== "number" || !Number.isInteger(obj.height) || obj.height < 32 || obj.height > 56) {
+      return null
+    }
+    height = obj.height
+  }
+  return { color: obj.color, symbolColor: obj.symbolColor, ...(height !== undefined ? { height } : {}) }
+}
+
+let titleBarOverlayCalls = 0
+let lastTitleBarOverlay: { color: string; symbolColor: string; height: number } | null = null
+
 function registerDesktopIpc(): void {
   ipcMain.handle("yanfield:get-info", (event) => {
     if (!trustedIpcSender(event)) return null
@@ -132,10 +153,31 @@ function registerDesktopIpc(): void {
       portable: portableEnabled(),
       version: app.getVersion(),
       platform: process.platform,
+      desktopTitlebarMode: process.platform === "win32" ? "overlay" : "native",
       autoCheckUpdates: getUpdatePreferences().autoCheckUpdates,
       autoUpdateSchedulerArmed,
       updateCheckCalls,
     }
+  })
+  ipcMain.handle("yanfield:set-titlebar-overlay", (event, raw: unknown) => {
+    if (!trustedIpcSender(event)) return { ok: false, error: "untrusted sender" }
+    const validated = validateTitleBarOverlayOptions(raw)
+    if (!validated) return { ok: false, error: "invalid titlebar overlay options" }
+    const nextOverlay = {
+      color: validated.color,
+      symbolColor: validated.symbolColor,
+      height: validated.height ?? lastTitleBarOverlay?.height ?? TITLEBAR_OVERLAY_DEFAULT_HEIGHT,
+    }
+    titleBarOverlayCalls += 1
+    lastTitleBarOverlay = nextOverlay
+    if (process.platform === "win32" && win && !win.isDestroyed() && typeof win.setTitleBarOverlay === "function") {
+      try {
+        win.setTitleBarOverlay(nextOverlay)
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+    return { ok: true, applied: process.platform === "win32", overlay: nextOverlay }
   })
   ipcMain.handle("yanfield:set-auto-check-updates", (event, value: unknown) => {
     if (!trustedIpcSender(event)) return { ok: false, autoCheckUpdates: getUpdatePreferences().autoCheckUpdates, error: "untrusted sender" }
@@ -219,14 +261,27 @@ function handleFileArgs(argv: string[]): void {
 /* ------------------------------ window / tray / menu ------------------------------ */
 
 async function createWindow(url: string, token: string): Promise<void> {
+  const isWinOverlay = process.platform === "win32"
   win = new BrowserWindow({
     width: 1440,
     height: 900,
-    minWidth: 860,
+    minWidth: 960,
     minHeight: 600,
     show: false,
     title: "砚田 Yanfield",
+    backgroundColor: "#f5f1e8",
     icon: path.join(resourcesDir, "icon.png"),
+    ...(isWinOverlay
+      ? {
+          titleBarStyle: "hidden" as const,
+          titleBarOverlay: {
+            color: "#fbf8f1",
+            symbolColor: "#201d18",
+            height: TITLEBAR_OVERLAY_DEFAULT_HEIGHT,
+          },
+          autoHideMenuBar: true,
+        }
+      : {}),
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -234,6 +289,10 @@ async function createWindow(url: string, token: string): Promise<void> {
       preload: path.join(__dirname, "preload.cjs"),
     },
   })
+  if (isWinOverlay) {
+    win.setMenuBarVisibility(false)
+    win.setAutoHideMenuBar(true)
+  }
   win.once("ready-to-show", () => win?.show())
   win.on("close", (event) => {
     if (!quitting) {
@@ -342,10 +401,10 @@ function scheduleAutoUpdateCheck(delayMs: number): void {
 function createMenu(): void {
   const template: Electron.MenuItemConstructorOptions[] = [
     {
-      label: L("文件", "File"),
+      label: "文件",
       submenu: [
         {
-          label: L("打开备份…", "Open backup…"),
+          label: "打开备份…",
           click: () => {
             void dialog.showOpenDialog({
               title: L("打开砚田备份", "Open a Yanfield backup"),
@@ -357,61 +416,41 @@ function createMenu(): void {
           },
         },
         { type: "separator" },
-        { label: L("退出", "Quit"), click: () => { quitting = true; app.quit() } },
+        { label: "退出", accelerator: "CmdOrCtrl+Q", click: () => { quitting = true; app.quit() } },
       ],
     },
     {
-      label: L("编辑", "Edit"),
+      label: "编辑",
       submenu: [
-        { role: "undo", label: L("撤销", "Undo") },
-        { role: "redo", label: L("重做", "Redo") },
+        { role: "undo", label: "撤销" },
+        { role: "redo", label: "重做" },
         { type: "separator" },
-        { role: "cut", label: L("剪切", "Cut") },
-        { role: "copy", label: L("复制", "Copy") },
-        { role: "paste", label: L("粘贴", "Paste") },
-        { role: "selectAll", label: L("全选", "Select all") },
+        { role: "cut", label: "剪切" },
+        { role: "copy", label: "复制" },
+        { role: "paste", label: "粘贴" },
+        { role: "selectAll", label: "全选" },
       ],
     },
     {
-      label: L("视图", "View"),
+      label: "视图",
       submenu: [
-        { role: "reload", label: L("重新加载", "Reload") },
-        { role: "forceReload", label: L("强制重新加载", "Force reload") },
-        ...(app.isPackaged ? [] : [{ role: "toggleDevTools" as const, label: L("开发者工具", "Developer tools") }]),
+        { role: "reload", label: "重新加载" },
+        { role: "forceReload", label: "强制重新加载" },
+        ...(app.isPackaged ? [] : [{ role: "toggleDevTools" as const, label: "开发者工具" }]),
         { type: "separator" },
-        { role: "resetZoom", label: L("实际大小", "Actual size") },
-        { role: "zoomIn", label: L("放大", "Zoom in") },
-        { role: "zoomOut", label: L("缩小", "Zoom out") },
+        { role: "resetZoom", label: "实际大小" },
+        { role: "zoomIn", label: "放大" },
+        { role: "zoomOut", label: "缩小" },
         { type: "separator" },
-        { role: "togglefullscreen", label: L("全屏", "Full screen") },
-      ],
-    },
-    {
-      label: L("帮助", "Help"),
-      submenu: [
-        { label: L("检查更新…", "Check for updates…"), click: () => checkForUpdates(true) },
-        {
-          label: L("使用说明", "Documentation"),
-          click: () => { void shell.openExternal("https://github.com/ZzimaR/dsh-yanfield#readme") },
-        },
-        {
-          label: L("关于砚田", "About Yanfield"),
-          click: () => {
-            dialog.showMessageBox({
-              type: "info",
-              title: L("关于砚田", "About Yanfield"),
-              message: `砚田 Yanfield ${app.getVersion()}`,
-              detail: L(
-                "本地运行的长篇写作台。书稿留在本机，AI 改动由你审阅。\nPolyForm Noncommercial 1.0.0：可自用、修改与分享，不可商用。",
-                "A locally running writing desk for long-form fiction. Manuscripts stay on this machine; you review every AI change.\nPolyForm Noncommercial 1.0.0: personal use, modification, and sharing; no commercial use.",
-              ),
-            })
-          },
-        },
+        { role: "togglefullscreen", label: "全屏" },
       ],
     },
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+  if (process.platform === "win32" && win && !win.isDestroyed()) {
+    win.setMenuBarVisibility(false)
+    win.setAutoHideMenuBar(true)
+  }
 }
 
 /* ------------------------------ smoke mode ------------------------------ */
@@ -481,8 +520,104 @@ async function runSmoke(): Promise<void> {
       await migratePortable(false)
     }
 
+    // D-1 桌面融合单顶栏实窗冒烟校验（菜单栏隐藏、零英文顶层菜单、960px/1440px 按钮不撞右上角控制键、明暗主题 IPC 联动）
+    createMenu()
+    const appMenu = Menu.getApplicationMenu()
+    const topLabels = (appMenu?.items ?? []).map((item) => item.label)
+    const editSub = appMenu?.items.find((item) => item.label === "编辑")?.submenu?.items ?? []
+    const editRoles = editSub.map((i) => i.role).filter(Boolean)
+    results.noEnglishMenu = !topLabels.some((lbl) => /^(?:File|Edit|View|Help)$/i.test(lbl))
+    results.editShortcutsPresent = ["undo", "redo", "cut", "copy", "paste", "selectall"].every((r) =>
+      editRoles.some((role) => String(role).toLowerCase() === r),
+    )
+
+    const smokeNovel = repo.createNovel({ title: "顶栏冒烟书稿" })
+    const smokeCh = repo.createChapter(smokeNovel.id, { title: "第一章", content: "<p>测试正文</p>" })
+    await createWindow(`${server.url}/`, server.token)
+    if (win && !win.isDestroyed()) {
+      const pageErrors: string[] = []
+      win.webContents.on("console-message", (_ev, level, message) => {
+        if (level >= 3) pageErrors.push(message)
+      })
+      await new Promise<void>((resolve) => {
+        if (!win) return resolve()
+        if (!win.webContents.isLoading()) return resolve()
+        win.webContents.once("did-finish-load", () => resolve())
+      })
+      await new Promise((r) => setTimeout(r, 900))
+
+      results.menuBarHiddenOnWin = process.platform !== "win32" || !win.isMenuBarVisible()
+      const overlayCheck = await win.webContents.executeJavaScript(`(async () => {
+        const bridge = window.yanfieldDesktop;
+        const mode = bridge?.desktopTitlebarMode;
+        const attr = document.documentElement.dataset.desktopTitlebar || null;
+        const goodDark = bridge?.setTitleBarOverlay ? await bridge.setTitleBarOverlay({ color: "#1b1e23", symbolColor: "#f2ede2", height: 44 }) : null;
+        const goodLight = bridge?.setTitleBarOverlay ? await bridge.setTitleBarOverlay({ color: "#fbf8f1", symbolColor: "#201d18", height: 44 }) : null;
+        const badColor = bridge?.setTitleBarOverlay ? await bridge.setTitleBarOverlay({ color: "red", symbolColor: "#000000" }) : null;
+        return { mode, attr, goodDarkOk: goodDark?.ok === true, goodLightOk: goodLight?.ok === true, badRejected: badColor?.ok === false };
+      })()`) as { mode: string; attr: string | null; goodDarkOk: boolean; goodLightOk: boolean; badRejected: boolean }
+      results.titlebarOverlayIpc = overlayCheck.goodDarkOk && overlayCheck.goodLightOk && overlayCheck.badRejected
+      results.titlebarAttrMatch = process.platform !== "win32" || (overlayCheck.mode === "overlay" && overlayCheck.attr === "overlay")
+
+      // 关闭首次引导并校验书架页 + 写作台顶栏在 1440px 与 960px 下最右侧按钮不撞右上角 138px 窗口控制区
+      await win.webContents.executeJavaScript(`(() => {
+        const all = (r = document, o = []) => {
+          for (const el of r.querySelectorAll("*")) { o.push(el); if (el.shadowRoot) all(el.shadowRoot, o); }
+          return o;
+        };
+        const skip = all().find((el) => el.tagName === "BUTTON" && /跳过|Skip/i.test(el.textContent || ""));
+        if (skip) skip.click();
+      })()`)
+      await new Promise((r) => setTimeout(r, 600))
+      await win.webContents.executeJavaScript(`(() => {
+        const all = (r = document, o = []) => {
+          for (const el of r.querySelectorAll("*")) { o.push(el); if (el.shadowRoot) all(el.shadowRoot, o); }
+          return o;
+        };
+        const link = all().find((el) => el.tagName === "A" && /顶栏冒烟书稿/.test(el.textContent || ""));
+        if (link) link.click();
+      })()`)
+      await new Promise((r) => setTimeout(r, 600))
+      await win.webContents.executeJavaScript(`(() => {
+        const all = (r = document, o = []) => {
+          for (const el of r.querySelectorAll("*")) { o.push(el); if (el.shadowRoot) all(el.shadowRoot, o); }
+          return o;
+        };
+        const writeBtn = all().find((el) => el.tagName === "A" && /继续写作|Write|开始写作/i.test(el.textContent || ""));
+        if (writeBtn) writeBtn.click();
+      })()`)
+      await new Promise((r) => setTimeout(r, 900))
+      const measureRightmost = async (w: number) => {
+        win?.setContentSize(w, 720)
+        await new Promise((r) => setTimeout(r, 250))
+        return (await win!.webContents.executeJavaScript(`(() => {
+          const all = (r = document, o = []) => {
+            for (const el of r.querySelectorAll("*")) { o.push(el); if (el.shadowRoot) all(el.shadowRoot, o); }
+            return o;
+          };
+          const header = all().find((el) => el.classList && el.classList.contains("yf-editor-header"));
+          if (!header) return { found: false, maxRight: 0, innerWidth: window.innerWidth };
+          const btns = Array.from(header.querySelectorAll("button, a")).filter((b) => b.getBoundingClientRect().width > 0);
+          const maxRight = btns.reduce((m, b) => Math.max(m, b.getBoundingClientRect().right), 0);
+          return { found: true, maxRight: Math.round(maxRight), innerWidth: window.innerWidth, paddingRight: getComputedStyle(header).paddingRight };
+        })()`)) as { found: boolean; maxRight: number; innerWidth: number; paddingRight?: string }
+      }
+      const m1440 = await measureRightmost(1440)
+      const m960 = await measureRightmost(960)
+      results.headerMetrics = { m1440, m960 }
+      results.headerClearance1440 = m1440.found && (process.platform !== "win32" || m1440.maxRight <= m1440.innerWidth - 138)
+      results.headerClearance960 = m960.found && (process.platform !== "win32" || m960.maxRight <= m960.innerWidth - 138)
+      results.titlebarConsoleErrors = pageErrors.length
+      win.destroy()
+      win = null
+    }
+
     ok = Boolean(results.version) && results.codecRoundtrip === true && results.encryptedAtRest === true
       && results.stagedRoundtrip === true && results.secondInstanceBlocked === true
+      && results.noEnglishMenu === true && results.editShortcutsPresent === true
+      && results.menuBarHiddenOnWin === true && results.titlebarOverlayIpc === true
+      && results.titlebarAttrMatch === true && results.headerClearance1440 === true
+      && results.headerClearance960 === true && results.titlebarConsoleErrors === 0
       && (results.portableMigration === undefined || results.portableMigration === true)
       && (results.portableAssets === undefined || results.portableAssets === true)
       && (results.portableDatabaseClean === undefined || results.portableDatabaseClean === true)
