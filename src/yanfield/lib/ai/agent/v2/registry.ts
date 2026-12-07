@@ -9,6 +9,7 @@ import type {
   AgentToolPermission,
   AgentV2ToolDescriptor,
   BeatPlanPayload,
+  MemoryPatchProposal,
   TextPatchProposal,
 } from "./types";
 
@@ -21,6 +22,7 @@ export interface AgentToolExecutionContext {
   signal?: AbortSignal;
   onBeatPlan?: (plan: BeatPlanPayload) => void;
   onTextPatch?: (patch: TextPatchProposal) => void;
+  onMemoryPatch?: (proposal: MemoryPatchProposal) => void;
 }
 
 export interface RegisteredAgentTool<TInput = Record<string, unknown>> {
@@ -57,6 +59,19 @@ export class AgentToolRegistry {
 
   get(name: string): RegisteredAgentTool | undefined {
     return this.tools.get(name);
+  }
+
+  isReadOnlyTool(name: string): boolean {
+    const tool = this.tools.get(name);
+    return Boolean(tool && tool.permission === "read" && !tool.requiresConfirmation);
+  }
+
+  listReadOnlyToolNames(): Set<string> {
+    const set = new Set<string>();
+    for (const tool of this.tools.values()) {
+      if (tool.permission === "read" && !tool.requiresConfirmation) set.add(tool.name);
+    }
+    return set;
   }
 
   listDescriptors(skill?: AgentSkillSpec): AgentV2ToolDescriptor[] {

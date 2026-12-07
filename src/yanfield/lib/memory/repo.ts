@@ -33,9 +33,11 @@ import {
   beginExtraction,
   cascadeDirtyByEntities,
   completeExtractionToPendingReview,
+  DEFAULT_STALE_EXTRACTION_LOCK_TTL_MS,
   failExtractionToDirty,
   markChapterDirty,
   markOverlappingSummariesStale,
+  recoverStaleExtractionLock,
   verifyAndMergeDiff,
   type CompleteExtractionInput,
   type CompleteExtractionResult,
@@ -691,8 +693,22 @@ export function getBookRelevantHooks(
   return queryRelevantHooks(getBookMemoryDb(novelId), targetSeq, castEntityIds);
 }
 
-export function beginBookChapterExtraction(novelId: string, chapterId: string, jobId: string): { seqOrder: number; contentHash: string } {
-  return beginExtraction(getBookMemoryDb(novelId), chapterId, jobId);
+export function beginBookChapterExtraction(
+  novelId: string,
+  chapterId: string,
+  jobId: string,
+  options?: { staleTtlMs?: number; nowMs?: number },
+): { seqOrder: number; contentHash: string } {
+  return beginExtraction(getBookMemoryDb(novelId), chapterId, jobId, options);
+}
+
+export function recoverBookStaleExtractionLock(
+  novelId: string,
+  chapterId: string,
+  staleTtlMs = DEFAULT_STALE_EXTRACTION_LOCK_TTL_MS,
+  nowMs = Date.now(),
+): boolean {
+  return recoverStaleExtractionLock(getBookMemoryDb(novelId), chapterId, staleTtlMs, nowMs);
 }
 
 export function completeBookChapterExtraction(novelId: string, input: CompleteExtractionInput): CompleteExtractionResult {

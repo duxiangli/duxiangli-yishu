@@ -164,7 +164,7 @@ export function ImportDialog({
     if (!preview) return [] as Array<{ title: string; items: Array<{ chapter: ImportPreviewChapter; index: number }> }>;
     const map = new Map<string, Array<{ chapter: ImportPreviewChapter; index: number }>>();
     preview.chapters.forEach((chapter, index) => {
-      const title = chapter.volumeTitle || defaultVolumeTitle.trim() || tr("导入章节");
+      const title = chapter.volumeTitle || defaultVolumeTitle.trim() || tr("第一卷");
       const list = map.get(title);
       if (list) list.push({ chapter, index });
       else map.set(title, [{ chapter, index }]);

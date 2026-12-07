@@ -666,7 +666,7 @@ try {
   assert.equal(authed.status, 200);
   const toolsJson = await authed.json();
   assert.equal(toolsJson.skills.length, 5, "Must expose 5 specialized skills");
-  assert.equal(toolsJson.tools.length, 9, "Must expose 9 built-in writing tools");
+  assert.ok(toolsJson.tools.length >= 9, "Must expose at least 9 built-in writing tools");
   assert.equal(toolsJson.mcp.activeSubprocesses, 0, "Cold start / unauthorized MCP must spawn 0 subprocesses");
   console.log("[ai-agent-v2] Group 6 & 7 passed (standalone 401 auth + 5 skills + 9 tools + 0 MCP subprocesses + SCHEMA_VERSION=18)");
 

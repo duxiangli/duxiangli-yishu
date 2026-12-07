@@ -6,20 +6,29 @@
  * 独立渲染约定：只依赖 lib 层与 components/ui/kit，不 import components/editor。
  */
 import * as React from "react";
-import { X } from "lucide-react";
+import { BookMarked, X } from "lucide-react";
 import { localizedAgentName } from "@/lib/ai/agent-display";
 import { requestAutoReview } from "@/lib/ai/agent/client";
 import { displayAgentReply } from "@/lib/ai/agent/reply";
 import { isChapterOperation, type AgentRequest, type AgentRun } from "@/lib/ai/agent/types";
-import { apiGet, apiPatch, apiPost, notifyDataChanged, streamAiAgent, useApi, useDataChanged } from "@/lib/client/api";
+import { apiGet, apiPatch, apiPost, apiUrl, notifyDataChanged, streamAiAgent, useApi, useDataChanged } from "@/lib/client/api";
 import { textToInsertHtml, useEditorBridge } from "@/lib/editor/bridge";
 import { useT } from "@/lib/i18n";
 import type { AgentId, AiAction, AppSettings, ChatSession, DashboardStats, ProviderConfig } from "@/lib/types";
 import type { AiProfilesStatePublic } from "@/lib/ai/providers/types";
 import { AGENT_SKILLS, getAgentSkill } from "@/lib/ai/agent/v2/skills";
-import type { AgentSkillId, AgentTraceItem, BeatPlanItem, BeatPlanPayload, CriticReport } from "@/lib/ai/agent/v2/types";
+import type {
+  AgentSkillId,
+  AgentTraceItem,
+  BeatPlanItem,
+  BeatPlanPayload,
+  BeatProgressState,
+  CriticReport,
+  MemoryPatchProposal,
+} from "@/lib/ai/agent/v2/types";
 import { AgentTraceCard } from "./AgentTraceCard";
 import { BeatPlanCard } from "./BeatPlanCard";
+import { PlaybookModal } from "./PlaybookModal";
 import { copyText } from "@/lib/ui/clipboard";
 import { cn } from "@/lib/ui/cn";
 import { usePanelBreakpoints } from "@/lib/ui/hooks";
@@ -162,8 +171,15 @@ export function AiPanel({
   const [allowMcp, setAllowMcp] = React.useState(false);
   const [v2Traces, setV2Traces] = React.useState<AgentTraceItem[]>([]);
   const [v2BeatPlan, setV2BeatPlan] = React.useState<BeatPlanPayload | null>(null);
+  const [v2ComposeMode, setV2ComposeMode] = React.useState<"whole_chapter" | "beat_by_beat">("beat_by_beat");
+  const [v2BeatProgress, setV2BeatProgress] = React.useState<BeatProgressState | null>(null);
+  const [v2MemoryPatches, setV2MemoryPatches] = React.useState<MemoryPatchProposal[]>([]);
   const [v2CriticReport, setV2CriticReport] = React.useState<CriticReport | null>(null);
   const [criticRepairUsed, setCriticRepairUsed] = React.useState(false);
+  const [criticRepairing, setCriticRepairing] = React.useState(false);
+  const [playbookOpen, setPlaybookOpen] = React.useState(false);
+  const lastDraftTextRef = React.useRef("");
+  const lastAssistantIdRef = React.useRef<string | null>(null);
   const lastAgentPromptRef = React.useRef("");
   const approvedBeatsRef = React.useRef<BeatPlanItem[] | undefined>(undefined);
   const suppressCriticOnceRef = React.useRef(false);
@@ -422,6 +438,7 @@ export function AiPanel({
           skill: activeSkill,
           enableBeatPlan,
           approvedBeats: approvedBeatsRef.current,
+          composeMode: approvedBeatsRef.current && approvedBeatsRef.current.length >= 2 ? v2ComposeMode : undefined,
           enableCritic: suppressCriticOnceRef.current ? false : enableCritic,
           allowMcp,
         } : {}),
@@ -468,6 +485,8 @@ export function AiPanel({
           }
           if (event.type === "delta") {
             agentReply += event.text;
+            lastDraftTextRef.current = agentReply;
+            lastAssistantIdRef.current = assistantId;
             chat.patchExchange(assistantId, { agentReply });
           }
           if (event.type === "tool_call_start") {
@@ -479,6 +498,7 @@ export function AiPanel({
                 toolName: event.name,
                 argsSummary: event.argsSummary,
                 status: "running",
+                ...(event.parallelGroupId ? { parallelGroupId: event.parallelGroupId } : {}),
               },
             ]);
           }
@@ -492,6 +512,7 @@ export function AiPanel({
                       resultSummary: event.summary,
                       durationMs: event.durationMs,
                       status: event.ok ? "done" : "error",
+                      ...(event.parallelGroupId ? { parallelGroupId: event.parallelGroupId } : {}),
                     }
                   : item,
               ),
@@ -499,6 +520,17 @@ export function AiPanel({
           }
           if (event.type === "beat_plan") {
             setV2BeatPlan(event.plan);
+          }
+          if (event.type === "beat_progress") {
+            setV2BeatProgress({
+              beatIndex: event.beatIndex,
+              totalBeats: event.totalBeats,
+              status: event.status,
+              tier1IssuesCount: event.tier1IssuesCount,
+            });
+          }
+          if (event.type === "memory_patch_proposal") {
+            setV2MemoryPatches((prev) => [...prev, event.proposal]);
           }
           if (event.type === "critic_report") {
             setV2CriticReport(event.report);
@@ -834,30 +866,86 @@ export function AiPanel({
             </span>
           </div>
         ) : null}
-        {v2Traces.length > 0 || v2CriticReport ? (
+        {v2Traces.length > 0 || v2CriticReport || v2MemoryPatches.length > 0 ? (
           <div className="mb-1.5 px-2.5">
             <AgentTraceCard
               traces={v2Traces}
               criticReport={v2CriticReport}
-              repairing={chat.streaming}
+              memoryPatches={v2MemoryPatches}
+              repairing={chat.streaming || criticRepairing}
+              repairDone={criticRepairUsed}
               onDismissCritic={() => setV2CriticReport(null)}
               onAutoRepair={
                 criticRepairUsed
                   ? undefined
                   : (report) => {
-                      const repairHints = report.issues
-                        .map((iss, idx) => `${idx + 1}. ${iss.reason}（${iss.fixHint}）`)
-                        .join("\n");
+                      const draftText = lastDraftTextRef.current.trim();
+                      if (!draftText || !novelId || criticRepairing) return;
                       setCriticRepairUsed(true);
-                      setV2CriticReport(null);
-                      setV2Traces([]);
-                      approvedBeatsRef.current = undefined;
-                      suppressCriticOnceRef.current = true;
-                      void sendAgent(
-                        `请仅针对以下自检高危冲突做一轮局部定向修复，不改动其他段落与锁金句：\n${repairHints}`,
-                      ).finally(() => {
-                        suppressCriticOnceRef.current = false;
-                      });
+                      setCriticRepairing(true);
+                      void (async () => {
+                        try {
+                          const res = await fetch(apiUrl("/api/ai/agent"), {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              action: "critic_repair",
+                              bookId: novelId,
+                              chapterId: chapterId ?? null,
+                              draftText,
+                              criticReport: report,
+                              repairRound: 1,
+                              profileId: activeGatewayProfile?.id,
+                            }),
+                          });
+                          if (!res.ok || !res.body) {
+                            const errJson = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+                            throw new Error(errJson?.error?.message || `HTTP ${res.status}`);
+                          }
+                          const reader = res.body.getReader();
+                          const decoder = new TextDecoder();
+                          let buf = "";
+                          let repairedText = "";
+                          while (true) {
+                            const { value, done } = await reader.read();
+                            if (done) break;
+                            buf += decoder.decode(value, { stream: true });
+                            let sep = buf.indexOf("\n\n");
+                            while (sep >= 0) {
+                              const frame = buf.slice(0, sep);
+                              buf = buf.slice(sep + 2);
+                              for (const line of frame.split("\n")) {
+                                if (!line.startsWith("data:")) continue;
+                                const payload = line.slice(5).trim();
+                                if (!payload || payload === "[DONE]") continue;
+                                try {
+                                  const ev = JSON.parse(payload) as { type?: string; text?: string; report?: CriticReport };
+                                  if (ev.type === "delta" && ev.text) {
+                                    repairedText += ev.text;
+                                    lastDraftTextRef.current = repairedText;
+                                    if (lastAssistantIdRef.current) {
+                                      chat.patchExchange(lastAssistantIdRef.current, { agentReply: repairedText });
+                                    }
+                                  } else if (ev.type === "critic_report" && ev.report) {
+                                    setV2CriticReport(ev.report);
+                                  }
+                                } catch {
+                                  /* ignore non-JSON frame */
+                                }
+                              }
+                              sep = buf.indexOf("\n\n");
+                            }
+                          }
+                        } catch (error) {
+                          toast({
+                            title: tr("定向自修失败"),
+                            description: error instanceof Error ? error.message : String(error),
+                            tone: "error",
+                          });
+                        } finally {
+                          setCriticRepairing(false);
+                        }
+                      })();
                     }
               }
             />
@@ -868,11 +956,19 @@ export function AiPanel({
             <BeatPlanCard
               plan={v2BeatPlan}
               busy={chat.streaming}
-              onCancel={() => setV2BeatPlan(null)}
+              composeMode={v2ComposeMode}
+              onComposeModeChange={setV2ComposeMode}
+              beatProgress={v2BeatProgress}
+              onCancel={() => {
+                setV2BeatPlan(null);
+                setV2BeatProgress(null);
+              }}
               onApprove={(beats) => {
                 setV2BeatPlan(null);
                 setV2Traces([]);
                 setV2CriticReport(null);
+                setV2MemoryPatches([]);
+                setV2BeatProgress(null);
                 approvedBeatsRef.current = beats;
                 const prompt = lastAgentPromptRef.current || tr("按已确认场次节拍生成正文");
                 void sendAgent(prompt).finally(() => {
@@ -880,6 +976,14 @@ export function AiPanel({
                 });
               }}
             />
+          </div>
+        ) : null}
+        {!v2BeatPlan && v2BeatProgress && v2BeatProgress.status === "running" ? (
+          <div className="mb-1.5 px-2.5 text-[10.5px] text-accent">
+            {tr("逐拍精写进度：第 {current}/{total} 拍", {
+              current: v2BeatProgress.beatIndex,
+              total: v2BeatProgress.totalBeats,
+            })}
           </div>
         ) : null}
         {/* A-2 顶部紧凑技能切换胶囊与阶段开关 */}
@@ -934,8 +1038,21 @@ export function AiPanel({
               />
               <span>{tr("允许 MCP")}</span>
             </label>
+            {novelId ? (
+              <button
+                type="button"
+                onClick={() => setPlaybookOpen(true)}
+                className="inline-flex items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] text-ink-2 hover:border-accent/40 hover:text-accent"
+              >
+                <BookMarked className="size-2.5" />
+                <span>{tr("编审铁律")}</span>
+              </button>
+            ) : null}
           </div>
         </div>
+        {novelId ? (
+          <PlaybookModal open={playbookOpen} novelId={novelId} onClose={() => setPlaybookOpen(false)} />
+        ) : null}
         {enabledProfiles.length > 0 && activeGatewayProfile ? (
           <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5 px-2.5 pt-1 text-[10.5px] text-ink-3">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
