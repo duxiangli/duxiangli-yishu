@@ -92,6 +92,10 @@ export interface AgentRun {
   incomplete?: number;
   stoppedOnValidation?: boolean;
   answering?: boolean;
+  /** Agent 3.0 技能标识（用于区分正文写作与只读审计/规划报告） */
+  skillId?: string;
+  /** 是否为只读技能（审计/考据等，禁止直接覆盖正文） */
+  readOnlySkill?: boolean;
   references: AgentReference[]; usage: AiUsage; model: string; provider: string;
   preview: string; createdAt: string; updatedAt: string;
 }

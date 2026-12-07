@@ -899,4 +899,8 @@ export const ai: Record<string, TranslateValue> = {
   "原文（修改前）": "Original (Before)",
   "修订稿（修改后）": "Revised (After)",
   "整篇替换为修订稿": "Replace All with Revised",
+  "已复制报告内容": "Report copied",
+  "复制报告": "Copy report",
+  "当前为只读诊断 / 规划报告，不会覆盖正文": "Read-only diagnostic / planning report; does not overwrite prose",
+  "提示：修订稿（{after} 字）远少于当前原文（{before} 字）。若只需修改局部段落，建议先在编辑器中选中目标段落再打开上下对照，避免误删其余章节正文。": "Note: The revised draft ({after} words) is much shorter than the current chapter ({before} words). Select only the target passage in the editor before comparing to avoid deleting the rest of the chapter.",
 }

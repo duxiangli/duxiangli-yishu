@@ -194,6 +194,10 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
     )
 
     if (useAgentV2 && activeGatewayProfile) {
+      const skillSpec = getAgentSkill(request.skill)
+      run.skillId = skillSpec.id
+      run.readOnlySkill = skillSpec.readOnly
+      let receivedV2Text = false
       const zoneAPrefix = memoryContext?.zones?.A.content?.trim() || undefined
       const dynamicSystemContext = [
         memoryContext?.systemConstraintBlock,
@@ -229,7 +233,13 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
         if (ev.type === "reasoning_delta") {
           yield { type: "reasoning", text: ev.text }
         } else if (ev.type === "text_delta") {
-          run.summary += ev.text
+          if (!receivedV2Text) {
+            receivedV2Text = true
+            run.summary = ev.text
+            run.answering = true
+          } else {
+            run.summary += ev.text
+          }
           checkpoint()
           yield { type: "delta", text: ev.text }
         } else if (ev.type === "usage") {
@@ -254,6 +264,9 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
         ) {
           yield ev
         }
+      }
+      if (!receivedV2Text && run.summary === "正在理解任务") {
+        run.summary = ""
       }
       run.status = "complete"
     } else {
@@ -284,6 +297,7 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
           : []),
       ]
 
+      let receivedGatewayText = false
       for await (const ev of streamUnifiedCompletion(
         activeTaskRole,
         {
@@ -301,7 +315,13 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
           // 思考流严格隔离，绝不混入 run.summary 或待插入正文
           yield { type: "reasoning", text: ev.text }
         } else if (ev.type === "text_delta") {
-          run.summary += ev.text
+          if (!receivedGatewayText) {
+            receivedGatewayText = true
+            run.summary = ev.text
+            run.answering = true
+          } else {
+            run.summary += ev.text
+          }
           checkpoint()
           yield { type: "delta", text: ev.text }
         } else if (ev.type === "usage") {
@@ -315,6 +335,9 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
           }
           checkpoint()
         }
+      }
+      if (!receivedGatewayText && run.summary === "正在理解任务") {
+        run.summary = ""
       }
       run.status = "complete"
     } else if (target.provider.kind === "demo") {

@@ -184,6 +184,19 @@ export function DiffReview({
     </div>
   );
 
+  const shrinkWarning =
+    beforeWords >= 300 && afterWords > 0 && afterWords < beforeWords * 0.35 ? (
+      <div
+        role="status"
+        className="rounded-md border border-gold/30 bg-gold-soft/40 px-3 py-2 text-[11.5px] leading-relaxed text-ink-2"
+      >
+        {tr(
+          "提示：修订稿（{after} 字）远少于当前原文（{before} 字）。若只需修改局部段落，建议先在编辑器中选中目标段落再打开上下对照，避免误删其余章节正文。",
+          { after: afterWords, before: beforeWords },
+        )}
+      </div>
+    ) : null;
+
   const blocks =
     viewMode === "stacked" ? stackedView :
     diff.items.length === 0 ? (
@@ -219,6 +232,7 @@ export function DiffReview({
           ) : null}
         </div>
         {summary}
+        {shrinkWarning}
         <div className="mt-2">{blocks}</div>
         {readOnly || !onApply ? null : (
           <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
@@ -276,6 +290,7 @@ export function DiffReview({
     >
       <div className="flex flex-col gap-3">
         {summary}
+        {shrinkWarning}
         {blocks}
       </div>
     </Dialog>

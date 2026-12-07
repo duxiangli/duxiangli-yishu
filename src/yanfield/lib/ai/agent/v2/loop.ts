@@ -201,6 +201,7 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
     // 动态系统后缀（绝不污染 Zone A systemStaticPrefix！）
     const dynamicParts: string[] = [
       skill.systemInstruction,
+      "【输出规范】请高效合并只读查证（尽量并发调用），不要在调用工具前输出长篇过程旁白；查证完成后一次性输出用户要求的完整最终结果。",
       input.dynamicSystemContext?.trim() || "",
     ];
     if (beatModeActive) {
@@ -244,6 +245,14 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
       const stepToolCalls: UnifiedToolCall[] = [];
       let stepText = "";
 
+      if (isFinalWrapUp && step > 1) {
+        messages.push({
+          role: "user",
+          content:
+            "【系统收口指令】本轮工具查证步数已达上限，工具已关闭。请立刻停止继续查证，不要再输出“继续读取/继续核对/继续查证”等过程性语句，直接基于以上已查证到的全部资料，完整输出用户要求的最终结果。",
+        });
+      }
+
       for await (const ev of streamUnifiedCompletion(
         skill.role,
         {
@@ -262,7 +271,10 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
           yield { type: "reasoning_delta", text: ev.text };
         } else if (ev.type === "text_delta") {
           stepText += ev.text;
-          yield { type: "text_delta", text: ev.text };
+          // 仅在最终收口步（工具已关闭）实时透传正文流；中间步骤先缓冲，防止工具调用前旁白污染最终结果
+          if (isFinalWrapUp) {
+            yield { type: "text_delta", text: ev.text };
+          }
         } else if (ev.type === "tool_call") {
           stepToolCalls.push({ id: ev.id, name: ev.name, arguments: ev.arguments });
         } else if (ev.type === "usage") {
@@ -270,10 +282,17 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
         }
       }
 
-      if (stepText) finalDraftText += stepText;
-
       if (stepToolCalls.length === 0 || isFinalWrapUp) {
+        if (!isFinalWrapUp && stepText) {
+          yield { type: "text_delta", text: stepText };
+        }
+        finalDraftText = stepText;
         break;
+      }
+
+      // 中间工具调用步骤产生的过程说明（如“我先并行调取…”）只归入思考流，绝不污染最终正文/报告
+      if (stepText.trim()) {
+        yield { type: "reasoning_delta", text: `${stepText.trim()}\n` };
       }
 
       messages.push({

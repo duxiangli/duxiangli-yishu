@@ -414,7 +414,37 @@ export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,
       </details>)}
       <button type="button" className="mt-2 text-accent underline" onClick={async()=>{try{await copyText(JSON.stringify({runId:run.id,errorCode:run.errorCode,model:run.model,provider:run.provider,diagnostics:run.diagnostics},null,2));toast({title:tr("已复制调试信息"),tone:"success"});}catch{toast({title:tr("复制失败，请手动选中调试详情"),tone:"error"});}}}>{tr("复制调试信息")}</button>
     </details>:null}
-    {settled && discussion && reply.trim().length > 0 ? (
+    {settled && discussion && reply.trim().length > 0 ? (() => {
+      const nonProseSkill =
+        Boolean(run.readOnlySkill) ||
+        run.skillId === "continuity_auditor" ||
+        run.skillId === "research_qa" ||
+        run.skillId === "plot_architect";
+      if (nonProseSkill) {
+        return (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-line/60 pt-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={disabled || busy}
+              onClick={async () => {
+                try {
+                  await copyText(reply);
+                  toast({ title: tr("已复制报告内容"), tone: "success" });
+                } catch {
+                  toast({ title: tr("复制失败"), tone: "error" });
+                }
+              }}
+            >
+              {tr("复制报告")}
+            </Button>
+            <span className="text-[11px] text-ink-4">
+              {tr("当前为只读诊断 / 规划报告，不会覆盖正文")}
+            </span>
+          </div>
+        );
+      }
+      return (
       <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-line/60 pt-2">
         {bridge ? (
           <>
@@ -490,7 +520,8 @@ export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,
           <span className="text-[11px] text-ink-3">{tr("打开章节编辑器后可直接一键应用到正文")}</span>
         )}
       </div>
-    ) : null}
+      );
+    })() : null}
     {settled && !discussion && showBatchApply?<div className="mt-2 flex flex-wrap items-center gap-2">
       {pending.length?<Button variant="primary" size="sm" className="min-h-9 flex-1 justify-center shadow-none" loading={busy} disabled={disabled||!selected.length||selected.some(c=>fields[c.id]?.length===0)} onClick={()=>applySelection(selected)}>{tr("应用选中的 {count} 项",{count:selected.length})}{selected.some(c=>c.op==="delete")?tr("（含删除 {count}）",{count:selected.filter(c=>c.op==="delete").length}):""}</Button>:null}
       {onContinue && ordinaryPending?<button type="button" className="text-[11px] text-ink-3 hover:text-accent" disabled={busy||disabled} onClick={()=>onContinue(tr("请基于这份候选继续修改："), runId)}>{tr("继续修改")}</button>:null}
