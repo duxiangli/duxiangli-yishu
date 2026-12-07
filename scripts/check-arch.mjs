@@ -87,6 +87,14 @@ const FORBIDDEN_BROWSER_MODULES = new Set([
 ]);
 const FORBIDDEN_BROWSER_FILES = new Set([
   path.join(yanfieldRoot, "lib", "db", "index.ts"),
+  path.join(yanfieldRoot, "lib", "ai", "providers", "anthropic.ts"),
+  path.join(yanfieldRoot, "lib", "ai", "providers", "gemini.ts"),
+  path.join(yanfieldRoot, "lib", "ai", "providers", "ollama.ts"),
+  path.join(yanfieldRoot, "lib", "ai", "providers", "openai-chat.ts"),
+  path.join(yanfieldRoot, "lib", "ai", "providers", "openai-responses.ts"),
+  path.join(yanfieldRoot, "lib", "ai", "providers", "router.ts"),
+  path.join(yanfieldRoot, "lib", "ai", "providers", "security.ts"),
+  path.join(yanfieldRoot, "lib", "ai", "providers", "store.ts"),
   path.join(yanfieldRoot, "lib", "memory", "aliases.ts"),
   path.join(yanfieldRoot, "lib", "memory", "arc-compactor.ts"),
   path.join(yanfieldRoot, "lib", "memory", "conflicts.ts"),

@@ -10,6 +10,8 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { resolveTarget } from "@/lib/ai/engine";
 import { streamCompletion, type AiMessage } from "@/lib/ai/provider";
+import { completeUnifiedJson, resolveProfileForRole } from "@/lib/ai/providers/router";
+import { stripThinkTags } from "@/lib/ai/providers/security";
 import type { MemoryChapterState, MemorySummaryStatus } from "@/lib/types";
 import { estimateTokens, uid } from "@/lib/ui/cn";
 import { getBookMemoryDb, memoryTx } from "./db";
@@ -495,42 +497,21 @@ export async function proposeArcCompaction(input: {
   const sourceFingerprint = computeArcSourceFingerprint(db, input.startSeq, input.endSeq);
   const previousSummaryContent = existingSummary?.content ?? null;
 
-  let target: ReturnType<typeof resolveTarget>;
-  try {
-    target = resolveTarget("chat");
-  } catch {
-    const nowIso = new Date().toISOString();
-    target = {
-      provider: {
-        id: "demo",
-        name: "离线演示模式",
-        kind: "demo",
-        baseUrl: "",
-        apiKey: "",
-        models: [{ id: "yanfield-demo", label: "离线演示模型", contextWindow: 32000 }],
-        enabled: true,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      },
-      model: "yanfield-demo",
-      role: "chat",
-    };
-  }
-
+  const routedArc = resolveProfileForRole("utility");
   let proposal: ArcSummaryProposal | null = null;
-  if (target.provider.kind === "demo") {
-    proposal = buildDemoArcProposal(db, input.startSeq, input.endSeq, chapters);
-  } else {
+  if (routedArc) {
     const messages = buildArcPromptMessages(db, input.startSeq, input.endSeq, chapters, previousSummaryContent);
+    const sysMsg = messages.find((m) => m.role === "system")?.content ?? "";
+    const userMsg = messages.find((m) => m.role === "user")?.content ?? "";
     let lastRaw = "";
     let lastErr = "";
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const attemptMessages: AiMessage[] =
+      const attemptMsgs: Array<{ role: "user" | "assistant"; content: string }> =
         attempt === 0
-          ? messages
+          ? [{ role: "user", content: userMsg }]
           : [
-              ...messages,
+              { role: "user", content: userMsg },
               { role: "assistant", content: lastRaw || "{}" },
               {
                 role: "user",
@@ -538,21 +519,17 @@ export async function proposeArcCompaction(input: {
               },
             ];
 
-      let collected = "";
-      for await (const chunk of streamCompletion({
-        provider: target.provider,
-        model: target.model,
-        thinkingLevel: target.thinkingLevel,
-        messages: attemptMessages,
+      const jsonRes = await completeUnifiedJson("utility", {
+        systemStaticPrefix: sysMsg,
+        messages: attemptMsgs,
         temperature: 0.1,
-        maxTokens: 1600,
+        maxOutputTokens: 1600,
+        responseFormat: { type: "json_object" },
         signal: input.signal,
-      })) {
-        if (chunk.type === "delta") collected += chunk.text;
-      }
-      lastRaw = collected;
+      }, routedArc.profile.id);
+      lastRaw = stripThinkTags(jsonRes.text);
       try {
-        const json = JSON.parse(stripJsonFence(collected)) as unknown;
+        const json = JSON.parse(stripJsonFence(lastRaw)) as unknown;
         proposal = parseArcSummaryProposal(json);
         break;
       } catch (err) {
@@ -567,6 +544,80 @@ export async function proposeArcCompaction(input: {
         `Arc 归档提案连续两次未通过 JSON/Zod 校验：${lastErr}`,
         { rawOutput: lastRaw.slice(0, 1200) },
       );
+    }
+  } else {
+    let target: ReturnType<typeof resolveTarget>;
+    try {
+      target = resolveTarget("chat");
+    } catch {
+      const nowIso = new Date().toISOString();
+      target = {
+        provider: {
+          id: "demo",
+          name: "离线演示模式",
+          kind: "demo",
+          baseUrl: "",
+          apiKey: "",
+          models: [{ id: "yanfield-demo", label: "离线演示模型", contextWindow: 32000 }],
+          enabled: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        model: "yanfield-demo",
+        role: "chat",
+      };
+    }
+
+    if (target.provider.kind === "demo") {
+      proposal = buildDemoArcProposal(db, input.startSeq, input.endSeq, chapters);
+    } else {
+      const messages = buildArcPromptMessages(db, input.startSeq, input.endSeq, chapters, previousSummaryContent);
+      let lastRaw = "";
+      let lastErr = "";
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const attemptMessages: AiMessage[] =
+          attempt === 0
+            ? messages
+            : [
+                ...messages,
+                { role: "assistant", content: lastRaw || "{}" },
+                {
+                  role: "user",
+                  content: `你刚才输出的 JSON 未通过 Schema 校验（${lastErr}）。请严格输出单个合法 JSON 对象，字段名与长度约束必须完全符合要求。`,
+                },
+              ];
+
+        let collected = "";
+        for await (const chunk of streamCompletion({
+          provider: target.provider,
+          model: target.model,
+          thinkingLevel: target.thinkingLevel,
+          messages: attemptMessages,
+          temperature: 0.1,
+          maxTokens: 1600,
+          signal: input.signal,
+        })) {
+          if (chunk.type === "delta") collected += chunk.text;
+        }
+        lastRaw = stripThinkTags(collected);
+        try {
+          const json = JSON.parse(stripJsonFence(lastRaw)) as unknown;
+          proposal = parseArcSummaryProposal(json);
+          break;
+        } catch (err) {
+          lastErr = err instanceof Error ? err.message : String(err);
+        }
+      }
+
+      if (!proposal) {
+        throw new MemoryApiError(
+          422,
+          "ARC_PROPOSAL_VALIDATION_FAILED",
+          `Arc 归档提案连续两次未通过 JSON/Zod 校验：${lastErr}`,
+          { rawOutput: lastRaw.slice(0, 1200) },
+        );
+      }
     }
   }
 

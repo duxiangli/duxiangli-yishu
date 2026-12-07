@@ -801,4 +801,8 @@ export const ai: Record<string, TranslateValue> = {
   "待裁决冲突 ({count})": "Open conflicts ({count})",
   "二次重提三态对账：保留 {keep} · 更新 {update} · 撤回 {withdraw} · 新增 {insert}": "Re-extraction reconcile: keep {keep} · update {update} · withdraw {withdraw} · insert {insert}",
   "含 {count} 条手工条目受保护（冲突已路由至冲突队列）": "{count} manual entries protected (conflicts routed to queue)",
+  "当前档位": "Profile",
+  "切换写作模型档位": "Switch writing model profile",
+  "推理": "Reasoning",
+  "缓存": "Cache",
 }

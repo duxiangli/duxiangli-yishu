@@ -25,6 +25,7 @@ export const POST=handle(async request=>{
     castEntityIds:z.array(z.string().min(1).max(128)).max(60).optional(),
     mode:z.enum(["character_epistemic_rewrite","local_rewrite"]).optional(),
     allowConflictBacklogOverride:z.boolean().optional(),
+    profileId:z.string().trim().min(1).max(80).optional(),
     memes:z.object({
       ids:z.array(z.string().min(1)).min(1).max(20),
       intensity:z.enum(["light","medium","heavy"]).optional(),

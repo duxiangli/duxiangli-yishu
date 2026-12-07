@@ -9,6 +9,8 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { resolveTarget } from "@/lib/ai/engine";
 import { streamCompletion, type AiMessage } from "@/lib/ai/provider";
+import { completeUnifiedJson, resolveProfileForRole } from "@/lib/ai/providers/router";
+import { stripThinkTags } from "@/lib/ai/providers/security";
 import { getChapter, getSettings, listChapters, listCharacters, listNovels } from "@/lib/repo";
 import type {
   EntityHoverEntry,
@@ -794,44 +796,22 @@ export async function extractChapterMemoryDiff(
     let tokensIn: number | null = null;
     let tokensOut: number | null = null;
 
-    let target: ReturnType<typeof resolveTarget>;
-    try {
-      target = resolveTarget("chat");
-    } catch {
-      const nowIso = new Date().toISOString();
-      target = {
-        provider: {
-          id: "demo",
-          name: "离线演示模式",
-          kind: "demo",
-          baseUrl: "",
-          apiKey: "",
-          models: [{ id: "yanfield-demo", label: "离线演示模型", contextWindow: 32000 }],
-          enabled: true,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        },
-        model: "yanfield-demo",
-        role: "chat",
-      };
-    }
-
-    runModelName = target.model;
-    db.prepare("UPDATE extraction_runs SET model = ? WHERE id = ?").run(runModelName, extractionRunId);
-
-    if (target.provider.kind === "demo") {
-      rawProposal = buildDemoExtractionProposal(locked.seqOrder, chapterInfo.title, chapterInfo.bodyText, anchors);
-    } else {
+    const routedExtraction = resolveProfileForRole("extraction");
+    if (routedExtraction) {
+      runModelName = routedExtraction.profile.model;
+      db.prepare("UPDATE extraction_runs SET model = ? WHERE id = ?").run(runModelName, extractionRunId);
       const messages = buildExtractionMessages(locked.seqOrder, chapterInfo.title, chapterInfo.bodyText, anchors);
+      const sysMsg = messages.find((m) => m.role === "system")?.content ?? "";
+      const userMsg = messages.find((m) => m.role === "user")?.content ?? "";
       let lastErrorMsg = "";
       let lastRawText = "";
 
       for (let attempt = 0; attempt < 2; attempt++) {
-        const attemptMessages: AiMessage[] =
+        const attemptMsgs: Array<{ role: "user" | "assistant"; content: string }> =
           attempt === 0
-            ? messages
+            ? [{ role: "user", content: userMsg }]
             : [
-                ...messages,
+                { role: "user", content: userMsg },
                 { role: "assistant", content: lastRawText || "{}" },
                 {
                   role: "user",
@@ -839,26 +819,22 @@ export async function extractChapterMemoryDiff(
                 },
               ];
 
-        let collected = "";
-        for await (const chunk of streamCompletion({
-          provider: target.provider,
-          model: target.model,
-          thinkingLevel: target.thinkingLevel,
-          messages: attemptMessages,
+        const jsonRes = await completeUnifiedJson("extraction", {
+          systemStaticPrefix: sysMsg,
+          messages: attemptMsgs,
           temperature: 0.1,
-          maxTokens: 2048,
+          maxOutputTokens: 2048,
+          responseFormat: { type: "json_object" },
           signal: input.signal,
-        })) {
-          if (chunk.type === "delta") collected += chunk.text;
-          if (chunk.type === "usage") {
-            tokensIn = (tokensIn ?? 0) + (chunk.promptTokens ?? 0);
-            tokensOut = (tokensOut ?? 0) + (chunk.completionTokens ?? 0);
-          }
-        }
-        lastRawText = collected;
+        }, routedExtraction.profile.id);
 
+        if (jsonRes.usage) {
+          tokensIn = (tokensIn ?? 0) + (jsonRes.usage.inputTokens ?? 0);
+          tokensOut = (tokensOut ?? 0) + (jsonRes.usage.outputTokens ?? 0);
+        }
+        lastRawText = stripThinkTags(jsonRes.text);
         try {
-          const parsedJson = JSON.parse(stripJsonCodeFence(collected)) as unknown;
+          const parsedJson = JSON.parse(stripJsonCodeFence(lastRawText)) as unknown;
           rawProposal = parseExtractionDiffProposal(parsedJson);
           break;
         } catch (err) {
@@ -875,6 +851,90 @@ export async function extractChapterMemoryDiff(
           `抽取结果连续两次未通过 JSON/Zod 校验，已安全退回 dirty 状态：${lastErrorMsg}`,
           { rawOutput: lastRawText.slice(0, 1200) },
         );
+      }
+    } else {
+      let target: ReturnType<typeof resolveTarget>;
+      try {
+        target = resolveTarget("chat");
+      } catch {
+        const nowIso = new Date().toISOString();
+        target = {
+          provider: {
+            id: "demo",
+            name: "离线演示模式",
+            kind: "demo",
+            baseUrl: "",
+            apiKey: "",
+            models: [{ id: "yanfield-demo", label: "离线演示模型", contextWindow: 32000 }],
+            enabled: true,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+          model: "yanfield-demo",
+          role: "chat",
+        };
+      }
+
+      runModelName = target.model;
+      db.prepare("UPDATE extraction_runs SET model = ? WHERE id = ?").run(runModelName, extractionRunId);
+
+      if (target.provider.kind === "demo") {
+        rawProposal = buildDemoExtractionProposal(locked.seqOrder, chapterInfo.title, chapterInfo.bodyText, anchors);
+      } else {
+        const messages = buildExtractionMessages(locked.seqOrder, chapterInfo.title, chapterInfo.bodyText, anchors);
+        let lastErrorMsg = "";
+        let lastRawText = "";
+
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const attemptMessages: AiMessage[] =
+            attempt === 0
+              ? messages
+              : [
+                  ...messages,
+                  { role: "assistant", content: lastRawText || "{}" },
+                  {
+                    role: "user",
+                    content: `你刚才输出的 JSON 未通过 Schema 校验（${lastErrorMsg}）。请严格按要求的字段名、枚举值与类型重新输出单个合法 JSON 对象，禁止任何解释文本。`,
+                  },
+                ];
+
+          let collected = "";
+          for await (const chunk of streamCompletion({
+            provider: target.provider,
+            model: target.model,
+            thinkingLevel: target.thinkingLevel,
+            messages: attemptMessages,
+            temperature: 0.1,
+            maxTokens: 2048,
+            signal: input.signal,
+          })) {
+            if (chunk.type === "delta") collected += chunk.text;
+            if (chunk.type === "usage") {
+              tokensIn = (tokensIn ?? 0) + (chunk.promptTokens ?? 0);
+              tokensOut = (tokensOut ?? 0) + (chunk.completionTokens ?? 0);
+            }
+          }
+          lastRawText = stripThinkTags(collected);
+
+          try {
+            const parsedJson = JSON.parse(stripJsonCodeFence(lastRawText)) as unknown;
+            rawProposal = parseExtractionDiffProposal(parsedJson);
+            break;
+          } catch (err) {
+            lastErrorMsg = err instanceof Error ? err.message : String(err);
+          }
+        }
+
+        if (!rawProposal) {
+          failExtractionToDirty(db, input.chapterId, jobId, "self_edited");
+          markRunFailed(`EXTRACTION_VALIDATION_FAILED: ${lastErrorMsg}`);
+          throw new MemoryApiError(
+            422,
+            "EXTRACTION_VALIDATION_FAILED",
+            `抽取结果连续两次未通过 JSON/Zod 校验，已安全退回 dirty 状态：${lastErrorMsg}`,
+            { rawOutput: lastRawText.slice(0, 1200) },
+          );
+        }
       }
     }
 

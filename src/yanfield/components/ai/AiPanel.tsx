@@ -15,6 +15,7 @@ import { apiGet, apiPost, notifyDataChanged, streamAiAgent, useApi, useDataChang
 import { textToInsertHtml, useEditorBridge } from "@/lib/editor/bridge";
 import { useT } from "@/lib/i18n";
 import type { AgentId, AiAction, AppSettings, ChatSession, DashboardStats, ProviderConfig } from "@/lib/types";
+import type { AiProfilesStatePublic } from "@/lib/ai/providers/types";
 import { copyText } from "@/lib/ui/clipboard";
 import { cn } from "@/lib/ui/cn";
 import { usePanelBreakpoints } from "@/lib/ui/hooks";
@@ -144,6 +145,16 @@ export function AiPanel({
   }, [refreshMemoryDiff]);
 
   const [conflictQueueOpen, setConflictQueueOpen] = React.useState(false);
+  const gatewayApi = useApi<AiProfilesStatePublic>("/api/ai/providers");
+  const enabledProfiles = React.useMemo(
+    () => (gatewayApi.data?.profiles ?? []).filter((p) => p.enabled),
+    [gatewayApi.data?.profiles],
+  );
+  const [selectedProfileId, setSelectedProfileId] = React.useState<string>("");
+  const activeGatewayProfile = React.useMemo(() => {
+    const id = selectedProfileId || gatewayApi.data?.roleAssignments?.writing || gatewayApi.data?.defaultProfileId || "";
+    return enabledProfiles.find((p) => p.id === id) ?? enabledProfiles[0] ?? null;
+  }, [enabledProfiles, gatewayApi.data?.defaultProfileId, gatewayApi.data?.roleAssignments?.writing, selectedProfileId]);
   const [conflictGate, setConflictGate] = React.useState<{
     blocked: boolean;
     unresolvedCount: number;
@@ -363,6 +374,7 @@ export function AiPanel({
         selectionReference,
         mentions: references,
         context: requestContext.context,
+        profileId: activeGatewayProfile?.id,
         excludedTagIds: panel.excludedTagIds.length > 0 ? panel.excludedTagIds : undefined,
         castEntityIds: panel.task?.castEntityIds?.length ? panel.task.castEntityIds : undefined,
         mode: panel.task?.mode,
@@ -737,6 +749,37 @@ export function AiPanel({
             <span className="min-w-0 break-words">
               {tr("轻量模式（已跳过卷摘要与伏笔，保留角色认知隔离）")}
             </span>
+          </div>
+        ) : null}
+        {enabledProfiles.length > 0 && activeGatewayProfile ? (
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5 px-2.5 pt-1 text-[10.5px] text-ink-3">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="shrink-0">{tr("当前档位")}</span>
+              <select
+                value={activeGatewayProfile.id}
+                onChange={(e) => setSelectedProfileId(e.target.value)}
+                aria-label={tr("切换写作模型档位")}
+                className="max-w-[180px] truncate rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink"
+              >
+                {enabledProfiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.model})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {activeGatewayProfile.capabilities.reasoning ? (
+                <span className="rounded border border-accent/30 bg-accent-soft/60 px-1 py-0.5 text-[9.5px] text-accent">
+                  {tr("推理")}
+                </span>
+              ) : null}
+              {activeGatewayProfile.capabilities.promptCaching !== "none" ? (
+                <span className="rounded border border-jade/30 bg-jade/10 px-1 py-0.5 text-[9.5px] text-jade">
+                  {tr("缓存")}
+                </span>
+              ) : null}
+            </div>
           </div>
         ) : null}
         <ChatComposer

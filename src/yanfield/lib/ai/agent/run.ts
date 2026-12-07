@@ -22,6 +22,11 @@ import { retrieveRag } from "@/lib/ai/rag-status"
 import { mcpReferencePrompt } from "@/lib/mcp/manager"
 import { getBookMemoryDb, hasBookMemoryDb } from "@/lib/memory/db"
 import { getUnresolvedConflictGate } from "@/lib/memory/conflicts"
+import {
+  getActiveWindowBudgetForRole,
+  resolveProfileForRole,
+  streamUnifiedCompletion,
+} from "@/lib/ai/providers/router"
 import { buildDeterministicMemoryContext, buildLocalRewriteMemoryContext } from "@/lib/memory/context-builder"
 import { stripHtmlToPlainText } from "@/lib/memory/markdown"
 import { resolveAgentContextBudget } from "./context"
@@ -57,8 +62,12 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
   const config=mergeContextConfig(request.context)
   const selection=config.includeSelection?request.selection:undefined
   const model = target.provider.models.find(item => item.id === target.model)
-  const window = model?.contextWindow ?? 0
-  const reserve = config.maxTokens || model?.maxOutputTokens || 8000
+  const activeProfileBudget = getActiveWindowBudgetForRole(
+    preLocalRewriteMode ? "rewrite" : "writing",
+    request.profileId,
+  )
+  const window = activeProfileBudget?.contextWindow ?? model?.contextWindow ?? 0
+  const reserve = config.maxTokens || activeProfileBudget?.maxOutputTokens || model?.maxOutputTokens || 8000
   const budget = resolveAgentContextBudget(novel.id, window, config.contextBudget, reserve)
   let memoryContext: ReturnType<typeof buildDeterministicMemoryContext> | undefined
   const isLocalRewriteMode =
@@ -168,7 +177,69 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
   };
 
   try {
-    if (target.provider.kind === "demo") {
+    const activeTaskRole = isLocalRewriteMode ? "rewrite" : "writing"
+    const activeGatewayProfile = resolveProfileForRole(activeTaskRole, request.profileId)
+    const shouldUseUnifiedGateway = Boolean(
+      activeGatewayProfile &&
+        (target.provider.kind === "demo" ||
+          activeGatewayProfile.profile.protocol !== "openai_chat" ||
+          isLocalRewriteMode ||
+          Boolean(request.profileId)),
+    )
+
+    if (shouldUseUnifiedGateway && activeGatewayProfile) {
+      const chapter = request.chapterId ? repo.getChapter(request.chapterId) : undefined
+      const zoneAPrefix = memoryContext?.zones?.A.content?.trim() || undefined
+      const dynamicSystemSuffix = [
+        memoryContext?.systemConstraintBlock,
+        "You are a writing assistant. Answer concretely based on the provided manuscript and memory context; preserve character voice and epistemic bounds.",
+        styleAssetsPrompt(repo.getSettings()),
+      ]
+        .filter((s) => Boolean(s && s.trim()))
+        .join("\n\n")
+
+      const userBody = `作品：${novel.title}\n${chapter ? `当前章节：${chapter.title}\n` : ""}${selection ? `选中文字：${selection}\n` : ""}${memoryContext?.contextBlocksMarkdown ? `\n${memoryContext.contextBlocksMarkdown}\n` : ""}${ragText ? `\n${ragText}\n` : ""}\n作者请求：${request.message}`
+      const unifiedMessages = [
+        { role: "user" as const, content: userBody },
+        ...(request.scenePackText
+          ? [{ role: "user" as const, content: `[SCENE PACK — REFERENCE ONLY]\n${request.scenePackText}` }]
+          : []),
+      ]
+
+      for await (const ev of streamUnifiedCompletion(
+        activeTaskRole,
+        {
+          systemStaticPrefix: zoneAPrefix,
+          systemDynamicSuffix: dynamicSystemSuffix,
+          messages: unifiedMessages,
+          maxOutputTokens: config.maxTokens || activeGatewayProfile.profile.maxOutputTokens || 4096,
+          temperature: isLocalRewriteMode ? 0.45 : 0.65,
+          signal,
+        },
+        activeGatewayProfile.profile.id,
+      )) {
+        signal?.throwIfAborted()
+        if (ev.type === "reasoning_delta") {
+          // 思考流严格隔离，绝不混入 run.summary 或待插入正文
+          yield { type: "reasoning", text: ev.text }
+        } else if (ev.type === "text_delta") {
+          run.summary += ev.text
+          checkpoint()
+          yield { type: "delta", text: ev.text }
+        } else if (ev.type === "usage") {
+          const inTok = ev.inputTokens ?? 0
+          const outTok = ev.outputTokens ?? 0
+          run.usage.promptTokens += inTok
+          run.usage.completionTokens += outTok
+          if (ev.cacheReadTokens !== undefined) {
+            run.usage.cachedInputTokens = (run.usage.cachedInputTokens ?? 0) + ev.cacheReadTokens
+            run.usage.cacheReportedInputTokens = (run.usage.cacheReportedInputTokens ?? 0) + inTok
+          }
+          checkpoint()
+        }
+      }
+      run.status = "complete"
+    } else if (target.provider.kind === "demo") {
       run.summary = "当前是离线演示模型，无法可靠执行多步任务。请在模型设置中选择实际模型后重试。"
       run.status = "complete"
     } else if (model?.capabilities?.tools === false) {
