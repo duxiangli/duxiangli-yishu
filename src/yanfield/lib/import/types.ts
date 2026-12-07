@@ -22,7 +22,15 @@ export type ImportErrorCode =
   | "IMPORT_TARGET_VOLUME_NOT_FOUND"
   | "IMPORT_TARGET_VOLUME_CONFLICT"
   | "IMPORT_APPLY_INVALID"
-  | "IMPORT_APPLY_TOO_LARGE";
+  | "IMPORT_APPLY_TOO_LARGE"
+  | "ZIP_INVALID"
+  | "ZIP_EMPTY"
+  | "ZIP_SLIP_REJECTED"
+  | "ZIP_BOMB_REJECTED"
+  | "ZIP_APPLY_INVALID"
+  | "ZIP_ANALYSIS_EXPIRED"
+  | "ZIP_APPLY_EMPTY"
+  | "ZIP_TARGET_BOOK_NOT_FOUND";
 
 export class ImportError extends Error {
   readonly code: ImportErrorCode;
