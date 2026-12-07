@@ -11,6 +11,7 @@ import type {
   ModelProtocol,
   ModelTaskRole,
   ProviderModelInfo,
+  ProviderPlanEndpoint,
   ProviderPreset,
   ProviderTestResult,
   ReasoningEffort,
@@ -54,11 +55,17 @@ export function MultiProviderGatewayCard() {
   // 新增/编辑表单态
   const [editorOpen, setEditorOpen] = React.useState(false);
   const [editingId, setEditingId] = React.useState<string | null>(null);
+  const [editingHasApiKey, setEditingHasApiKey] = React.useState(false);
   const [presetId, setPresetId] = React.useState("deepseek");
+  const [endpointId, setEndpointId] = React.useState<string>("");
   const [name, setName] = React.useState("DeepSeek");
   const [protocol, setProtocol] = React.useState<ModelProtocol>("openai_chat");
   const [baseUrl, setBaseUrl] = React.useState("https://api.deepseek.com");
   const [model, setModel] = React.useState("deepseek-chat");
+  const [formModels, setFormModels] = React.useState<ProviderModelInfo[]>([]);
+  const [formModelsLoading, setFormModelsLoading] = React.useState(false);
+  const [formModelsError, setFormModelsError] = React.useState<string | null>(null);
+  const formFetchSeqRef = React.useRef(0);
   const [contextWindow, setContextWindow] = React.useState(128000);
   const [maxOutputTokens, setMaxOutputTokens] = React.useState(8192);
   const [reasoningEffort, setReasoningEffort] = React.useState<ReasoningEffort>("off");
@@ -94,32 +101,57 @@ export function MultiProviderGatewayCard() {
     void loadState();
   }, [loadState]);
 
+  const applyEndpoint = (ep: ProviderPlanEndpoint) => {
+    setEndpointId(ep.id);
+    setProtocol(ep.protocol);
+    setBaseUrl(ep.baseUrl);
+    if (ep.defaultModel) setModel(ep.defaultModel);
+    if (ep.protocol === "anthropic") {
+      setCapabilities((prev) => ({ ...prev, promptCaching: "anthropic_ephemeral" }));
+    }
+    setFormModels([]);
+    setFormModelsError(null);
+  };
+
   const applyPreset = (p: ProviderPreset) => {
     setPresetId(p.id);
     setName(p.name);
-    setProtocol(p.protocol);
-    setBaseUrl(p.baseUrl);
-    setModel(p.defaultModel);
+    const firstEp = p.endpoints?.[0];
+    setEndpointId(firstEp?.id ?? "");
+    setProtocol(firstEp?.protocol ?? p.protocol);
+    setBaseUrl(firstEp?.baseUrl ?? p.baseUrl);
+    setModel(firstEp?.defaultModel ?? p.defaultModel);
     setContextWindow(p.contextWindow);
     setMaxOutputTokens(p.maxOutputTokens);
     setCapabilities({ ...p.capabilities });
     setAllowLocalhost(Boolean(p.allowLocalhost || p.protocol === "ollama"));
+    setFormModels([]);
+    setFormModelsError(null);
   };
 
   const openCreateForm = () => {
     setEditingId(null);
+    setEditingHasApiKey(false);
     const firstPreset = state?.presets?.[0];
     if (firstPreset) applyPreset(firstPreset);
     setApiKey("");
     setClearApiKey(false);
     setReasoningEffort("off");
     setEnabled(true);
+    setFormModels([]);
+    setFormModelsError(null);
     setEditorOpen(true);
   };
 
   const openEditForm = (p: ModelProfile) => {
     setEditingId(p.id);
+    setEditingHasApiKey(Boolean(p.hasApiKey));
+    const matchedPreset = state?.presets?.find((item) => item.id === p.preset);
+    const matchedEp = matchedPreset?.endpoints?.find(
+      (ep) => ep.baseUrl.replace(/\/+$/, "") === p.baseUrl.replace(/\/+$/, "") && ep.protocol === p.protocol,
+    );
     setPresetId(p.preset || "custom");
+    setEndpointId(matchedEp?.id ?? "");
     setName(p.name);
     setProtocol(p.protocol);
     setBaseUrl(p.baseUrl);
@@ -132,8 +164,82 @@ export function MultiProviderGatewayCard() {
     setApiKey("");
     setClearApiKey(false);
     setEnabled(p.enabled);
+    setFormModels(discoveredModels[p.id] ?? []);
+    setFormModelsError(null);
     setEditorOpen(true);
   };
+
+  const fetchFormModels = React.useCallback(
+    async (silent = false) => {
+      const trimmedUrl = baseUrl.trim();
+      if (!trimmedUrl) {
+        if (!silent) toast({ title: tr("请先填写接口 Base URL"), tone: "error" });
+        return;
+      }
+      const seq = formFetchSeqRef.current + 1;
+      formFetchSeqRef.current = seq;
+      setFormModelsLoading(true);
+      setFormModelsError(null);
+      try {
+        const res = await apiPost<{ models: ProviderModelInfo[] }>("/api/ai/providers/models", {
+          protocol,
+          baseUrl: trimmedUrl,
+          ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+          ...(editingId && !clearApiKey ? { profileId: editingId } : {}),
+          allowLocalhost: protocol === "ollama" ? true : allowLocalhost,
+        });
+        if (formFetchSeqRef.current !== seq) return;
+        const list = Array.isArray(res.models) ? res.models : [];
+        setFormModels(list);
+        if (list.length > 0 && (!model.trim() || !list.some((m) => m.id === model.trim()))) {
+          // 保留用户手工已填的自定义模型，仅在为空或仍为占位值时自动选第一个
+          if (!model.trim() || model === "custom-model") {
+            setModel(list[0].id);
+            if (list[0].contextWindow) setContextWindow(list[0].contextWindow);
+          }
+        }
+        if (!silent) {
+          toast({
+            title: tr("已获取模型列表"),
+            description: `${list.length}`,
+            tone: "success",
+          });
+        }
+      } catch (error) {
+        if (formFetchSeqRef.current !== seq) return;
+        const msg = error instanceof Error ? error.message : String(error);
+        setFormModelsError(msg);
+        if (!silent) {
+          toast({
+            title: tr("获取模型列表失败"),
+            description: msg,
+            tone: "error",
+          });
+        }
+      } finally {
+        if (formFetchSeqRef.current === seq) {
+          setFormModelsLoading(false);
+        }
+      }
+    },
+    [allowLocalhost, apiKey, baseUrl, clearApiKey, editingId, model, protocol, toast, tr],
+  );
+
+  // 打开表单且具备凭证（已填 API Key / 已保存密钥 / 本地 Ollama）时自动防抖拉取最新模型列表
+  React.useEffect(() => {
+    if (!editorOpen) return;
+    const trimmedUrl = baseUrl.trim();
+    if (!trimmedUrl || !/^https?:\/\//i.test(trimmedUrl)) return;
+    const hasCreds =
+      protocol === "ollama" ||
+      apiKey.trim().length >= 8 ||
+      (Boolean(editingId) && editingHasApiKey && !clearApiKey);
+    if (!hasCreds) return;
+    const timer = window.setTimeout(() => {
+      void fetchFormModels(true);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [editorOpen, protocol, baseUrl, apiKey, editingId, editingHasApiKey, clearApiKey, allowLocalhost, fetchFormModels]);
 
   const handleSaveProfile = async () => {
     if (!name.trim() || !baseUrl.trim() || !model.trim()) {
@@ -287,6 +393,19 @@ export function MultiProviderGatewayCard() {
 
   const profiles = state?.profiles ?? [];
   const presets = state?.presets ?? [];
+  const activePreset = React.useMemo(
+    () => presets.find((p) => p.id === presetId),
+    [presets, presetId],
+  );
+  const activeEndpoint = React.useMemo(
+    () => activePreset?.endpoints?.find((ep) => ep.id === endpointId),
+    [activePreset, endpointId],
+  );
+  const modelDropdownOptions = React.useMemo<ProviderModelInfo[]>(() => {
+    if (formModels.length > 0) return formModels;
+    const curated = activeEndpoint?.recommendedModels ?? activePreset?.recommendedModels ?? [];
+    return curated.map((id) => ({ id, label: id }));
+  }, [activeEndpoint, activePreset, formModels]);
 
   return (
     <Card className="space-y-3 p-3.5 text-[12px] text-ink">
@@ -326,6 +445,29 @@ export function MultiProviderGatewayCard() {
             ))}
           </div>
 
+          {activePreset?.endpoints && activePreset.endpoints.length > 0 ? (
+            <div className="space-y-1">
+              <span className="text-[11px] text-ink-2">{tr("模型套餐 / 接口版本")}</span>
+              <select
+                value={endpointId}
+                onChange={(e) => {
+                  const ep = activePreset.endpoints?.find((item) => item.id === e.target.value);
+                  if (ep) applyEndpoint(ep);
+                }}
+                className="w-full rounded border border-line bg-surface px-2 py-1 text-[11.5px] text-ink"
+              >
+                {activePreset.endpoints.map((ep) => (
+                  <option key={ep.id} value={ep.id}>
+                    {ep.label}
+                  </option>
+                ))}
+              </select>
+              {activeEndpoint?.note ? (
+                <p className="text-[10.5px] text-ink-3">{activeEndpoint.note}</p>
+              ) : null}
+            </div>
+          ) : null}
+
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <label className="space-y-1">
               <span className="text-[11px] text-ink-2">{tr("档位名称")}</span>
@@ -361,15 +503,57 @@ export function MultiProviderGatewayCard() {
                 className="w-full rounded border border-line bg-surface px-2 py-1 font-mono text-[11px] text-ink"
               />
             </label>
-            <label className="space-y-1">
-              <span className="text-[11px] text-ink-2">{tr("模型 ID")}</span>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-ink-2">{tr("模型 ID")}</span>
+                <button
+                  type="button"
+                  disabled={formModelsLoading}
+                  onClick={() => void fetchFormModels(false)}
+                  className="inline-flex items-center gap-1 text-[10.5px] text-accent hover:underline disabled:opacity-50"
+                >
+                  <RefreshCw className={cn("size-3", formModelsLoading && "animate-spin")} />
+                  <span>{formModelsLoading ? tr("拉取中…") : tr("拉取最新模型")}</span>
+                </button>
+              </div>
+              {modelDropdownOptions.length > 0 ? (
+                <select
+                  aria-label={tr("选择可用模型")}
+                  value={modelDropdownOptions.some((m) => m.id === model) ? model : ""}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    if (!nextId) return;
+                    setModel(nextId);
+                    const found = modelDropdownOptions.find((m) => m.id === nextId);
+                    if (found?.contextWindow) setContextWindow(found.contextWindow);
+                  }}
+                  className="w-full rounded border border-line bg-surface px-2 py-1 font-mono text-[11px] text-ink"
+                >
+                  <option value="">
+                    {formModels.length > 0
+                      ? tr("已拉取 {count} 个在线模型，点击选择…", { count: formModels.length })
+                      : tr("预设推荐模型（填 API Key 后自动拉取最新列表）")}
+                  </option>
+                  {modelDropdownOptions.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label && m.label !== m.id ? m.label : m.id}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
               <input
                 type="text"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
+                placeholder={tr("可直接从上方选择，或手动输入模型 ID")}
                 className="w-full rounded border border-line bg-surface px-2 py-1 font-mono text-[11px] text-ink"
               />
-            </label>
+              {formModelsError ? (
+                <p className="truncate text-[10px] text-danger" title={formModelsError}>
+                  {formModelsError}
+                </p>
+              ) : null}
+            </div>
             <label className="space-y-1">
               <span className="text-[11px] text-ink-2">{tr("思考模式强度")}</span>
               <select

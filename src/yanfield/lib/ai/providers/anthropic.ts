@@ -7,6 +7,7 @@
 import { assertSafeProviderUrl, ProviderGatewayError, sanitizeProviderError } from "./security";
 import type {
   ProviderAdapter,
+  ProviderModelInfo,
   ProviderTestResult,
   ReasoningEffort,
   ResolvedProfileCredentials,
@@ -320,5 +321,32 @@ export const anthropicAdapter: ProviderAdapter = {
         error: sanitizeProviderError(error instanceof Error ? error.message : String(error), creds.apiKey),
       };
     }
+  },
+
+  async listModels(creds, signal): Promise<ProviderModelInfo[]> {
+    const base = normalizeAnthropicBase(creds.profile.baseUrl);
+    const endpoint = `${base}/models`;
+    await assertSafeProviderUrl(endpoint, {
+      protocol: creds.profile.protocol,
+      allowLocalhost: creds.profile.allowLocalhost,
+    });
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "anthropic-version": "2023-06-01",
+    };
+    if (creds.apiKey.trim()) headers["x-api-key"] = creds.apiKey.trim();
+    const res = await fetch(endpoint, { method: "GET", headers, signal, redirect: "error" });
+    if (!res.ok) {
+      const errText = sanitizeProviderError(await res.text().catch(() => ""), creds.apiKey);
+      throw new ProviderGatewayError(`UPSTREAM_HTTP_${res.status}`, `获取模型列表失败 (${res.status}): ${errText}`, res.status);
+    }
+    const json = (await res.json()) as { data?: Array<{ id?: string; display_name?: string }> };
+    const list = Array.isArray(json.data) ? json.data : [];
+    return list
+      .filter((m) => typeof m.id === "string" && m.id.trim().length > 0)
+      .map((m) => ({
+        id: String(m.id).trim(),
+        label: m.display_name ? `${String(m.id).trim()} (${m.display_name})` : String(m.id).trim(),
+      }));
   },
 };

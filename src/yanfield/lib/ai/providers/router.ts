@@ -223,3 +223,51 @@ export async function listProfileModels(
   }
   return adapter.listModels(creds, signal);
 }
+
+/**
+ * 表单草稿态实时拉取模型列表（未保存档位也可直接探测最新可用模型；编辑态未重输 Key 时自动复用已安全存储的密钥）
+ */
+export async function listAdhocModels(
+  input: {
+    protocol: ModelProtocol;
+    baseUrl: string;
+    apiKey?: string;
+    profileId?: string;
+    allowLocalhost?: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<ProviderModelInfo[]> {
+  let effectiveKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+  if (!effectiveKey && input.profileId) {
+    const saved = getProfileCredentials(input.profileId);
+    if (saved) effectiveKey = saved.apiKey;
+  }
+  const adapter = getProviderAdapter(input.protocol);
+  if (!adapter.listModels) {
+    return [];
+  }
+  return adapter.listModels(
+    {
+      profile: {
+        id: input.profileId || "draft",
+        name: "draft",
+        protocol: input.protocol,
+        baseUrl: input.baseUrl.trim(),
+        model: "",
+        contextWindow: 128_000,
+        maxOutputTokens: 8_192,
+        capabilities: {
+          streaming: true,
+          structuredOutput: "json_object",
+          promptCaching: "none",
+          reasoning: false,
+          vision: false,
+        },
+        allowLocalhost: input.protocol === "ollama" ? true : Boolean(input.allowLocalhost),
+        enabled: true,
+      },
+      apiKey: effectiveKey,
+    },
+    signal,
+  );
+}

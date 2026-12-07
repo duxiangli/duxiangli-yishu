@@ -4,6 +4,7 @@
 import { assertSafeProviderUrl, ProviderGatewayError, sanitizeProviderError } from "./security";
 import type {
   ProviderAdapter,
+  ProviderModelInfo,
   ProviderTestResult,
   ResolvedProfileCredentials,
   UnifiedCompletionRequest,
@@ -249,5 +250,30 @@ export const openAiResponsesAdapter: ProviderAdapter = {
         error: sanitizeProviderError(error instanceof Error ? error.message : String(error), creds.apiKey),
       };
     }
+  },
+
+  async listModels(creds, signal): Promise<ProviderModelInfo[]> {
+    const base = normalizeResponsesBase(creds.profile.baseUrl);
+    const endpoint = `${base}/models`;
+    await assertSafeProviderUrl(endpoint, {
+      protocol: creds.profile.protocol,
+      allowLocalhost: creds.profile.allowLocalhost,
+    });
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (creds.apiKey.trim()) headers.Authorization = `Bearer ${creds.apiKey.trim()}`;
+    const res = await fetch(endpoint, { method: "GET", headers, signal, redirect: "error" });
+    if (!res.ok) {
+      const errText = sanitizeProviderError(await res.text().catch(() => ""), creds.apiKey);
+      throw new ProviderGatewayError(`UPSTREAM_HTTP_${res.status}`, `获取模型列表失败 (${res.status}): ${errText}`, res.status);
+    }
+    const json = (await res.json()) as { data?: Array<{ id?: string; context_length?: number }> };
+    const list = Array.isArray(json.data) ? json.data : [];
+    return list
+      .filter((m) => typeof m.id === "string" && m.id.trim().length > 0)
+      .map((m) => ({
+        id: String(m.id).trim(),
+        label: String(m.id).trim(),
+        ...(typeof m.context_length === "number" ? { contextWindow: m.context_length } : {}),
+      }));
   },
 };

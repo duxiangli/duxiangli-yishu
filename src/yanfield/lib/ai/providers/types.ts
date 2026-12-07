@@ -130,6 +130,16 @@ export interface ProviderModelInfo {
   contextWindow?: number;
 }
 
+export interface ProviderPlanEndpoint {
+  id: string;
+  label: string;
+  protocol: ModelProtocol;
+  baseUrl: string;
+  defaultModel?: string;
+  recommendedModels?: string[];
+  note?: string;
+}
+
 export interface ProviderPreset {
   id: string;
   name: string;
@@ -141,6 +151,10 @@ export interface ProviderPreset {
   allowLocalhost?: boolean;
   requiresApiKey: boolean;
   capabilities: ModelCapabilities;
+  /** 厂商下的不同套餐/协议接口地址（如标准 API vs Coding Plan / Anthropic 兼容 / 国际站） */
+  endpoints?: ProviderPlanEndpoint[];
+  /** 未拉取远程列表前的内置推荐模型候选 */
+  recommendedModels?: string[];
 }
 
 export interface ResolvedProfileCredentials {

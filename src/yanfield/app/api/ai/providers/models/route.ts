@@ -1,18 +1,48 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { listProfileModels } from "@/lib/ai/providers/router";
+import { listAdhocModels, listProfileModels } from "@/lib/ai/providers/router";
 import { ProviderGatewayError } from "@/lib/ai/providers/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const bodySchema = z.object({
-  profileId: z.string().trim().min(1),
-});
+const protocolSchema = z.enum([
+  "openai_chat",
+  "openai_responses",
+  "anthropic",
+  "gemini",
+  "ollama",
+]);
+
+const bodySchema = z.union([
+  z.object({
+    protocol: protocolSchema,
+    baseUrl: z.string().trim().min(1),
+    apiKey: z.string().optional(),
+    profileId: z.string().trim().optional(),
+    allowLocalhost: z.boolean().optional(),
+  }),
+  z.object({
+    profileId: z.string().trim().min(1),
+  }),
+]);
 
 export async function POST(request: Request) {
   try {
     const body = bodySchema.parse(await request.json());
+    if ("protocol" in body) {
+      const models = await listAdhocModels(
+        {
+          protocol: body.protocol,
+          baseUrl: body.baseUrl,
+          apiKey: body.apiKey,
+          profileId: body.profileId,
+          allowLocalhost: body.allowLocalhost,
+        },
+        request.signal,
+      );
+      return NextResponse.json({ profileId: body.profileId ?? null, models });
+    }
     const models = await listProfileModels(body.profileId, request.signal);
     return NextResponse.json({ profileId: body.profileId, models });
   } catch (error) {

@@ -737,4 +737,14 @@ export const settings: Record<string, TranslateValue> = {
   "获取模型列表失败": "Failed to fetch models",
   "更新任务路由失败": "Failed to update task routing",
   "更新默认档位失败": "Failed to update default profile",
+  "请先填写接口 Base URL": "Please enter the endpoint Base URL first",
+  "模型套餐 / 接口版本": "Model plan / endpoint variant",
+  "拉取最新模型": "Fetch latest models",
+  "选择可用模型": "Select available model",
+  "已拉取 {count} 个在线模型，点击选择…": {
+    one: "Fetched {count} online model, click to select…",
+    other: "Fetched {count} online models, click to select…",
+  },
+  "预设推荐模型（填 API Key 后自动拉取最新列表）": "Curated models (auto-fetches live list after entering API key)",
+  "可直接从上方选择，或手动输入模型 ID": "Pick from above or enter a custom model ID",
 }
