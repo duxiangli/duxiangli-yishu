@@ -759,4 +759,5 @@ export const settings: Record<string, TranslateValue> = {
   "套餐模型：": "Plan models:",
   "已切换当前模型": "Active model switched",
   "切换模型失败": "Failed to switch model",
+  "选择套餐模型": "Select plan model",
 }

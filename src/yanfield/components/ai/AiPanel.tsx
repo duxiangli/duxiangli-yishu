@@ -11,7 +11,7 @@ import { localizedAgentName } from "@/lib/ai/agent-display";
 import { requestAutoReview } from "@/lib/ai/agent/client";
 import { displayAgentReply } from "@/lib/ai/agent/reply";
 import { isChapterOperation, type AgentRequest, type AgentRun } from "@/lib/ai/agent/types";
-import { apiGet, apiPost, notifyDataChanged, streamAiAgent, useApi, useDataChanged } from "@/lib/client/api";
+import { apiGet, apiPatch, apiPost, notifyDataChanged, streamAiAgent, useApi, useDataChanged } from "@/lib/client/api";
 import { textToInsertHtml, useEditorBridge } from "@/lib/editor/bridge";
 import { useT } from "@/lib/i18n";
 import type { AgentId, AiAction, AppSettings, ChatSession, DashboardStats, ProviderConfig } from "@/lib/types";
@@ -155,6 +155,7 @@ export function AiPanel({
     [gatewayApi.data?.profiles],
   );
   const [selectedProfileId, setSelectedProfileId] = React.useState<string>("");
+  const [switchingModel, setSwitchingModel] = React.useState(false);
   const [activeSkill, setActiveSkill] = React.useState<AgentSkillId>("scene_writer");
   const [enableBeatPlan, setEnableBeatPlan] = React.useState(false);
   const [enableCritic, setEnableCritic] = React.useState(true);
@@ -170,6 +171,33 @@ export function AiPanel({
     const id = selectedProfileId || gatewayApi.data?.roleAssignments?.writing || gatewayApi.data?.defaultProfileId || "";
     return enabledProfiles.find((p) => p.id === id) ?? enabledProfiles[0] ?? null;
   }, [enabledProfiles, gatewayApi.data?.defaultProfileId, gatewayApi.data?.roleAssignments?.writing, selectedProfileId]);
+
+  useDataChanged(() => {
+    void gatewayApi.refresh();
+  });
+
+  const handleSwitchGatewayModel = React.useCallback(
+    async (profileId: string, nextModel: string) => {
+      if (!nextModel.trim() || switchingModel) return;
+      setSwitchingModel(true);
+      try {
+        const next = await apiPatch<AiProfilesStatePublic>("/api/ai/providers", {
+          profile: { id: profileId, model: nextModel.trim() },
+        });
+        gatewayApi.setData(next);
+        notifyDataChanged("providers");
+      } catch (error) {
+        toast({
+          title: tr("切换模型失败"),
+          description: error instanceof Error ? error.message : String(error),
+          tone: "error",
+        });
+      } finally {
+        setSwitchingModel(false);
+      }
+    },
+    [gatewayApi, switchingModel, toast, tr],
+  );
   const [conflictGate, setConflictGate] = React.useState<{
     blocked: boolean;
     unresolvedCount: number;
@@ -910,20 +938,35 @@ export function AiPanel({
         </div>
         {enabledProfiles.length > 0 && activeGatewayProfile ? (
           <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5 px-2.5 pt-1 text-[10.5px] text-ink-3">
-            <div className="flex min-w-0 items-center gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               <span className="shrink-0">{tr("当前档位")}</span>
               <select
                 value={activeGatewayProfile.id}
                 onChange={(e) => setSelectedProfileId(e.target.value)}
                 aria-label={tr("切换写作模型档位")}
-                className="max-w-[180px] truncate rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink"
+                className="max-w-[160px] truncate rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink"
               >
                 {enabledProfiles.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.name} ({p.model})
+                    {p.models && p.models.length > 1 ? p.name : `${p.name} (${p.model})`}
                   </option>
                 ))}
               </select>
+              {activeGatewayProfile.models && activeGatewayProfile.models.length > 1 ? (
+                <select
+                  value={activeGatewayProfile.model}
+                  disabled={switchingModel}
+                  onChange={(e) => void handleSwitchGatewayModel(activeGatewayProfile.id, e.target.value)}
+                  aria-label={tr("选择套餐模型")}
+                  className="max-w-[175px] truncate rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-ink disabled:opacity-50"
+                >
+                  {activeGatewayProfile.models.map((mid) => (
+                    <option key={mid} value={mid}>
+                      {mid}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
             </div>
             <div className="flex shrink-0 items-center gap-1">
               {activeGatewayProfile.capabilities.reasoning ? (
