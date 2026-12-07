@@ -20,6 +20,7 @@ import type { AppSettings, ProviderConfig } from "@/lib/types";
 import { providerShowsBalance, type ProviderBalance } from "@/lib/ai/balance";
 import { cn } from "@/lib/ui/cn";
 import { useT } from "@/lib/i18n";
+import { MultiProviderGatewayCard } from "./MultiProviderGatewayCard";
 import { ProviderDialog } from "./ProviderDialog";
 import { providerKindLabel } from "./settings-utils";
 import { isStandaloneApp } from "@/lib/app-mode";
@@ -378,6 +379,8 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
           })}
         </div>
       )}
+
+      <MultiProviderGatewayCard />
 
       <details className="text-[11px] text-ink-3">
         <summary className="cursor-pointer">{tr("环境变量配置")}</summary>

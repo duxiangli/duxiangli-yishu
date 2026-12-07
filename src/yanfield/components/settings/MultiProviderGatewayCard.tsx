@@ -1,0 +1,653 @@
+"use client";
+
+import * as React from "react";
+import { Check, Cpu, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2, Zap } from "lucide-react";
+import { apiDelete, apiGet, apiPatch, apiPost, notifyDataChanged } from "@/lib/client/api";
+import { useT } from "@/lib/i18n";
+import type {
+  AiProfilesStatePublic,
+  ModelCapabilities,
+  ModelProfile,
+  ModelProtocol,
+  ModelTaskRole,
+  ProviderModelInfo,
+  ProviderPreset,
+  ProviderTestResult,
+  ReasoningEffort,
+} from "@/lib/ai/providers/types";
+import { cn } from "@/lib/ui/cn";
+import { Button, Card, useToast } from "@/components/ui/kit";
+
+interface GatewayApiResponse extends AiProfilesStatePublic {
+  presets: ProviderPreset[];
+}
+
+const PROTOCOL_OPTIONS: Array<{ value: ModelProtocol; label: string }> = [
+  { value: "openai_chat", label: "OpenAI Chat Completions" },
+  { value: "openai_responses", label: "OpenAI Responses API" },
+  { value: "anthropic", label: "Anthropic Messages" },
+  { value: "gemini", label: "Google Gemini" },
+  { value: "ollama", label: "Ollama (本地)" },
+];
+
+const TASK_ROLES: Array<{ role: ModelTaskRole; label: string }> = [
+  { role: "writing", label: "正文写作" },
+  { role: "extraction", label: "记忆提取 / Arc 归档" },
+  { role: "rewrite", label: "局部改写" },
+  { role: "utility", label: "热梗提炼" },
+];
+
+/**
+ * A-1 多平台协议网关与任务分流管理卡片（收敛于设置 → 模型服务，零自动外网探测）
+ */
+export function MultiProviderGatewayCard() {
+  const tr = useT();
+  const { toast } = useToast();
+  const [state, setState] = React.useState<GatewayApiResponse | null>(null);
+  const [loading, setLoading] = React.useState(true);
+  const [saving, setSaving] = React.useState(false);
+  const [testingId, setTestingId] = React.useState<string | null>(null);
+  const [testResults, setTestResults] = React.useState<Record<string, ProviderTestResult>>({});
+  const [loadingModelsId, setLoadingModelsId] = React.useState<string | null>(null);
+  const [discoveredModels, setDiscoveredModels] = React.useState<Record<string, ProviderModelInfo[]>>({});
+
+  // 新增/编辑表单态
+  const [editorOpen, setEditorOpen] = React.useState(false);
+  const [editingId, setEditingId] = React.useState<string | null>(null);
+  const [presetId, setPresetId] = React.useState("deepseek");
+  const [name, setName] = React.useState("DeepSeek");
+  const [protocol, setProtocol] = React.useState<ModelProtocol>("openai_chat");
+  const [baseUrl, setBaseUrl] = React.useState("https://api.deepseek.com");
+  const [model, setModel] = React.useState("deepseek-chat");
+  const [contextWindow, setContextWindow] = React.useState(128000);
+  const [maxOutputTokens, setMaxOutputTokens] = React.useState(8192);
+  const [reasoningEffort, setReasoningEffort] = React.useState<ReasoningEffort>("off");
+  const [capabilities, setCapabilities] = React.useState<ModelCapabilities>({
+    streaming: true,
+    structuredOutput: "json_object",
+    promptCaching: "implicit_prefix",
+    reasoning: true,
+    vision: false,
+  });
+  const [allowLocalhost, setAllowLocalhost] = React.useState(false);
+  const [apiKey, setApiKey] = React.useState("");
+  const [clearApiKey, setClearApiKey] = React.useState(false);
+  const [enabled, setEnabled] = React.useState(true);
+
+  const loadState = React.useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await apiGet<GatewayApiResponse>("/api/ai/providers");
+      setState(data);
+    } catch (error) {
+      toast({
+        title: tr("加载多平台模型配置失败"),
+        description: error instanceof Error ? error.message : String(error),
+        tone: "error",
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [toast, tr]);
+
+  React.useEffect(() => {
+    void loadState();
+  }, [loadState]);
+
+  const applyPreset = (p: ProviderPreset) => {
+    setPresetId(p.id);
+    setName(p.name);
+    setProtocol(p.protocol);
+    setBaseUrl(p.baseUrl);
+    setModel(p.defaultModel);
+    setContextWindow(p.contextWindow);
+    setMaxOutputTokens(p.maxOutputTokens);
+    setCapabilities({ ...p.capabilities });
+    setAllowLocalhost(Boolean(p.allowLocalhost || p.protocol === "ollama"));
+  };
+
+  const openCreateForm = () => {
+    setEditingId(null);
+    const firstPreset = state?.presets?.[0];
+    if (firstPreset) applyPreset(firstPreset);
+    setApiKey("");
+    setClearApiKey(false);
+    setReasoningEffort("off");
+    setEnabled(true);
+    setEditorOpen(true);
+  };
+
+  const openEditForm = (p: ModelProfile) => {
+    setEditingId(p.id);
+    setPresetId(p.preset || "custom");
+    setName(p.name);
+    setProtocol(p.protocol);
+    setBaseUrl(p.baseUrl);
+    setModel(p.model);
+    setContextWindow(p.contextWindow);
+    setMaxOutputTokens(p.maxOutputTokens);
+    setReasoningEffort(p.reasoningEffort ?? "off");
+    setCapabilities({ ...p.capabilities });
+    setAllowLocalhost(Boolean(p.allowLocalhost || p.protocol === "ollama"));
+    setApiKey("");
+    setClearApiKey(false);
+    setEnabled(p.enabled);
+    setEditorOpen(true);
+  };
+
+  const handleSaveProfile = async () => {
+    if (!name.trim() || !baseUrl.trim() || !model.trim()) {
+      toast({ title: tr("请填写名称、接口地址与模型 ID"), tone: "error" });
+      return;
+    }
+    setSaving(true);
+    try {
+      let next: GatewayApiResponse;
+      if (editingId) {
+        next = await apiPatch<GatewayApiResponse>("/api/ai/providers", {
+          profile: {
+            id: editingId,
+            name: name.trim(),
+            preset: presetId,
+            protocol,
+            baseUrl: baseUrl.trim(),
+            model: model.trim(),
+            contextWindow,
+            maxOutputTokens,
+            reasoningEffort,
+            capabilities,
+            allowLocalhost: protocol === "ollama" ? true : allowLocalhost,
+            enabled,
+            ...(clearApiKey ? { clearApiKey: true } : apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+          },
+        });
+      } else {
+        next = await apiPost<GatewayApiResponse>("/api/ai/providers", {
+          name: name.trim(),
+          preset: presetId,
+          protocol,
+          baseUrl: baseUrl.trim(),
+          model: model.trim(),
+          contextWindow,
+          maxOutputTokens,
+          reasoningEffort,
+          capabilities,
+          allowLocalhost: protocol === "ollama" ? true : allowLocalhost,
+          enabled,
+          ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+        });
+      }
+      setState(next);
+      setEditorOpen(false);
+      notifyDataChanged("providers");
+      toast({ title: tr("多平台模型档位已保存"), tone: "success" });
+    } catch (error) {
+      toast({
+        title: tr("保存模型档位失败"),
+        description: error instanceof Error ? error.message : String(error),
+        tone: "error",
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteProfile = async (profileId: string) => {
+    try {
+      const next = await apiDelete<GatewayApiResponse>(
+        `/api/ai/providers?profileId=${encodeURIComponent(profileId)}`,
+      );
+      setState(next);
+      notifyDataChanged("providers");
+      toast({ title: tr("已删除模型档位"), tone: "default" });
+    } catch (error) {
+      toast({
+        title: tr("删除模型档位失败"),
+        description: error instanceof Error ? error.message : String(error),
+        tone: "error",
+      });
+    }
+  };
+
+  const handleTest = async (profileId: string) => {
+    if (testingId) return;
+    setTestingId(profileId);
+    try {
+      const res = await apiPost<ProviderTestResult>("/api/ai/providers/test", { profileId });
+      setTestResults((prev) => ({ ...prev, [profileId]: res }));
+      toast({
+        title: res.ok ? tr("连接正常") : tr("连接失败"),
+        description: res.ok ? `${res.model} · ${res.latencyMs}ms` : res.error || tr("测试请求失败"),
+        tone: res.ok ? "success" : "error",
+      });
+    } catch (error) {
+      toast({
+        title: tr("连接失败"),
+        description: error instanceof Error ? error.message : String(error),
+        tone: "error",
+      });
+    } finally {
+      setTestingId(null);
+    }
+  };
+
+  const handleDiscoverModels = async (profileId: string) => {
+    if (loadingModelsId) return;
+    setLoadingModelsId(profileId);
+    try {
+      const res = await apiPost<{ models: ProviderModelInfo[] }>("/api/ai/providers/models", { profileId });
+      setDiscoveredModels((prev) => ({ ...prev, [profileId]: res.models ?? [] }));
+      toast({
+        title: tr("已获取模型列表"),
+        description: `${res.models?.length ?? 0}`,
+        tone: "success",
+      });
+    } catch (error) {
+      toast({
+        title: tr("获取模型列表失败"),
+        description: error instanceof Error ? error.message : String(error),
+        tone: "error",
+      });
+    } finally {
+      setLoadingModelsId(null);
+    }
+  };
+
+  const handleAssignRole = async (role: ModelTaskRole, value: string) => {
+    try {
+      const next = await apiPatch<GatewayApiResponse>("/api/ai/providers", {
+        roleAssignments: { [role]: value || null },
+      });
+      setState(next);
+      notifyDataChanged("providers");
+    } catch (error) {
+      toast({
+        title: tr("更新任务路由失败"),
+        description: error instanceof Error ? error.message : String(error),
+        tone: "error",
+      });
+    }
+  };
+
+  const handleSetDefault = async (profileId: string) => {
+    try {
+      const next = await apiPatch<GatewayApiResponse>("/api/ai/providers", {
+        defaultProfileId: profileId,
+      });
+      setState(next);
+      notifyDataChanged("providers");
+    } catch (error) {
+      toast({
+        title: tr("更新默认档位失败"),
+        description: error instanceof Error ? error.message : String(error),
+        tone: "error",
+      });
+    }
+  };
+
+  const profiles = state?.profiles ?? [];
+  const presets = state?.presets ?? [];
+
+  return (
+    <Card className="space-y-3 p-3.5 text-[12px] text-ink">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 font-medium text-ink">
+            <Cpu className="size-4 text-accent" />
+            <span>{tr("多平台协议网关（5 协议）")}</span>
+          </div>
+          <p className="mt-0.5 text-[11px] text-ink-3">
+            {tr("支持 OpenAI Chat / Responses、Anthropic、Gemini 与本地 Ollama，按任务分流写作与记忆提取。")}
+          </p>
+        </div>
+        <Button size="sm" variant="secondary" onClick={openCreateForm} icon={<Plus className="size-3.5" />}>
+          {tr("新增模型档位")}
+        </Button>
+      </div>
+
+      {/* 新增 / 编辑表单 */}
+      {editorOpen ? (
+        <div className="space-y-2.5 rounded-md border border-line bg-surface-2/50 p-3">
+          <div className="flex flex-wrap gap-1">
+            {presets.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => applyPreset(p)}
+                className={cn(
+                  "rounded-full border px-2 py-0.5 text-[10.5px] transition-colors",
+                  presetId === p.id
+                    ? "border-accent bg-accent-soft font-medium text-accent"
+                    : "border-line bg-surface text-ink-2 hover:border-ink-3",
+                )}
+              >
+                {p.name}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <label className="space-y-1">
+              <span className="text-[11px] text-ink-2">{tr("档位名称")}</span>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="w-full rounded border border-line bg-surface px-2 py-1 text-[11.5px] text-ink"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] text-ink-2">{tr("协议格式")}</span>
+              <select
+                value={protocol}
+                onChange={(e) => {
+                  const nextProto = e.target.value as ModelProtocol;
+                  setProtocol(nextProto);
+                  if (nextProto === "ollama") setAllowLocalhost(true);
+                }}
+                className="w-full rounded border border-line bg-surface px-2 py-1 text-[11.5px] text-ink"
+              >
+                {PROTOCOL_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1 sm:col-span-2">
+              <span className="text-[11px] text-ink-2">{tr("接口 Base URL")}</span>
+              <input
+                type="text"
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                className="w-full rounded border border-line bg-surface px-2 py-1 font-mono text-[11px] text-ink"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] text-ink-2">{tr("模型 ID")}</span>
+              <input
+                type="text"
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                className="w-full rounded border border-line bg-surface px-2 py-1 font-mono text-[11px] text-ink"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] text-ink-2">{tr("思考模式强度")}</span>
+              <select
+                value={reasoningEffort}
+                onChange={(e) => setReasoningEffort(e.target.value as ReasoningEffort)}
+                className="w-full rounded border border-line bg-surface px-2 py-1 text-[11.5px] text-ink"
+              >
+                <option value="off">{tr("关闭")}</option>
+                <option value="low">{tr("低")}</option>
+                <option value="medium">{tr("中")}</option>
+                <option value="high">{tr("高")}</option>
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] text-ink-2">{tr("上下文窗口")}</span>
+              <input
+                type="number"
+                value={contextWindow}
+                onChange={(e) => setContextWindow(Number(e.target.value) || 64000)}
+                className="w-full rounded border border-line bg-surface px-2 py-1 text-[11.5px] text-ink"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] text-ink-2">{tr("最大输出 Tokens")}</span>
+              <input
+                type="number"
+                value={maxOutputTokens}
+                onChange={(e) => setMaxOutputTokens(Number(e.target.value) || 4096)}
+                className="w-full rounded border border-line bg-surface px-2 py-1 text-[11.5px] text-ink"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] text-ink-2">{tr("结构化输出模式")}</span>
+              <select
+                value={capabilities.structuredOutput}
+                onChange={(e) =>
+                  setCapabilities((prev) => ({
+                    ...prev,
+                    structuredOutput: e.target.value as ModelCapabilities["structuredOutput"],
+                  }))
+                }
+                className="w-full rounded border border-line bg-surface px-2 py-1 text-[11.5px] text-ink"
+              >
+                <option value="json_schema">json_schema</option>
+                <option value="json_object">json_object</option>
+                <option value="prompt_only">prompt_only</option>
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] text-ink-2">{tr("前缀缓存模式")}</span>
+              <select
+                value={capabilities.promptCaching}
+                onChange={(e) =>
+                  setCapabilities((prev) => ({
+                    ...prev,
+                    promptCaching: e.target.value as ModelCapabilities["promptCaching"],
+                  }))
+                }
+                className="w-full rounded border border-line bg-surface px-2 py-1 text-[11.5px] text-ink"
+              >
+                <option value="none">none</option>
+                <option value="implicit_prefix">implicit_prefix</option>
+                <option value="anthropic_ephemeral">anthropic_ephemeral</option>
+              </select>
+            </label>
+            <div className="space-y-1 sm:col-span-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-ink-2">{tr("API Key（安全隔离存储）")}</span>
+                {editingId ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClearApiKey(true);
+                      setApiKey("");
+                    }}
+                    className="text-[10.5px] text-danger hover:underline"
+                  >
+                    {tr("清除已保存密钥")}
+                  </button>
+                ) : null}
+              </div>
+              <input
+                type="password"
+                value={apiKey}
+                onChange={(e) => {
+                  setApiKey(e.target.value);
+                  setClearApiKey(false);
+                }}
+                placeholder={editingId ? tr("留空表示保留原密钥") : tr("本地 Ollama 可留空")}
+                className="w-full rounded border border-line bg-surface px-2 py-1 text-[11.5px] text-ink"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-ink-2">
+            <label className="inline-flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={capabilities.reasoning}
+                onChange={(e) => setCapabilities((p) => ({ ...p, reasoning: e.target.checked }))}
+              />
+              <span>{tr("支持推理思考流")}</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={protocol === "ollama" || allowLocalhost}
+                disabled={protocol === "ollama"}
+                onChange={(e) => setAllowLocalhost(e.target.checked)}
+              />
+              <span>{tr("允许本机回环地址")}</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5">
+              <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+              <span>{tr("启用该档位")}</span>
+            </label>
+          </div>
+
+          <div className="flex items-center justify-end gap-2">
+            <Button size="sm" variant="ghost" onClick={() => setEditorOpen(false)}>
+              {tr("取消")}
+            </Button>
+            <Button size="sm" variant="primary" disabled={saving} onClick={() => void handleSaveProfile()}>
+              {tr("保存档位")}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* 已配置档位列表 */}
+      {loading ? (
+        <div className="py-2 text-[11px] text-ink-3">{tr("正在读取模型档位…")}</div>
+      ) : profiles.length === 0 ? (
+        <div className="rounded border border-dashed border-line px-3 py-2 text-[11px] text-ink-3">
+          {tr("尚未配置多平台档位，可点击上方「新增模型档位」快速接入。")}
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {profiles.map((p) => {
+            const isDefault = state?.defaultProfileId === p.id;
+            const testRes = testResults[p.id];
+            const foundModels = discoveredModels[p.id];
+            return (
+              <div
+                key={p.id}
+                className="flex flex-col gap-1.5 rounded-md border border-line bg-surface-2/40 p-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span className="font-medium text-ink">{p.name}</span>
+                    <span className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px] text-ink-2">
+                      {p.protocol}
+                    </span>
+                    <span className="truncate font-mono text-[10.5px] text-ink-3">{p.model}</span>
+                    {p.hasApiKey ? (
+                      <span className="inline-flex items-center gap-0.5 text-[10px] text-jade">
+                        <KeyRound className="size-2.5" />
+                        {tr("已配密钥")}
+                      </span>
+                    ) : null}
+                    {isDefault ? (
+                      <span className="inline-flex items-center gap-0.5 rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                        <Check className="size-2.5" />
+                        {tr("默认主模型")}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-1">
+                    {!isDefault ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleSetDefault(p.id)}
+                        className="rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink-2 hover:border-accent/40 hover:text-accent"
+                      >
+                        {tr("设为默认")}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      disabled={testingId === p.id}
+                      onClick={() => void handleTest(p.id)}
+                      className="inline-flex items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink-2 hover:border-accent/40 hover:text-accent disabled:opacity-50"
+                    >
+                      <Zap className="size-3" />
+                      {tr("测试连接")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loadingModelsId === p.id}
+                      onClick={() => void handleDiscoverModels(p.id)}
+                      className="inline-flex items-center gap-1 rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink-2 hover:border-accent/40 hover:text-accent disabled:opacity-50"
+                    >
+                      <RefreshCw className={cn("size-3", loadingModelsId === p.id && "animate-spin")} />
+                      {tr("获取模型列表")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditForm(p)}
+                      className="rounded border border-line bg-surface px-1.5 py-0.5 text-[10.5px] text-ink-2 hover:border-accent/40 hover:text-accent"
+                    >
+                      {tr("编辑")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteProfile(p.id)}
+                      aria-label={tr("删除模型档位")}
+                      className="inline-flex size-6 items-center justify-center rounded border border-line bg-surface text-ink-3 hover:border-danger/40 hover:text-danger"
+                    >
+                      <Trash2 className="size-3" />
+                    </button>
+                  </div>
+                </div>
+
+                {testRes ? (
+                  <div
+                    className={cn(
+                      "flex items-center gap-1.5 text-[10.5px]",
+                      testRes.ok ? "text-jade" : "text-danger",
+                    )}
+                  >
+                    <ShieldCheck className="size-3 shrink-0" />
+                    <span className="break-all">
+                      {testRes.ok
+                        ? `${tr("连通")} · ${testRes.latencyMs}ms`
+                        : testRes.error || tr("连接失败")}
+                    </span>
+                  </div>
+                ) : null}
+
+                {foundModels && foundModels.length > 0 ? (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {foundModels.slice(0, 12).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          openEditForm({ ...p, model: m.id, ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}) });
+                        }}
+                        className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px] text-ink-2 hover:border-accent hover:text-accent"
+                      >
+                        {m.id}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* 按任务分流路由 */}
+      {profiles.length > 0 ? (
+        <div className="space-y-1.5 border-t border-line pt-2.5">
+          <div className="text-[11px] font-medium text-ink-2">{tr("按任务分流路由")}</div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {TASK_ROLES.map(({ role, label }) => (
+              <label key={role} className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="shrink-0 text-ink-3">{tr(label)}</span>
+                <select
+                  value={state?.roleAssignments?.[role] ?? ""}
+                  onChange={(e) => void handleAssignRole(role, e.target.value)}
+                  className="min-w-0 flex-1 rounded border border-line bg-surface px-2 py-1 text-[11px] text-ink"
+                >
+                  <option value="">{tr("跟随默认主模型")}</option>
+                  {profiles
+                    .filter((p) => p.enabled)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.model})
+                      </option>
+                    ))}
+                </select>
+              </label>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </Card>
+  );
+}

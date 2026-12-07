@@ -119,6 +119,8 @@ export interface AgentRequest {
   mode?: "character_epistemic_rewrite" | "local_rewrite";
   /** 可选：显式放行未决冲突积压门禁（默认 false，未决冲突 > 5 时阻断新章生成）。 */
   allowConflictBacklogOverride?: boolean;
+  /** 可选：指定本次写作/改写使用的多平台 ModelProfile ID。 */
+  profileId?: string;
 }
 export const ENTITY_LABEL: Record<EntityKind, string> = {
   chapter: "正文", blueprint: "章纲", character: "角色", world: "设定", location: "地点", foreshadow: "伏笔", outline: "总纲", "volume-outline": "卷纲",
