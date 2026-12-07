@@ -25,6 +25,7 @@ import type {
   BeatProgressState,
   CriticReport,
   MemoryPatchProposal,
+  TextPatchProposal,
 } from "@/lib/ai/agent/v2/types";
 import { AgentTraceCard } from "./AgentTraceCard";
 import { BeatPlanCard } from "./BeatPlanCard";
@@ -174,6 +175,8 @@ export function AiPanel({
   const [v2BeatPlan, setV2BeatPlan] = React.useState<BeatPlanPayload | null>(null);
   const [v2ComposeMode, setV2ComposeMode] = React.useState<"whole_chapter" | "beat_by_beat">("beat_by_beat");
   const [v2BeatProgress, setV2BeatProgress] = React.useState<BeatProgressState | null>(null);
+  const [v2TextPatches, setV2TextPatches] = React.useState<TextPatchProposal[]>([]);
+  const [v2AppliedPatchIndices, setV2AppliedPatchIndices] = React.useState<Set<number>>(() => new Set());
   const [v2MemoryPatches, setV2MemoryPatches] = React.useState<MemoryPatchProposal[]>([]);
   const [v2CriticReport, setV2CriticReport] = React.useState<CriticReport | null>(null);
   const [criticRepairUsed, setCriticRepairUsed] = React.useState(false);
@@ -435,14 +438,18 @@ export function AiPanel({
         mentions: references,
         context: requestContext.context,
         profileId: activeGatewayProfile?.id,
-        ...(activeGatewayProfile ? {
-          skill: activeSkill,
-          enableBeatPlan,
-          approvedBeats: approvedBeatsRef.current,
-          composeMode: approvedBeatsRef.current && approvedBeatsRef.current.length >= 2 ? v2ComposeMode : undefined,
-          enableCritic: suppressCriticOnceRef.current ? false : enableCritic,
-          allowMcp,
-        } : {}),
+        ...(activeGatewayProfile ? (() => {
+          const routedSkillId = !retryMessage && panel.task?.skillId ? panel.task.skillId : activeSkill;
+          const routedSpec = !retryMessage && panel.task?.skillId ? getAgentSkill(panel.task.skillId) : null;
+          return {
+            skill: routedSkillId,
+            enableBeatPlan: routedSpec ? routedSpec.defaultEnableBeatPlan : enableBeatPlan,
+            approvedBeats: approvedBeatsRef.current,
+            composeMode: approvedBeatsRef.current && approvedBeatsRef.current.length >= 2 ? v2ComposeMode : undefined,
+            enableCritic: suppressCriticOnceRef.current ? false : (routedSpec ? routedSpec.defaultEnableCritic : enableCritic),
+            allowMcp: routedSpec ? routedSpec.allowMcpByDefault : allowMcp,
+          };
+        })() : {}),
         excludedTagIds: panel.excludedTagIds.length > 0 ? panel.excludedTagIds : undefined,
         castEntityIds: panel.task?.castEntityIds?.length ? panel.task.castEntityIds : undefined,
         mode: panel.task?.mode,
@@ -530,6 +537,9 @@ export function AiPanel({
               tier1IssuesCount: event.tier1IssuesCount,
             });
           }
+          if (event.type === "text_patch") {
+            setV2TextPatches((prev) => [...prev, event.proposal]);
+          }
           if (event.type === "memory_patch_proposal") {
             setV2MemoryPatches((prev) => [...prev, event.proposal]);
           }
@@ -574,6 +584,15 @@ export function AiPanel({
       }
     }
   }, [bridge, chat, compareStreaming, novelId, chapterId, chapterTitle, panel, tr]);
+
+  React.useEffect(() => {
+    if (!panel.task?.skillId) return;
+    const spec = getAgentSkill(panel.task.skillId);
+    setActiveSkill(spec.id);
+    setEnableBeatPlan(spec.defaultEnableBeatPlan);
+    setEnableCritic(spec.defaultEnableCritic);
+    setAllowMcp(spec.allowMcpByDefault);
+  }, [panel.task?.skillId]);
 
   React.useEffect(() => {
     const text = panel.pendingAutoSendRef.current;
@@ -867,11 +886,36 @@ export function AiPanel({
             </span>
           </div>
         ) : null}
-        {v2Traces.length > 0 || v2CriticReport || v2MemoryPatches.length > 0 ? (
+        {v2Traces.length > 0 || v2CriticReport || v2TextPatches.length > 0 || v2MemoryPatches.length > 0 ? (
           <div className="mb-1.5 px-2.5">
             <AgentTraceCard
               traces={v2Traces}
               criticReport={v2CriticReport}
+              textPatches={v2TextPatches}
+              appliedPatchIndices={v2AppliedPatchIndices}
+              onApplyTextPatch={(patch, idx) => {
+                if (patch.lockConflict) return;
+                if (!bridge) {
+                  toast({ title: tr("打开章节编辑器后可直接一键应用到正文"), tone: "default" });
+                  return;
+                }
+                const currentHtml = bridge.getHtml();
+                if (bridge.setHtml && patch.anchorQuote && currentHtml.includes(patch.anchorQuote)) {
+                  bridge.setHtml(currentHtml.replace(patch.anchorQuote, patch.replacementText));
+                  bridge.focus();
+                } else if (bridge.getSelectionText().trim()) {
+                  bridge.replaceSelection(patch.replacementText);
+                  bridge.focus();
+                } else if (bridge.insertHtml) {
+                  bridge.insertHtml(textToInsertHtml(patch.replacementText));
+                  bridge.focus();
+                } else {
+                  bridge.insertText(patch.replacementText);
+                  bridge.focus();
+                }
+                setV2AppliedPatchIndices((prev) => new Set([...prev, idx]));
+                toast({ title: tr("已应用到正文"), tone: "success" });
+              }}
               memoryPatches={v2MemoryPatches}
               repairing={chat.streaming || criticRepairing}
               repairDone={criticRepairUsed}
@@ -1023,6 +1067,8 @@ export function AiPanel({
           onSend={() => {
             lastAgentPromptRef.current = panel.draft;
             setV2Traces([]);
+            setV2TextPatches([]);
+            setV2AppliedPatchIndices(new Set());
             setV2CriticReport(null);
             setCriticRepairUsed(false);
             if (!approvedBeatsRef.current) setV2BeatPlan(null);

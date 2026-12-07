@@ -1,6 +1,7 @@
 "use client";
 import * as React from "react";
-import { BookOpen, User, MapPin, MapPinned, Bookmark, FolderOpen, Check, ChevronDown, CircleAlert, Loader2, RotateCcw } from "lucide-react";
+import { BookOpen, User, MapPin, MapPinned, Bookmark, FolderOpen, Check, ChevronDown, CircleAlert, Loader2, RotateCcw, SplitSquareVertical } from "lucide-react";
+import { DiffReview } from "@/components/diff/DiffReview";
 import { copyText } from "@/lib/ui/clipboard";
 import { entityTone } from "@/lib/ui/entity-tone";
 import { AgentProgress } from "./AgentProgress";
@@ -9,9 +10,9 @@ import { ThinkingPreview } from "./ThinkingPreview";
 import { MaterialPreview } from "@/components/cards/MaterialPreview";
 import { Button, ConfirmDialog, Markdown, Sheet, useToast } from "@/components/ui/kit";
 import { apiGet, apiPatch, notifyDataChanged, useDataChanged } from "@/lib/client/api";
-import { useEditorBridge } from "@/lib/editor/bridge";
+import { textToInsertHtml, useEditorBridge } from "@/lib/editor/bridge";
 import { countWords, stripHtml } from "@/lib/ui/cn";
-import { diffBlocks, diffInline } from "@/lib/diff/blocks";
+import { diffBlocks, diffInline, splitBlocks } from "@/lib/diff/blocks";
 import { chapterReviewSections } from "@/lib/editor/agent-review";
 import { AGENT_COMMIT_CHANGED, AGENT_UPDATED,broadcastRun,commitAgent,isAgentCommitting,openAgentReview } from "@/lib/ai/agent/client";
 import { displayAgentReply } from "@/lib/ai/agent/reply";
@@ -80,14 +81,15 @@ export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,
   const [saving,setSaving]=React.useState(()=>isAgentCommitting(runId));
   const [recordOpen,setRecordOpen]=React.useState(false);
   const [recordTab,setRecordTab]=React.useState<"steps"|"sources">("steps");
+  const [compareReview,setCompareReview]=React.useState<{scope:"selection"|"chapter";beforeHtml:string;afterHtml:string}|null>(null);
   const busy=localBusy||saving;
   const bridge=useEditorBridge(),{toast}=useToast();
   const tr=useT();
   const running=run?.status==="running";
   const validationStopped=run?.stoppedOnValidation || run?.summary.startsWith("同一条改动连续两次没有通过校验");
   const summary=displayAgentReply(validationStopped ? "" : run?.summary??"").split("\n").map(line=>tr(line)).join("\n");
-  const streamedText = streaming ? liveReply?.trimStart() ?? "" : "";
-  const reply = streamedText || (!running || run?.answering ? summary : "");
+  const liveText = liveReply?.trimStart() ?? "";
+  const reply = liveText || (!running || run?.answering ? summary : "");
   const completedThoughts = React.useMemo(() => run?.thoughts?.map(entry => entry.text.trim()).filter(Boolean).join("\n\n") ?? "", [run?.thoughts]);
   const thinking = Boolean(streaming && running && (thought || (!run.steps.length && !completedThoughts && !reply)));
   const settled=!running;
@@ -339,7 +341,7 @@ export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,
     </div> : null}
     <AgentProgress run={run} compact={!running || run.answering} renderTargets={step=>step.targets?.length?<div className="mt-1.5 flex flex-wrap gap-1.5">{step.targets.map(chip)}</div>:null}/>
     {running && run.references.length?<details className="px-1 py-1 text-[11px] text-ink-3"><summary className="cursor-pointer">{tr("已读取资料 · {count}",{count:run.references.length})}</summary><div className="my-2 flex flex-wrap gap-1.5">{run.references.map(chip)}</div></details>:null}
-    {reply.trim()?<AgentReply text={reply} streaming={Boolean(streamedText)}/>:null}
+    {reply.trim()?<AgentReply text={reply} streaming={Boolean(streaming && liveText)}/>:null}
     {settled && Boolean(run.incomplete)?<p className="px-1 py-1 text-[12px] text-danger" role="status">{tr("有 {count} 项操作未完成，详情见执行记录。",{count:run.incomplete!})}</p>:null}
     {settled && validationStopped?<p className="px-1 py-1 text-[13px] leading-relaxed text-ink-2" role="status">{
       applied.length ? tr("已应用 {count} 项改动。", { count:applied.length })
@@ -412,10 +414,116 @@ export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,
       </details>)}
       <button type="button" className="mt-2 text-accent underline" onClick={async()=>{try{await copyText(JSON.stringify({runId:run.id,errorCode:run.errorCode,model:run.model,provider:run.provider,diagnostics:run.diagnostics},null,2));toast({title:tr("已复制调试信息"),tone:"success"});}catch{toast({title:tr("复制失败，请手动选中调试详情"),tone:"error"});}}}>{tr("复制调试信息")}</button>
     </details>:null}
+    {settled && discussion && reply.trim().length > 0 ? (
+      <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-line/60 pt-2">
+        {bridge ? (
+          <>
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<SplitSquareVertical className="size-3.5" />}
+              disabled={disabled || busy}
+              onClick={() => {
+                const sel = bridge.getSelectionText().trim();
+                if (sel) {
+                  setCompareReview({
+                    scope: "selection",
+                    beforeHtml: textToInsertHtml(sel),
+                    afterHtml: textToInsertHtml(reply),
+                  });
+                } else {
+                  setCompareReview({
+                    scope: "chapter",
+                    beforeHtml: bridge.getHtml(),
+                    afterHtml: textToInsertHtml(reply),
+                  });
+                }
+              }}
+            >
+              {tr("上下对照审阅")}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={disabled || busy}
+              onClick={() => {
+                const html = textToInsertHtml(reply);
+                if (bridge.insertHtml) bridge.insertHtml(html);
+                else bridge.insertText(reply);
+                bridge.focus();
+                toast({ title: tr("已插入光标处"), tone: "success" });
+              }}
+            >
+              {tr("插入光标处")}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={disabled || busy}
+              onClick={() => {
+                const sel = bridge.getSelectionText().trim();
+                if (!sel) {
+                  toast({ title: tr("请先在正文中选中要替换的段落"), tone: "default" });
+                  return;
+                }
+                bridge.replaceSelection(reply);
+                bridge.focus();
+                toast({ title: tr("已替换选中正文"), tone: "success" });
+              }}
+            >
+              {tr("替换选中")}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={disabled || busy}
+              onClick={() => {
+                bridge.appendText(reply);
+                bridge.focus();
+                toast({ title: tr("已追加到章末"), tone: "success" });
+              }}
+            >
+              {tr("追加到章末")}
+            </Button>
+          </>
+        ) : (
+          <span className="text-[11px] text-ink-3">{tr("打开章节编辑器后可直接一键应用到正文")}</span>
+        )}
+      </div>
+    ) : null}
     {settled && !discussion && showBatchApply?<div className="mt-2 flex flex-wrap items-center gap-2">
       {pending.length?<Button variant="primary" size="sm" className="min-h-9 flex-1 justify-center shadow-none" loading={busy} disabled={disabled||!selected.length||selected.some(c=>fields[c.id]?.length===0)} onClick={()=>applySelection(selected)}>{tr("应用选中的 {count} 项",{count:selected.length})}{selected.some(c=>c.op==="delete")?tr("（含删除 {count}）",{count:selected.filter(c=>c.op==="delete").length}):""}</Button>:null}
       {onContinue && ordinaryPending?<button type="button" className="text-[11px] text-ink-3 hover:text-accent" disabled={busy||disabled} onClick={()=>onContinue(tr("请基于这份候选继续修改："), runId)}>{tr("继续修改")}</button>:null}
     </div>:null}
+    {compareReview ? (
+      <DiffReview
+        open
+        beforeHtml={compareReview.beforeHtml}
+        afterHtml={compareReview.afterHtml}
+        title={compareReview.scope === "selection" ? tr("选区上下对照审阅") : tr("章节上下对照审阅")}
+        description={
+          compareReview.scope === "selection"
+            ? tr("正在将当前选中正文与 AI 修订稿做上下对照，可逐段勾选或切换全文上下分栏后一键替换。")
+            : tr("正在将当前章节正文与 AI 修订稿做上下对照，可逐段勾选或切换全文上下分栏后一键写回。")
+        }
+        canApply={Boolean(bridge && (compareReview.scope === "selection" ? true : bridge.setHtml))}
+        onClose={() => setCompareReview(null)}
+        onApply={(nextHtml) => {
+          if (!bridge) return;
+          if (compareReview.scope === "selection") {
+            const plain = splitBlocks(nextHtml).map((b) => b.text).join("\n\n");
+            bridge.replaceSelection(plain);
+            bridge.focus();
+            toast({ title: tr("已应用上下对照修订到选区"), tone: "success" });
+          } else if (bridge.setHtml) {
+            bridge.setHtml(nextHtml);
+            bridge.focus();
+            toast({ title: tr("已应用上下对照修订到正文"), tone: "success" });
+          }
+          setCompareReview(null);
+        }}
+      />
+    ) : null}
     {confirmation?<ConfirmDialog open danger
       title={tr(confirmation.op==="delete"?(confirmation.changes.some(c => c.chapterPair?.kind === "merge") ? "确认合并章节" : "确认删除"):"丢弃此项")}
       description={confirmation.op==="delete"

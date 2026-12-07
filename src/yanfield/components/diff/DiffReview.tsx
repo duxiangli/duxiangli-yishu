@@ -11,8 +11,8 @@ import * as React from "react";
 import { FileText } from "lucide-react";
 import { Button, Dialog, EmptyState } from "@/components/ui/kit";
 import { useT } from "@/lib/i18n";
-import { applyBlockDiff, diffBlocks, type BlockDiff } from "@/lib/diff/blocks";
-import { cn } from "@/lib/ui/cn";
+import { applyBlockDiff, diffBlocks, splitBlocks, type BlockDiff } from "@/lib/diff/blocks";
+import { cn, countWords } from "@/lib/ui/cn";
 import { DiffBlockView } from "./DiffBlockView";
 
 export interface DiffReviewProps {
@@ -56,12 +56,24 @@ export function DiffReview({
   }, [mode, open, beforeHtml, afterHtml]);
 
   const [accepted, setAccepted] = React.useState<Set<string>>(new Set());
+  const [viewMode, setViewMode] = React.useState<"blocks" | "stacked">("blocks");
 
   // 每次重新计算 diff（或重新打开）默认全选
   React.useEffect(() => {
     if (mode === "dialog" && !open) return;
     setAccepted(new Set(diff.items.map((item) => item.id)));
   }, [diff, mode, open]);
+
+  const beforePlain = React.useMemo(
+    () => splitBlocks(beforeHtml).map((b) => b.text).join("\n\n"),
+    [beforeHtml],
+  );
+  const afterPlain = React.useMemo(
+    () => splitBlocks(afterHtml).map((b) => b.text).join("\n\n"),
+    [afterHtml],
+  );
+  const beforeWords = React.useMemo(() => countWords(beforePlain), [beforePlain]);
+  const afterWords = React.useMemo(() => countWords(afterPlain), [afterPlain]);
 
   const selectAll = React.useCallback(() => {
     setAccepted(new Set(diff.items.map((item) => item.id)));
@@ -79,10 +91,15 @@ export function DiffReview({
   }, []);
 
   const apply = React.useCallback(() => {
-    if (!onApply || !canApply || accepted.size === 0) return;
+    if (!onApply || !canApply) return;
+    if (viewMode === "stacked") {
+      onApply(afterHtml, diff.items.map((item) => item.id));
+      return;
+    }
+    if (accepted.size === 0) return;
     const ids = diff.items.filter((item) => accepted.has(item.id)).map((item) => item.id);
     onApply(applyBlockDiff(beforeHtml, diff, ids), ids);
-  }, [accepted, applyBlockDiff, beforeHtml, canApply, diff, onApply]);
+  }, [accepted, afterHtml, beforeHtml, canApply, diff, onApply, viewMode]);
 
   const summary = (
     <div className="flex flex-wrap items-center gap-2 rounded-md border border-line bg-surface-2 px-2.5 py-1.5">
@@ -102,20 +119,73 @@ export function DiffReview({
           {tr("修改 {count} 处", { count: diff.changed })}
         </span>
       ) : null}
-      {readOnly ? null : (
-        <div className="ml-auto flex items-center gap-1">
-          <Button variant="ghost" size="sm" onClick={selectAll} disabled={diff.items.length === 0}>
-            {tr("全选")}
-          </Button>
-          <Button variant="ghost" size="sm" onClick={clearAll} disabled={accepted.size === 0}>
-            {tr("全不选")}
-          </Button>
+      <div className="ml-auto flex flex-wrap items-center gap-1">
+        <div role="group" aria-label={tr("对照视图")} className="inline-flex items-center rounded-md border border-line bg-surface p-0.5">
+          <button
+            type="button"
+            aria-pressed={viewMode === "blocks"}
+            onClick={() => setViewMode("blocks")}
+            className={cn(
+              "rounded px-2 py-0.5 text-[11px] transition-colors",
+              viewMode === "blocks" ? "bg-accent/15 font-medium text-accent" : "text-ink-3 hover:text-ink",
+            )}
+          >
+            {tr("逐段上下对照")}
+          </button>
+          <button
+            type="button"
+            aria-pressed={viewMode === "stacked"}
+            onClick={() => setViewMode("stacked")}
+            className={cn(
+              "rounded px-2 py-0.5 text-[11px] transition-colors",
+              viewMode === "stacked" ? "bg-accent/15 font-medium text-accent" : "text-ink-3 hover:text-ink",
+            )}
+          >
+            {tr("全文上下分栏")}
+          </button>
         </div>
-      )}
+        {readOnly || viewMode === "stacked" ? null : (
+          <>
+            <Button variant="ghost" size="sm" onClick={selectAll} disabled={diff.items.length === 0}>
+              {tr("全选")}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={clearAll} disabled={accepted.size === 0}>
+              {tr("全不选")}
+            </Button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+
+  const stackedView = (
+    <div className="flex flex-col gap-3">
+      <section className="rounded-lg border border-line bg-surface-2/60 p-3">
+        <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-medium text-ink-3">
+          <span>{tr("原文（修改前）")}</span>
+          <span className="tabular-nums text-ink-4">{tr("{count} 字", { count: beforeWords })}</span>
+        </div>
+        <div className="scroll-thin max-h-60 overflow-y-auto whitespace-pre-wrap break-words font-serif text-[14px] leading-[1.9] text-ink-2">
+          {beforePlain || tr("正文为空")}
+        </div>
+      </section>
+      <section className="rounded-lg border border-jade/30 bg-jade-soft/20 p-3">
+        <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-medium text-jade">
+          <span>{tr("修订稿（修改后）")}</span>
+          <span className="tabular-nums text-ink-3">
+            {tr("{count} 字", { count: afterWords })}
+            {afterWords !== beforeWords ? `（${afterWords > beforeWords ? "+" : ""}${afterWords - beforeWords}）` : ""}
+          </span>
+        </div>
+        <div className="scroll-thin max-h-60 overflow-y-auto whitespace-pre-wrap break-words font-serif text-[14px] leading-[1.9] text-ink">
+          {afterPlain || tr("正文为空")}
+        </div>
+      </section>
     </div>
   );
 
   const blocks =
+    viewMode === "stacked" ? stackedView :
     diff.items.length === 0 ? (
       <EmptyState
         icon={<FileText className="size-5" />}
@@ -184,10 +254,10 @@ export function DiffReview({
         variant="primary"
         size="sm"
         onClick={apply}
-        disabled={!canApply || accepted.size === 0}
+        disabled={!canApply || (viewMode === "blocks" && accepted.size === 0)}
         title={!canApply ? disabledHint : undefined}
       >
-        {tr("应用到正文（接受 {count} 项）", { count: accepted.size })}
+        {viewMode === "stacked" ? tr("整篇替换为修订稿") : tr("应用到正文（接受 {count} 项）", { count: accepted.size })}
       </Button>
     </div>
   );

@@ -8,12 +8,15 @@ export interface HandOffReference {
   label: string;
 }
 
+import type { AgentSkillId } from "@/lib/ai/agent/v2/types";
 import type { MemeInjection } from "@/lib/types";
 
 export interface HandOffDetail {
   reference: HandOffReference | null;
   taskId: string;
   taskLabel: string;
+  /** 指定交接后自动切换到的 Agent 3.0 专精技能 */
+  skillId?: AgentSkillId;
   mode?: "character_epistemic_rewrite";
   characterId?: string;
   characterName?: string;

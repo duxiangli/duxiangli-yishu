@@ -14,13 +14,16 @@ import {
 } from "lucide-react";
 import { Badge, Button, useToast } from "@/components/ui/kit";
 import { useT } from "@/lib/i18n";
-import type { AgentTraceItem, CriticReport, MemoryPatchProposal } from "@/lib/ai/agent/v2/types";
+import type { AgentTraceItem, CriticReport, MemoryPatchProposal, TextPatchProposal } from "@/lib/ai/agent/v2/types";
 import { copyText } from "@/lib/ui/clipboard";
 import { cn } from "@/lib/ui/cn";
 
 interface AgentTraceCardProps {
   traces: AgentTraceItem[];
   criticReport?: CriticReport | null;
+  textPatches?: TextPatchProposal[];
+  onApplyTextPatch?: (patch: TextPatchProposal, index: number) => void;
+  appliedPatchIndices?: Set<number>;
   memoryPatches?: MemoryPatchProposal[];
   onAutoRepair?: (report: CriticReport) => void;
   onDismissCritic?: () => void;
@@ -47,6 +50,9 @@ const TOOL_LABEL: Record<string, string> = {
 export function AgentTraceCard({
   traces,
   criticReport,
+  textPatches = [],
+  onApplyTextPatch,
+  appliedPatchIndices,
   memoryPatches = [],
   onAutoRepair,
   onDismissCritic,
@@ -57,7 +63,7 @@ export function AgentTraceCard({
   const { toast } = useToast();
   const [expanded, setExpanded] = React.useState(false);
 
-  if (traces.length === 0 && !criticReport && memoryPatches.length === 0) return null;
+  if (traces.length === 0 && !criticReport && textPatches.length === 0 && memoryPatches.length === 0) return null;
 
   const uniqueTools = [...new Set(traces.map((t) => tr(TOOL_LABEL[t.toolName] ?? t.toolName)))].slice(0, 3);
   const hasHighIssue = Boolean(criticReport && !criticReport.passed);
@@ -175,12 +181,12 @@ export function AgentTraceCard({
                 {tr("忽略并进入审阅")}
               </Button>
             ) : null}
-            {onAutoRepair ? (
+            {onAutoRepair || repairDone ? (
               <Button
                 size="sm"
                 variant="primary"
-                disabled={repairing || repairDone}
-                onClick={() => onAutoRepair(criticReport)}
+                disabled={repairing || repairDone || !onAutoRepair}
+                onClick={() => onAutoRepair?.(criticReport)}
               >
                 {repairDone
                   ? tr("已完成本轮自修")
@@ -190,6 +196,67 @@ export function AgentTraceCard({
               </Button>
             ) : null}
           </div>
+          {repairDone ? (
+            <p className="text-[10px] text-ink-3">
+              {tr("本轮服务端外科自修已达 1 次上限；可直接应用上方修订稿到正文，或重新发起生成。")}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* 正文修订提案卡片（支持逐条预览与一键应用；锁金句冲突时明确说明原因） */}
+      {textPatches.length > 0 ? (
+        <div
+          data-agent-text-patches="true"
+          className="space-y-1.5 rounded-lg border border-accent/40 bg-surface-2/60 p-2.5 text-[11px]"
+        >
+          <div className="flex items-center justify-between gap-2 font-medium text-ink">
+            <span>{tr("正文修订提案（共 {count} 条）", { count: textPatches.length })}</span>
+          </div>
+          {textPatches.map((patch, idx) => {
+            const isApplied = appliedPatchIndices?.has(idx) === true;
+            return (
+              <div
+                key={`${patch.anchorQuote.slice(0, 20)}-${idx}`}
+                className="space-y-1.5 rounded border border-line bg-surface p-2 text-[10.5px]"
+              >
+                <div className="break-words font-medium text-ink">{patch.reason}</div>
+                <div className="rounded border-l-2 border-danger/35 bg-danger/5 px-2 py-1 text-[10px] text-ink-3 line-through">
+                  {patch.anchorQuote.slice(0, 140)}
+                </div>
+                <div className="rounded border-l-2 border-jade/45 bg-jade/5 px-2 py-1 text-[10.5px] text-ink">
+                  {patch.replacementText.slice(0, 220)}
+                </div>
+                {patch.lockConflict ? (
+                  <p className="text-[10px] text-danger">
+                    {tr("该提案触碰章节锁金句，已阻止自动覆盖；请先在正文手动解锁，或复制修订稿手动微调。")}
+                  </p>
+                ) : null}
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      void copyText(patch.replacementText);
+                      toast({ title: tr("已复制修订稿"), tone: "success" });
+                    }}
+                  >
+                    {tr("复制修订稿")}
+                  </Button>
+                  {onApplyTextPatch ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={patch.lockConflict || isApplied}
+                      onClick={() => onApplyTextPatch(patch, idx)}
+                    >
+                      {isApplied ? tr("已应用到正文") : tr("采纳并应用到正文")}
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
         </div>
       ) : null}
 

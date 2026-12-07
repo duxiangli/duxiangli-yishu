@@ -4,6 +4,7 @@ import * as React from "react";
 import { ApiError, apiPatch } from "@/lib/client/api";
 import { HAND_OFF_EVENT, takeHandOff, type HandOffDetail } from "@/lib/editor/hand-off";
 import { useT } from "@/lib/i18n";
+import type { AgentSkillId } from "@/lib/ai/agent/v2/types";
 import type { AppSettings, ContextConfig, MemeInjection } from "@/lib/types";
 import { readSession, writeSession } from "@/lib/ui/session-cache";
 import { useToast } from "@/components/ui/kit";
@@ -17,6 +18,7 @@ import { createContextConfig } from "./utils";
 export interface HandOffTaskState {
   id: string;
   label: string;
+  skillId?: AgentSkillId;
   mode?: "character_epistemic_rewrite";
   characterId?: string;
   characterName?: string;
@@ -175,6 +177,7 @@ export function useAiPanelState({
         setTask({
           id: detail.taskId,
           label: detail.taskLabel,
+          skillId: detail.skillId,
           mode: detail.mode,
           characterId: detail.characterId,
           characterName: detail.characterName,
