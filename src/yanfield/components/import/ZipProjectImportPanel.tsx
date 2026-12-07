@@ -28,6 +28,8 @@ interface ZipProjectImportPanelProps {
   novels: Novel[];
   lockedNovelId?: string;
   defaultTargetMode: "new" | "existing";
+  initialFile?: File | null;
+  onInitialFileConsumed?: () => void;
   onClose: () => void;
   onImported?: (result: ImportDialogResult) => void;
 }
@@ -45,6 +47,8 @@ export function ZipProjectImportPanel({
   novels,
   lockedNovelId,
   defaultTargetMode,
+  initialFile,
+  onInitialFileConsumed,
   onClose,
   onImported,
 }: ZipProjectImportPanelProps) {
@@ -112,6 +116,9 @@ export function ZipProjectImportPanel({
     return effectiveItems.find((i) => i.itemId === activeItemId) ?? filteredItems[0] ?? effectiveItems[0];
   }, [activeItemId, effectiveItems, filteredItems]);
 
+  const handleAnalyzeFileRef = React.useRef<(file: File) => Promise<void>>(async () => {});
+  const consumedFileRef = React.useRef<File | null>(null);
+
   const handleAnalyzeFile = async (file: File) => {
     if (!file.name.toLowerCase().endsWith(".zip")) {
       setError(tr("请选择 .zip 格式的书稿工程压缩包"));
@@ -157,6 +164,14 @@ export function ZipProjectImportPanel({
       setPhaseText("");
     }
   };
+  handleAnalyzeFileRef.current = handleAnalyzeFile;
+
+  React.useEffect(() => {
+    if (!initialFile || consumedFileRef.current === initialFile) return;
+    consumedFileRef.current = initialFile;
+    onInitialFileConsumed?.();
+    void handleAnalyzeFileRef.current(initialFile);
+  }, [initialFile, onInitialFileConsumed]);
 
   const updateItemOverride = (itemId: string, patch: Partial<ZipApplyOverride>) => {
     setOverrides((prev) => ({

@@ -24,7 +24,7 @@ import type {
 } from "./zip-types";
 
 const SESSION_TTL_MS = 30 * 60_000;
-const AI_BATCH_SIZE = 10;
+const AI_BATCH_SIZE = 5;
 const AI_SNIPPET_CHARS = 800;
 
 export interface ZipAnalysisSession {
@@ -443,7 +443,7 @@ async function defaultAiComplete(systemPrompt: string, userPrompt: string): Prom
       systemStaticPrefix: systemPrompt,
       messages: [{ role: "user", content: userPrompt }],
       temperature: 0.1,
-      maxOutputTokens: 1600,
+      maxOutputTokens: 4096,
       responseFormat: { type: "json_object" },
     });
     return res.text;
@@ -465,7 +465,7 @@ async function defaultAiComplete(systemPrompt: string, userPrompt: string): Prom
     model: target.model,
     thinkingLevel: "off",
     temperature: 0.1,
-    maxTokens: 1600,
+    maxTokens: 4096,
     messages: [
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt },
@@ -476,13 +476,53 @@ async function defaultAiComplete(systemPrompt: string, userPrompt: string): Prom
   return output;
 }
 
+function escapeControlCharsInJsonStrings(input: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+      } else if (ch === "\\") {
+        out += ch;
+        escaped = true;
+      } else if (ch === '"') {
+        out += ch;
+        inString = false;
+      } else if (ch === "\n") {
+        out += "\\n";
+      } else if (ch === "\r") {
+        out += "\\r";
+      } else if (ch === "\t") {
+        out += "\\t";
+      } else {
+        out += ch;
+      }
+    } else {
+      if (ch === '"') inString = true;
+      out += ch;
+    }
+  }
+  return out;
+}
+
 function cleanJsonText(raw: string): string {
-  return raw
+  let cleaned = raw
     .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/<think>[\s\S]*$/gi, "")
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/i, "")
     .trim();
+  const firstBrace = cleaned.indexOf("{");
+  const lastBrace = cleaned.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    cleaned = cleaned.slice(firstBrace, lastBrace + 1);
+  }
+  return escapeControlCharsInJsonStrings(cleaned);
 }
 
 async function refineWithAi(

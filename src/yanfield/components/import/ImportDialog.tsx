@@ -102,6 +102,7 @@ export function ImportDialog({
   const [error, setError] = React.useState<string | null>(null);
 
   const [importTab, setImportTab] = React.useState<"manuscript" | "zip_ai">("manuscript");
+  const [pendingZipFile, setPendingZipFile] = React.useState<File | null>(null);
   const [targetMode, setTargetMode] = React.useState<TargetMode>(defaultTargetMode);
   const [selectedNovelId, setSelectedNovelId] = React.useState("");
   const [newTitle, setNewTitle] = React.useState("");
@@ -122,6 +123,7 @@ export function ImportDialog({
   React.useEffect(() => {
     if (!open) return;
     setImportTab("manuscript");
+    setPendingZipFile(null);
     setFileName("");
     setPreview(null);
     setSelected(new Set());
@@ -177,6 +179,11 @@ export function ImportDialog({
   const canImport = Boolean(preview) && selectedItems.length > 0 && !overLimit && targetReady && !parsing;
 
   const parseFile = async (file: File) => {
+    if (file.name.toLowerCase().endsWith(".zip")) {
+      setPendingZipFile(file);
+      setImportTab("zip_ai");
+      return;
+    }
     setFileName(file.name);
     setPreview(null);
     setSelected(new Set());
@@ -363,6 +370,8 @@ export function ImportDialog({
           novels={novels}
           lockedNovelId={lockedNovelId}
           defaultTargetMode={defaultTargetMode}
+          initialFile={pendingZipFile}
+          onInitialFileConsumed={() => setPendingZipFile(null)}
           onClose={onClose}
           onImported={onImported}
         />
