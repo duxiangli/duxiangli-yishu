@@ -117,7 +117,32 @@ export function AiPanel({
     setSettingsData,
   });
 
-  const target = React.useMemo(() => describeModelTarget(settings, providers?.items, "chat"), [settings, providers]);
+  const gatewayApi = useApi<AiProfilesStatePublic>("/api/ai/providers");
+  const enabledProfiles = React.useMemo(
+    () => (gatewayApi.data?.profiles ?? []).filter((p) => p.enabled),
+    [gatewayApi.data?.profiles],
+  );
+  const [selectedProfileId, setSelectedProfileId] = React.useState<string>("");
+  const activeGatewayProfile = React.useMemo(() => {
+    const id = selectedProfileId || gatewayApi.data?.roleAssignments?.writing || gatewayApi.data?.defaultProfileId || "";
+    return enabledProfiles.find((p) => p.id === id) ?? enabledProfiles[0] ?? null;
+  }, [enabledProfiles, gatewayApi.data?.defaultProfileId, gatewayApi.data?.roleAssignments?.writing, selectedProfileId]);
+
+  const target = React.useMemo(() => {
+    if (activeGatewayProfile) {
+      return {
+        providerId: activeGatewayProfile.id,
+        providerName: activeGatewayProfile.name,
+        providerKind: "deepseek" as const,
+        model: activeGatewayProfile.model,
+        modelLabel: activeGatewayProfile.model,
+        contextWindow: activeGatewayProfile.contextWindow ?? null,
+        maxOutputTokens: activeGatewayProfile.maxOutputTokens ?? null,
+        ready: Boolean(activeGatewayProfile.model.trim()),
+      };
+    }
+    return describeModelTarget(settings, providers?.items, "chat");
+  }, [activeGatewayProfile, settings, providers]);
 
   const getContextSelection = React.useCallback(() => bridge?.getSelectionText().trim() ?? "", [bridge]);
   const preview = useContextPreview({
@@ -160,12 +185,6 @@ export function AiPanel({
   }, [refreshMemoryDiff]);
 
   const [conflictQueueOpen, setConflictQueueOpen] = React.useState(false);
-  const gatewayApi = useApi<AiProfilesStatePublic>("/api/ai/providers");
-  const enabledProfiles = React.useMemo(
-    () => (gatewayApi.data?.profiles ?? []).filter((p) => p.enabled),
-    [gatewayApi.data?.profiles],
-  );
-  const [selectedProfileId, setSelectedProfileId] = React.useState<string>("");
   const [switchingModel, setSwitchingModel] = React.useState(false);
   const [activeSkill, setActiveSkill] = React.useState<AgentSkillId>("scene_writer");
   const [enableBeatPlan, setEnableBeatPlan] = React.useState(false);
@@ -187,10 +206,6 @@ export function AiPanel({
   const lastAgentPromptRef = React.useRef("");
   const approvedBeatsRef = React.useRef<BeatPlanItem[] | undefined>(undefined);
   const suppressCriticOnceRef = React.useRef(false);
-  const activeGatewayProfile = React.useMemo(() => {
-    const id = selectedProfileId || gatewayApi.data?.roleAssignments?.writing || gatewayApi.data?.defaultProfileId || "";
-    return enabledProfiles.find((p) => p.id === id) ?? enabledProfiles[0] ?? null;
-  }, [enabledProfiles, gatewayApi.data?.defaultProfileId, gatewayApi.data?.roleAssignments?.writing, selectedProfileId]);
 
   useDataChanged(() => {
     void gatewayApi.refresh();
