@@ -436,6 +436,16 @@ export function ModelPicker({
                             <span className="shrink-0 rounded-full border border-line px-1.5 font-mono text-[9.5px] text-ink-4">
                               {prof.protocol}
                             </span>
+                            {prof.capabilities.reasoning ? (
+                              <span className="shrink-0 rounded border border-accent/30 bg-accent-soft/60 px-1 text-[9px] text-accent">
+                                {tr("推理")}
+                              </span>
+                            ) : null}
+                            {prof.capabilities.promptCaching !== "none" ? (
+                              <span className="shrink-0 rounded border border-jade/30 bg-jade/10 px-1 text-[9px] text-jade">
+                                {tr("缓存")}
+                              </span>
+                            ) : null}
                           </div>
                           {modelList.map((mid) => {
                             const selected = isActiveProfile && prof.model === mid;

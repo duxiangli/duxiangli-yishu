@@ -60,6 +60,8 @@ export interface ChatComposerProps {
   onStyleChange?: (style: string | null) => void;
   /** 输入区底部左侧的模型选择器节点（由面板注入 ModelPicker） */
   modelSlot?: React.ReactNode;
+  /** 输入区底栏的编审选项浮层触发器（由面板注入 EditorialOptionsPopover） */
+  editorialSlot?: React.ReactNode;
   /** `/` 触发的技能快捷选项：选中后把 prompt 填入输入框 */
   skillOptions?: SkillOption[];
   /** 设定卡交给助手时带上的任务芯片，发送前可删 */
@@ -98,6 +100,7 @@ export function ChatComposer({
   style = null,
   onStyleChange,
   modelSlot,
+  editorialSlot,
   skillOptions,
   task = null,
   onClearTask,
@@ -387,14 +390,13 @@ export function ChatComposer({
             </span>
           </div>
         ) : null}
-        <div className="mb-1 flex items-center justify-between gap-2">
-          <button type="button" className="flex items-center gap-1.5 rounded-md px-1 py-1 text-[11px] text-ink-3 transition-colors hover:text-jade" onClick={()=>handleModeChange(mode==="skill"?"chat":"skill")} aria-expanded={mode==="skill"}><Sparkles className="size-3"/>{tr("技能")}</button>
-          {selectionLength > 0 ? (
+        {selectionLength > 0 ? (
+          <div className="mb-1 flex items-center justify-end gap-2">
             <span className="min-w-0 truncate text-[10.5px] text-jade" title={selectionText}>
               {tr("将引用选中正文 · {count} 字", { count: selectionLength })}
             </span>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
 
         {/* 「技能」mode：在输入框内展开技能列表，选中后填 prompt 并切回对话 */}
         {skillPanelOpen && !slash.open ? (
@@ -422,44 +424,6 @@ export function ChatComposer({
           </div>
         ) : null}
 
-        {/* 输入区快捷 chips：智能体 / 文风 / 档案 */}
-        <div className="mb-1 flex flex-wrap items-center gap-1">
-          {onOpenAgent ? (
-            <button
-              type="button"
-              onClick={onOpenAgent}
-              disabled={disabled || streaming}
-              className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] text-ink-3 transition-colors duration-150 hover:border-accent/30 hover:text-ink disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <UserCog className="size-3" />
-              {agentName ? tr("+ 智能体 · {name}", { name: agentName }) : tr("+ 智能体")}
-            </button>
-          ) : null}
-          {onStyleChange ? (
-            <Dropdown
-              width={210}
-              trigger={
-                <span className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] text-ink-3 transition-colors duration-150 hover:border-accent/30 hover:text-ink">
-                  <Palette className="size-3" />
-                  {style ? tr("文风 · {style}", { style: tr(style) }) : tr("文风")}
-                  <ChevronDown className="size-2.5" />
-                </span>
-              }
-              items={styleItems}
-            />
-          ) : null}
-          {onOpenContext ? (
-            <button
-              type="button"
-              onClick={onOpenContext}
-              className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] text-ink-3 transition-colors duration-150 hover:border-accent/30 hover:text-ink"
-            >
-              <BookMarked className="size-3" />
-              {tr("档案")}
-            </button>
-          ) : null}
-        </div>
-
         <textarea
           ref={textareaRef}
           value={value}
@@ -479,17 +443,33 @@ export function ChatComposer({
           onSelect={(event) => detectMention(event.currentTarget)}
           placeholder={placeholderText}
           aria-label={tr("输入消息")}
-          className="scroll-thin block min-h-[72px] max-h-[180px] w-full resize-none bg-transparent px-0.5 py-1 text-[13.5px] leading-6 text-ink outline-none placeholder:text-ink-4 dark:placeholder:text-ink-3"
+          className="scroll-thin block min-h-[60px] max-h-[160px] w-full resize-none bg-transparent px-0.5 py-1 text-[13.5px] leading-6 text-ink outline-none placeholder:text-ink-4 dark:placeholder:text-ink-3"
         />
 
         <div className="mt-1 flex min-w-0 items-center gap-1">
-          {modelSlot ? <span className="min-w-0 max-w-[46%] shrink overflow-hidden">{modelSlot}</span> : null}
+          {modelSlot ? <span className="min-w-0 max-w-[42%] shrink overflow-hidden">{modelSlot}</span> : null}
+          {editorialSlot}
+          {onStyleChange ? (
+            <Dropdown
+              width={210}
+              trigger={
+                <span
+                  title={style ? tr("文风 · {style}", { style: tr(style) }) : tr("文风")}
+                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-line bg-surface px-1.5 text-[11px] text-ink-3 transition-colors duration-150 hover:border-accent/30 hover:text-ink"
+                >
+                  <Palette className="size-3 shrink-0" />
+                  <ChevronDown className="size-2.5 shrink-0" />
+                </span>
+              }
+              items={styleItems}
+            />
+          ) : null}
           <IconButton label={tr("引用资料")} size="sm" onClick={insertAt} disabled={disabled || streaming}>
             <AtSign className="size-3.5" />
           </IconButton>
           {onOpenContext ? (
-            <IconButton label={tr("上下文设置")} size="sm" onClick={onOpenContext}>
-              <Gauge className="size-3.5" />
+            <IconButton label={tr("档案与上下文")} size="sm" onClick={onOpenContext}>
+              <BookMarked className="size-3.5" />
             </IconButton>
           ) : null}
           <span className="flex-1"/>

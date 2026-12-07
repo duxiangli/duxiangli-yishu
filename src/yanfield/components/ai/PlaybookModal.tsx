@@ -48,9 +48,9 @@ function TagListEditor({
   };
 
   return (
-    <div className="space-y-1">
-      <div className="text-[11px] font-medium text-ink-2">{label}</div>
-      <div className="flex items-center gap-1.5">
+    <div className="space-y-1.5">
+      <div className="text-[11.5px] font-medium text-ink-2">{label}</div>
+      <div className="flex min-w-0 items-center gap-2.5">
         <Input
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
@@ -61,27 +61,34 @@ function TagListEditor({
             }
           }}
           placeholder={placeholder}
-          className="h-7 min-w-0 flex-1 text-[11px]"
+          className="h-10 min-w-0 flex-1 text-[12px]"
         />
-        <Button size="sm" variant="secondary" icon={<Plus className="size-3" />} onClick={add}>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={!draft.trim()}
+          icon={<Plus className="size-3.5 shrink-0" />}
+          onClick={add}
+          className="h-10 shrink-0 whitespace-nowrap px-3.5"
+        >
           {tr("添加")}
         </Button>
       </div>
       {items.length > 0 ? (
-        <div className="flex flex-wrap gap-1 pt-0.5">
+        <div className="flex flex-wrap gap-1.5 pt-1">
           {items.map((item) => (
             <span
               key={item}
-              className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-2 px-2 py-0.5 text-[10.5px] text-ink"
+              className="inline-flex max-w-full items-center gap-1 rounded-full border border-line bg-surface-2 px-2.5 py-0.5 text-[11px] text-ink"
             >
-              <span className="max-w-[200px] truncate">{item}</span>
+              <span className="max-w-[220px] truncate">{item}</span>
               <button
                 type="button"
                 aria-label={tr("删除")}
                 onClick={() => onChange(items.filter((x) => x !== item))}
-                className="text-ink-3 hover:text-danger"
+                className="shrink-0 text-ink-3 hover:text-danger"
               >
-                <X className="size-2.5" />
+                <X className="size-3" />
               </button>
             </span>
           ))}
@@ -184,36 +191,36 @@ export function PlaybookModal({ open, novelId, onClose }: PlaybookModalProps) {
           </button>
         </div>
 
-        <div className="space-y-3 overflow-y-auto px-4 py-3 text-[11.5px]">
+        <div className="scroll-thin space-y-4 overflow-y-auto px-5 py-4 text-[12px]">
           {loading ? (
-            <div className="py-4 text-center text-ink-3">{tr("读取中…")}</div>
+            <div className="py-6 text-center text-ink-3">{tr("读取中…")}</div>
           ) : (
             <>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <label className="space-y-1">
-                  <span className="text-[11px] font-medium text-ink-2">{tr("叙事视角规则")}</span>
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                <label className="space-y-1.5">
+                  <span className="block text-[11.5px] font-medium text-ink-2">{tr("叙事视角规则")}</span>
                   <select
                     value={playbook.povRule}
                     onChange={(e) =>
                       setPlaybook((p) => ({ ...p, povRule: e.target.value as BookPovRule }))
                     }
-                    className="w-full rounded border border-line bg-surface px-2 py-1 text-[11.5px] text-ink"
+                    className="h-10 w-full rounded-md border border-line bg-surface px-2.5 text-[12px] text-ink"
                   >
                     <option value="unlimited">{tr("不限视角")}</option>
                     <option value="limited_third">{tr("第三人称限制视角")}</option>
                     <option value="first_person">{tr("第一人称视角")}</option>
                   </select>
                 </label>
-                <label className="flex cursor-pointer items-center gap-2 self-end rounded border border-line bg-surface-2/50 px-2.5 py-1.5 text-[11px] text-ink-2">
+                <label className="flex h-10 cursor-pointer items-center gap-2 self-end rounded-md border border-line bg-surface-2/50 px-3 text-[11.5px] text-ink-2">
                   <input
                     type="checkbox"
                     checked={playbook.activePovGuard}
                     onChange={(e) =>
                       setPlaybook((p) => ({ ...p, activePovGuard: e.target.checked }))
                     }
-                    className="size-3.5 accent-[var(--accent)]"
+                    className="size-3.5 shrink-0 accent-[var(--accent)]"
                   />
-                  <span>{tr("单 POV 心理越界快检")}</span>
+                  <span className="truncate">{tr("单 POV 心理越界快检")}</span>
                 </label>
               </div>
 
@@ -245,11 +252,17 @@ export function PlaybookModal({ open, novelId, onClose }: PlaybookModalProps) {
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-line px-4 py-2.5">
-          <Button size="sm" variant="ghost" onClick={onClose}>
+        <div className="flex items-center justify-end gap-2.5 border-t border-line px-5 pt-3 pb-3.5">
+          <Button size="sm" variant="ghost" onClick={onClose} className="shrink-0 whitespace-nowrap">
             {tr("取消")}
           </Button>
-          <Button size="sm" variant="primary" disabled={saving || loading} onClick={() => void handleSave()}>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={saving || loading}
+            onClick={() => void handleSave()}
+            className="shrink-0 whitespace-nowrap"
+          >
             {tr("保存编审铁律")}
           </Button>
         </div>

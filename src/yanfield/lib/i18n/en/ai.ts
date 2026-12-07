@@ -861,4 +861,12 @@ export const ai: Record<string, TranslateValue> = {
     other: "{count} multi-platform profiles",
   },
   "上下文 {size}": "Context {size}",
+  "溢出": "Overflow",
+  "抽取": "Extract",
+  "查看明细": "Details",
+  "编审选项": "Editorial Options",
+  "编审": "Editorial",
+  "编审 · {count}": "Editorial · {count}",
+  "本书编审铁律…": "Book Editorial Playbook…",
+  "档案与上下文": "Archives & Context",
 }

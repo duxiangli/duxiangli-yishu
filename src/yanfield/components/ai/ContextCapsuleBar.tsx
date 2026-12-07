@@ -53,7 +53,7 @@ export function ContextCapsuleBar({
   className,
 }: ContextCapsuleBarProps) {
   const tr = useT();
-  const [collapsed, setCollapsed] = React.useState(false);
+  const [collapsed, setCollapsed] = React.useState(true);
   const [expandedAll, setExpandedAll] = React.useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = React.useState(false);
 
@@ -83,16 +83,17 @@ export function ContextCapsuleBar({
         className,
       )}
     >
-      {/* 顶行：预算进度条 + 抽取按钮 + 折叠切换 */}
+      {/* 顶行：单行紧凑摘要栏（预算条 + 紧凑状态徽标 + 抽取 + 展开/折叠） */}
       <div className="flex min-w-0 items-center gap-1.5">
         <button
           type="button"
-          onClick={onOpenDrawer}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+          onClick={() => setCollapsed((v) => !v)}
+          aria-expanded={!collapsed}
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
           title={tr("查看上下文分节明细")}
         >
           <span className="shrink-0 font-medium text-ink-2">{tr("记忆上下文")}</span>
-          <div className="h-1.5 min-w-[40px] flex-1 overflow-hidden rounded-full bg-surface-2">
+          <div className="h-1.5 min-w-[32px] flex-1 overflow-hidden rounded-full bg-surface-2">
             <div className={cn("h-full rounded-full transition-all duration-200", barTone)} style={{ width: `${barWidth}%` }} />
           </div>
           <span
@@ -101,26 +102,46 @@ export function ContextCapsuleBar({
               isOverflow ? "font-semibold text-danger" : "text-ink-3",
             )}
           >
-            {formatTokens(usedTokens)} / {formatTokens(hardCapTokens)} ({usagePercent}%)
+            {formatTokens(usedTokens)} / {formatTokens(hardCapTokens)}
           </span>
         </button>
+
+        {collapsed && isOverflow ? (
+          <button
+            type="button"
+            onClick={() => setCollapsed(false)}
+            className="inline-flex shrink-0 items-center gap-0.5 rounded border border-danger/40 bg-danger/15 px-1.5 py-0.5 text-[10px] font-medium text-danger"
+          >
+            <AlertTriangle className="size-2.5 shrink-0" />
+            <span>{tr("溢出")}</span>
+          </button>
+        ) : collapsed && unregisteredTerms.length > 0 ? (
+          <button
+            type="button"
+            onClick={() => {
+              setCollapsed(false);
+              setDiagnosticsOpen(true);
+            }}
+            className="inline-flex shrink-0 items-center gap-0.5 rounded border border-gold/40 bg-gold/15 px-1.5 py-0.5 text-[10px] font-medium text-gold"
+          >
+            <span>{tr("未登记专名 {count}", { count: unregisteredTerms.length })}</span>
+          </button>
+        ) : null}
 
         {onOpenConflicts && openConflictCount > 0 ? (
           <button
             type="button"
             onClick={onOpenConflicts}
             className={cn(
-              "inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors",
+              "inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium transition-colors",
               conflictBlocked
                 ? "border-danger/45 bg-danger/15 text-danger hover:bg-danger/20"
                 : "border-gold/40 bg-gold/15 text-gold hover:bg-gold/25",
             )}
             title={tr("打开记忆冲突裁决队列")}
           >
-            <AlertTriangle className="size-3 shrink-0" />
-            <span className="tabular-nums">
-              {tr("待裁决冲突 ({count})", { count: openConflictCount })}
-            </span>
+            <AlertTriangle className="size-2.5 shrink-0" />
+            <span className="tabular-nums">{openConflictCount}</span>
           </button>
         ) : null}
 
@@ -130,18 +151,19 @@ export function ContextCapsuleBar({
             disabled={extracting}
             onClick={onExtractChapter}
             className={cn(
-              "inline-flex shrink-0 items-center gap-1 rounded border border-line bg-surface-2 px-1.5 py-0.5 text-[10.5px] font-medium text-ink-2 transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-50",
+              "inline-flex shrink-0 items-center gap-1 rounded border border-line bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-ink-2 transition-colors hover:border-accent/40 hover:text-accent disabled:opacity-50",
             )}
             title={tr("从本章正文抽取结构化状态变更")}
           >
             <Sparkles className={cn("size-3", extracting && "animate-pulse text-accent")} />
-            <span className="hidden sm:inline">{extracting ? tr("抽取中…") : tr("抽取本章状态")}</span>
+            <span>{extracting ? tr("抽取中…") : tr("抽取")}</span>
           </button>
         ) : null}
 
         <button
           type="button"
           onClick={() => setCollapsed((v) => !v)}
+          aria-expanded={!collapsed}
           aria-label={collapsed ? tr("展开记忆胶囊栏") : tr("收起记忆胶囊栏")}
           className="inline-flex size-5 shrink-0 items-center justify-center rounded text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
         >
@@ -149,6 +171,9 @@ export function ContextCapsuleBar({
         </button>
       </div>
 
+      {/* 展开区（限高滚动，避免挤没对话区） */}
+      {!collapsed ? (
+        <div className="scroll-thin max-h-[38vh] overflow-y-auto">
       {/* L2 超限护栏告警 */}
       {isOverflow ? (
         <div
@@ -163,8 +188,7 @@ export function ContextCapsuleBar({
       ) : null}
 
       {/* 分层胶囊区 */}
-      {!collapsed ? (
-        <div className={cn("mt-1.5 flex flex-wrap items-center gap-1", loading && "opacity-70")}>
+      <div className={cn("mt-1.5 flex flex-wrap items-center gap-1", loading && "opacity-70")}>
           {visibleCapsules.map((capsule) => (
             <span
               key={capsule.id}
@@ -241,11 +265,19 @@ export function ContextCapsuleBar({
                 </button>
               ))
             : null}
+          {onOpenDrawer ? (
+            <button
+              type="button"
+              onClick={onOpenDrawer}
+              className="inline-flex items-center rounded-full border border-line bg-surface-2 px-2 py-0.5 text-[10px] text-ink-3 transition-colors hover:text-ink"
+            >
+              {tr("查看明细")}
+            </button>
+          ) : null}
         </div>
-      ) : null}
 
       {/* P4-1 四区缓存前缀 / Spillover / 裁剪与未登记专名轻指标行 */}
-      {!collapsed && (memoryContext.staticZoneVersion !== undefined || spilloverTotal > 0 || hasDiagnostics) ? (
+      {memoryContext.staticZoneVersion !== undefined || spilloverTotal > 0 || hasDiagnostics ? (
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-line/60 pt-1.5 text-[10px] text-ink-3">
           {memoryContext.staticZoneVersion !== undefined ? (
             <span className="inline-flex items-center gap-1 rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-ink-2">
@@ -318,6 +350,8 @@ export function ContextCapsuleBar({
               </div>
             </div>
           ) : null}
+        </div>
+      ) : null}
         </div>
       ) : null}
     </div>
