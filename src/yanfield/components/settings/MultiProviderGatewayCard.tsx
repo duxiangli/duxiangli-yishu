@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Check, Cpu, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2, Zap } from "lucide-react";
+import { Check, Cpu, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2, X, Zap } from "lucide-react";
 import { apiDelete, apiGet, apiPatch, apiPost, notifyDataChanged } from "@/lib/client/api";
 import { useT } from "@/lib/i18n";
 import type {
@@ -62,6 +62,7 @@ export function MultiProviderGatewayCard() {
   const [protocol, setProtocol] = React.useState<ModelProtocol>("openai_chat");
   const [baseUrl, setBaseUrl] = React.useState("https://api.deepseek.com");
   const [model, setModel] = React.useState("deepseek-chat");
+  const [selectedModels, setSelectedModels] = React.useState<string[]>(["deepseek-chat"]);
   const [formModels, setFormModels] = React.useState<ProviderModelInfo[]>([]);
   const [formModelsLoading, setFormModelsLoading] = React.useState(false);
   const [formModelsError, setFormModelsError] = React.useState<string | null>(null);
@@ -105,7 +106,10 @@ export function MultiProviderGatewayCard() {
     setEndpointId(ep.id);
     setProtocol(ep.protocol);
     setBaseUrl(ep.baseUrl);
-    if (ep.defaultModel) setModel(ep.defaultModel);
+    if (ep.defaultModel) {
+      setModel(ep.defaultModel);
+      setSelectedModels([ep.defaultModel]);
+    }
     if (ep.protocol === "anthropic") {
       setCapabilities((prev) => ({ ...prev, promptCaching: "anthropic_ephemeral" }));
     }
@@ -120,7 +124,9 @@ export function MultiProviderGatewayCard() {
     setEndpointId(firstEp?.id ?? "");
     setProtocol(firstEp?.protocol ?? p.protocol);
     setBaseUrl(firstEp?.baseUrl ?? p.baseUrl);
-    setModel(firstEp?.defaultModel ?? p.defaultModel);
+    const nextModel = firstEp?.defaultModel ?? p.defaultModel;
+    setModel(nextModel);
+    setSelectedModels(nextModel ? [nextModel] : []);
     setContextWindow(p.contextWindow);
     setMaxOutputTokens(p.maxOutputTokens);
     setCapabilities({ ...p.capabilities });
@@ -156,6 +162,8 @@ export function MultiProviderGatewayCard() {
     setProtocol(p.protocol);
     setBaseUrl(p.baseUrl);
     setModel(p.model);
+    const pool = p.models && p.models.length > 0 ? p.models : [p.model];
+    setSelectedModels(pool.includes(p.model) ? [...pool] : [p.model, ...pool]);
     setContextWindow(p.contextWindow);
     setMaxOutputTokens(p.maxOutputTokens);
     setReasoningEffort(p.reasoningEffort ?? "off");
@@ -167,6 +175,28 @@ export function MultiProviderGatewayCard() {
     setFormModels(discoveredModels[p.id] ?? []);
     setFormModelsError(null);
     setEditorOpen(true);
+  };
+
+  const addModelToPool = (rawId: string, makePrimary = true) => {
+    const trimmed = rawId.trim();
+    if (!trimmed) return;
+    setSelectedModels((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
+    if (makePrimary) setModel(trimmed);
+  };
+
+  const toggleModelInPool = (rawId: string) => {
+    const trimmed = rawId.trim();
+    if (!trimmed) return;
+    setSelectedModels((prev) => {
+      if (prev.includes(trimmed)) {
+        if (prev.length <= 1) return prev;
+        const next = prev.filter((item) => item !== trimmed);
+        if (model.trim() === trimmed) setModel(next[0]);
+        return next;
+      }
+      if (!model.trim()) setModel(trimmed);
+      return [...prev, trimmed];
+    });
   };
 
   const fetchFormModels = React.useCallback(
@@ -248,6 +278,7 @@ export function MultiProviderGatewayCard() {
     }
     setSaving(true);
     try {
+      const normalizedModels = Array.from(new Set([model.trim(), ...selectedModels.map((m) => m.trim())].filter(Boolean)));
       let next: GatewayApiResponse;
       if (editingId) {
         next = await apiPatch<GatewayApiResponse>("/api/ai/providers", {
@@ -258,6 +289,7 @@ export function MultiProviderGatewayCard() {
             protocol,
             baseUrl: baseUrl.trim(),
             model: model.trim(),
+            models: normalizedModels,
             contextWindow,
             maxOutputTokens,
             reasoningEffort,
@@ -274,6 +306,7 @@ export function MultiProviderGatewayCard() {
           protocol,
           baseUrl: baseUrl.trim(),
           model: model.trim(),
+          models: normalizedModels,
           contextWindow,
           maxOutputTokens,
           reasoningEffort,
@@ -385,6 +418,35 @@ export function MultiProviderGatewayCard() {
     } catch (error) {
       toast({
         title: tr("更新默认档位失败"),
+        description: error instanceof Error ? error.message : String(error),
+        tone: "error",
+      });
+    }
+  };
+
+  const handleQuickSwitchModel = async (
+    p: ModelProfile,
+    nextModel: string,
+    contextWindowOverride?: number,
+  ) => {
+    const trimmed = nextModel.trim();
+    if (!trimmed) return;
+    const pool = Array.from(new Set([...(p.models ?? [p.model]), trimmed]));
+    try {
+      const next = await apiPatch<GatewayApiResponse>("/api/ai/providers", {
+        profile: {
+          id: p.id,
+          model: trimmed,
+          models: pool,
+          ...(contextWindowOverride ? { contextWindow: contextWindowOverride } : {}),
+        },
+      });
+      setState(next);
+      notifyDataChanged("providers");
+      toast({ title: tr("已切换当前模型"), description: trimmed, tone: "success" });
+    } catch (error) {
+      toast({
+        title: tr("切换模型失败"),
         description: error instanceof Error ? error.message : String(error),
         tone: "error",
       });
@@ -503,9 +565,9 @@ export function MultiProviderGatewayCard() {
                 className="w-full rounded border border-line bg-surface px-2 py-1 font-mono text-[11px] text-ink"
               />
             </label>
-            <div className="space-y-1">
+            <div className="space-y-1.5 sm:col-span-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-ink-2">{tr("模型 ID")}</span>
+                <span className="text-[11px] text-ink-2">{tr("模型 ID（支持套餐内多选）")}</span>
                 <button
                   type="button"
                   disabled={formModelsLoading}
@@ -523,7 +585,7 @@ export function MultiProviderGatewayCard() {
                   onChange={(e) => {
                     const nextId = e.target.value;
                     if (!nextId) return;
-                    setModel(nextId);
+                    addModelToPool(nextId, true);
                     const found = modelDropdownOptions.find((m) => m.id === nextId);
                     if (found?.contextWindow) setContextWindow(found.contextWindow);
                   }}
@@ -531,7 +593,7 @@ export function MultiProviderGatewayCard() {
                 >
                   <option value="">
                     {formModels.length > 0
-                      ? tr("已拉取 {count} 个在线模型，点击选择…", { count: formModels.length })
+                      ? tr("已拉取 {count} 个在线模型，点击加入并选用…", { count: formModels.length })
                       : tr("预设推荐模型（填 API Key 后自动拉取最新列表）")}
                   </option>
                   {modelDropdownOptions.map((m) => (
@@ -541,13 +603,93 @@ export function MultiProviderGatewayCard() {
                   ))}
                 </select>
               ) : null}
-              <input
-                type="text"
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                placeholder={tr("可直接从上方选择，或手动输入模型 ID")}
-                className="w-full rounded border border-line bg-surface px-2 py-1 font-mono text-[11px] text-ink"
-              />
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      addModelToPool(model, true);
+                    }
+                  }}
+                  placeholder={tr("可直接从上方选择，或手动输入模型 ID")}
+                  className="min-w-0 flex-1 rounded border border-line bg-surface px-2 py-1 font-mono text-[11px] text-ink"
+                />
+                <button
+                  type="button"
+                  onClick={() => addModelToPool(model, true)}
+                  className="shrink-0 rounded border border-line bg-surface px-2 py-1 text-[11px] text-ink-2 hover:border-accent/40 hover:text-accent"
+                >
+                  {tr("加入列表")}
+                </button>
+              </div>
+              {selectedModels.length > 0 ? (
+                <div className="space-y-1">
+                  <span className="text-[10.5px] text-ink-3">{tr("已加入该套餐的模型（点击设为主模型）")}</span>
+                  <div className="flex flex-wrap gap-1">
+                    {selectedModels.map((id) => {
+                      const active = model.trim() === id;
+                      return (
+                        <span
+                          key={id}
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px]",
+                            active
+                              ? "border-accent bg-accent-soft font-medium text-accent"
+                              : "border-line bg-surface text-ink-2",
+                          )}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setModel(id)}
+                            className="hover:underline"
+                          >
+                            {id}
+                          </button>
+                          {selectedModels.length > 1 ? (
+                            <button
+                              type="button"
+                              aria-label={tr("移除模型")}
+                              onClick={() => toggleModelInPool(id)}
+                              className="text-ink-3 hover:text-danger"
+                            >
+                              <X className="size-2.5" />
+                            </button>
+                          ) : null}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+              {formModels.length > 1 ? (
+                <div className="space-y-1">
+                  <span className="text-[10.5px] text-ink-3">{tr("在线可用模型（点击快速勾选加入或取消）")}</span>
+                  <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto rounded border border-line/70 bg-surface/60 p-1.5">
+                    {formModels.slice(0, 30).map((m) => {
+                      const checked = selectedModels.includes(m.id);
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => toggleModelInPool(m.id)}
+                          className={cn(
+                            "rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors",
+                            checked
+                              ? "border-accent bg-accent-soft text-accent"
+                              : "border-line bg-surface text-ink-2 hover:border-ink-3",
+                          )}
+                        >
+                          {checked ? "✓ " : "+ "}
+                          {m.id}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
               {formModelsError ? (
                 <p className="truncate text-[10px] text-danger" title={formModelsError}>
                   {formModelsError}
@@ -783,16 +925,45 @@ export function MultiProviderGatewayCard() {
                   </div>
                 ) : null}
 
+                {p.models && p.models.length > 1 ? (
+                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                    <span className="text-[10px] text-ink-3">{tr("套餐模型：")}</span>
+                    {p.models.map((mid) => {
+                      const active = p.model === mid;
+                      return (
+                        <button
+                          key={mid}
+                          type="button"
+                          onClick={() => {
+                            if (!active) void handleQuickSwitchModel(p, mid);
+                          }}
+                          className={cn(
+                            "rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors",
+                            active
+                              ? "border-accent bg-accent-soft font-medium text-accent"
+                              : "border-line bg-surface text-ink-2 hover:border-accent/40 hover:text-accent",
+                          )}
+                        >
+                          {mid}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+
                 {foundModels && foundModels.length > 0 ? (
                   <div className="flex flex-wrap gap-1 pt-0.5">
-                    {foundModels.slice(0, 12).map((m) => (
+                    {foundModels.slice(0, 16).map((m) => (
                       <button
                         key={m.id}
                         type="button"
-                        onClick={() => {
-                          openEditForm({ ...p, model: m.id, ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}) });
-                        }}
-                        className="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px] text-ink-2 hover:border-accent hover:text-accent"
+                        onClick={() => void handleQuickSwitchModel(p, m.id, m.contextWindow)}
+                        className={cn(
+                          "rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors",
+                          p.model === m.id
+                            ? "border-accent bg-accent-soft font-medium text-accent"
+                            : "border-line bg-surface text-ink-2 hover:border-accent hover:text-accent",
+                        )}
                       >
                         {m.id}
                       </button>

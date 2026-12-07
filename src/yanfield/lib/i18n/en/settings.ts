@@ -745,6 +745,18 @@ export const settings: Record<string, TranslateValue> = {
     one: "Fetched {count} online model, click to select…",
     other: "Fetched {count} online models, click to select…",
   },
+  "已拉取 {count} 个在线模型，点击加入并选用…": {
+    one: "Fetched {count} online model, click to add & select…",
+    other: "Fetched {count} online models, click to add & select…",
+  },
   "预设推荐模型（填 API Key 后自动拉取最新列表）": "Curated models (auto-fetches live list after entering API key)",
   "可直接从上方选择，或手动输入模型 ID": "Pick from above or enter a custom model ID",
+  "模型 ID（支持套餐内多选）": "Model IDs (multi-select supported in plan)",
+  "加入列表": "Add to list",
+  "已加入该套餐的模型（点击设为主模型）": "Models in this plan (click to set active)",
+  "移除模型": "Remove model",
+  "在线可用模型（点击快速勾选加入或取消）": "Available online models (click to toggle)",
+  "套餐模型：": "Plan models:",
+  "已切换当前模型": "Active model switched",
+  "切换模型失败": "Failed to switch model",
 }

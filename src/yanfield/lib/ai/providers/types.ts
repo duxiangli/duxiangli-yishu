@@ -36,6 +36,8 @@ export interface ModelProfile {
   protocol: ModelProtocol;
   baseUrl: string;
   model: string;
+  /** 该套餐/档位下勾选的多个可选模型（共享同一接口地址与密钥，可一键切换当前生效模型） */
+  models?: string[];
   contextWindow: number;
   maxOutputTokens: number;
   temperature?: number;

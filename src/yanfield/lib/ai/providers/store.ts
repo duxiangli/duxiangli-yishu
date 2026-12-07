@@ -210,6 +210,7 @@ export interface UpsertProfileInput {
   protocol: ModelProtocol;
   baseUrl: string;
   model: string;
+  models?: string[];
   contextWindow: number;
   maxOutputTokens: number;
   temperature?: number;
@@ -220,6 +221,25 @@ export interface UpsertProfileInput {
   apiKey?: string;
   clearApiKey?: boolean;
   setAsDefault?: boolean;
+}
+
+function normalizeModelList(primary: string, rawList?: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (val?: string) => {
+    const trimmed = typeof val === "string" ? val.trim() : "";
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+  push(primary);
+  if (Array.isArray(rawList)) {
+    for (const item of rawList) {
+      push(item);
+      if (out.length >= 50) break;
+    }
+  }
+  return out;
 }
 
 export async function createAiProfile(input: UpsertProfileInput): Promise<AiProfilesStatePublic> {
@@ -239,6 +259,7 @@ export async function createAiProfile(input: UpsertProfileInput): Promise<AiProf
     protocol: input.protocol,
     baseUrl: input.baseUrl.trim(),
     model: input.model.trim(),
+    models: normalizeModelList(input.model.trim(), input.models),
     contextWindow: Math.max(1024, Math.round(input.contextWindow)),
     maxOutputTokens: Math.max(64, Math.round(input.maxOutputTokens)),
     ...(typeof input.temperature === "number" && Number.isFinite(input.temperature)
@@ -291,13 +312,22 @@ export async function patchAiProfiles(input: PatchProfilesInput): Promise<AiProf
       allowLocalhost: nextAllowLocalhost,
     });
 
+    const nextModel = input.profile.model !== undefined ? input.profile.model.trim() : prev.model;
+    const nextModels =
+      input.profile.models !== undefined
+        ? normalizeModelList(nextModel, input.profile.models)
+        : prev.models
+          ? normalizeModelList(nextModel, prev.models)
+          : [nextModel];
+
     const updated: ModelProfile = {
       ...prev,
       ...(input.profile.name !== undefined ? { name: input.profile.name.trim() } : {}),
       ...(input.profile.preset !== undefined ? { preset: input.profile.preset?.trim() || undefined } : {}),
       protocol: nextProtocol,
       baseUrl: nextBaseUrl,
-      ...(input.profile.model !== undefined ? { model: input.profile.model.trim() } : {}),
+      model: nextModel,
+      models: nextModels,
       ...(input.profile.contextWindow !== undefined
         ? { contextWindow: Math.max(1024, Math.round(input.profile.contextWindow)) }
         : {}),
