@@ -17,6 +17,7 @@ import { MAX_IMPORT_APPLY_TEXT, MAX_IMPORT_FILE } from "@/lib/import/limits";
 import type { Novel, Volume } from "@/lib/types";
 import { countWords, formatWords } from "@/lib/ui/cn";
 import { useEditorSaveGuard } from "@/lib/editor/navigation";
+import { ZipProjectImportPanel } from "./ZipProjectImportPanel";
 
 interface ImportApplyResponse {
   novel: { id: string; title: string };
@@ -100,6 +101,7 @@ export function ImportDialog({
   const [importing, setImporting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
+  const [importTab, setImportTab] = React.useState<"manuscript" | "zip_ai">("manuscript");
   const [targetMode, setTargetMode] = React.useState<TargetMode>(defaultTargetMode);
   const [selectedNovelId, setSelectedNovelId] = React.useState("");
   const [newTitle, setNewTitle] = React.useState("");
@@ -119,6 +121,7 @@ export function ImportDialog({
 
   React.useEffect(() => {
     if (!open) return;
+    setImportTab("manuscript");
     setFileName("");
     setPreview(null);
     setSelected(new Set());
@@ -312,22 +315,59 @@ export function ImportDialog({
       description={tr("支持 TXT、Markdown、ZIP、GZ、EPUB、DOCX；先预览并勾选章节，再新建作品或追加到已有卷。")}
       width={760}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={importing}>
-            {tr("取消")}
-          </Button>
-          <Button
-            variant="primary"
-            loading={importing}
-            disabled={!canImport}
-            icon={<Upload className="size-3.5" />}
-            onClick={() => void applyImport()}
-          >
-            {tr("导入 {count} 章", { count: selectedItems.length })}
-          </Button>
-        </>
+        importTab === "zip_ai" ? undefined : (
+          <>
+            <Button variant="ghost" onClick={onClose} disabled={importing}>
+              {tr("取消")}
+            </Button>
+            <Button
+              variant="primary"
+              loading={importing}
+              disabled={!canImport}
+              icon={<Upload className="size-3.5" />}
+              onClick={() => void applyImport()}
+            >
+              {tr("导入 {count} 章", { count: selectedItems.length })}
+            </Button>
+          </>
+        )
       }
     >
+      <div className="mb-3 flex flex-wrap gap-1.5 border-b border-line pb-2">
+        <button
+          type="button"
+          onClick={() => setImportTab("manuscript")}
+          className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${
+            importTab === "manuscript"
+              ? "bg-accent/15 text-accent"
+              : "text-ink-3 hover:bg-surface-2 hover:text-ink"
+          }`}
+        >
+          {tr("文稿章节导入")}
+        </button>
+        <button
+          type="button"
+          onClick={() => setImportTab("zip_ai")}
+          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${
+            importTab === "zip_ai"
+              ? "bg-accent/15 text-accent"
+              : "text-ink-3 hover:bg-surface-2 hover:text-ink"
+          }`}
+        >
+          <FileArchive className="size-3.5" />
+          <span>{tr("导入 ZIP 工程包（AI 智能分拣）")}</span>
+        </button>
+      </div>
+      {importTab === "zip_ai" ? (
+        <ZipProjectImportPanel
+          novels={novels}
+          lockedNovelId={lockedNovelId}
+          defaultTargetMode={defaultTargetMode}
+          onClose={onClose}
+          onImported={onImported}
+        />
+      ) : (
+      <>
       <input
         ref={fileInputRef}
         type="file"
@@ -574,6 +614,8 @@ export function ImportDialog({
         </p>
       ) : null}
       </div>
+      </>
+      )}
     </Dialog>
   );
 }
