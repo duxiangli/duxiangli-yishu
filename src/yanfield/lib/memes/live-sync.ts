@@ -18,25 +18,31 @@ import { deleteProviderSecret, getProviderSecret, setProviderSecret } from "@/li
 import type {
   Meme,
   MemeEnrichedCard,
+  MemeHistoryCatalogItem,
+  MemeHistoryCategory,
+  MemeLifecycle,
   MemeLiveSyncSourcePublic,
   MemeLiveSyncSourceResult,
   MemeLiveSyncStatusSummary,
   MemePlatform,
-  MemeSourceKind,
 } from "@/lib/types";
 import { uid } from "@/lib/ui/cn";
 import {
   assertSafeFeedUrl,
+  assertSafeHistoryArchiveUrl,
   BUILTIN_MEME_SOURCES,
   FeedSecurityError,
+  fetchHistoryArchiveSource,
   fetchSourceWithFallback,
   type MemeLiveSourceRecord,
   type NormalizedFeedItem,
 } from "./adapters";
+import { getHistoryCatalogByIds, listHistoryCatalog, mapCatalogCategoryLabel } from "./history";
 import { createMeme, getMeme, listMemes, softDeleteMeme, updateMeme } from "./repo";
 
 const MAX_SYNC_CONCURRENCY = 5;
 const MAX_SYNCED_ACTIVE_MEMES = 400;
+const DEFAULT_ARCHIVE_POOL_LIMIT = 2000;
 const COOKIE_SECRET_PREFIX = "meme_source_cookie:";
 
 export class MemeLiveSyncError extends Error {
@@ -65,6 +71,11 @@ export interface MemeLiveMetaEntry {
   summary?: string;
   isLiveSync: boolean;
   enrichedCard?: MemeEnrichedCard;
+  lifecycle?: MemeLifecycle;
+  era?: string;
+  historyCategory?: MemeHistoryCategory;
+  firstSeenDate?: string;
+  lastSeenDate?: string;
 }
 
 interface MemeLiveSyncStateFile {
@@ -73,6 +84,7 @@ interface MemeLiveSyncStateFile {
     enabled: boolean;
     syncIntervalMinutes: number;
     retentionDays: number;
+    archivePoolLimit: number;
     lastSyncAt: string | null;
   };
   sources: MemeLiveSourceRecord[];
@@ -93,6 +105,7 @@ function defaultState(): MemeLiveSyncStateFile {
       enabled: false,
       syncIntervalMinutes: 60,
       retentionDays: 7,
+      archivePoolLimit: DEFAULT_ARCHIVE_POOL_LIMIT,
       lastSyncAt: null,
     },
     sources: BUILTIN_MEME_SOURCES.map((s) => ({ ...s })),
@@ -122,6 +135,7 @@ function readState(): MemeLiveSyncStateFile {
         enabled: parsed.config?.enabled === true,
         syncIntervalMinutes: clampInt(parsed.config?.syncIntervalMinutes ?? 60, 15, 1440),
         retentionDays: clampInt(parsed.config?.retentionDays ?? 7, 1, 90),
+        archivePoolLimit: clampInt(parsed.config?.archivePoolLimit ?? DEFAULT_ARCHIVE_POOL_LIMIT, 100, 10000),
         lastSyncAt: typeof parsed.config?.lastSyncAt === "string" ? parsed.config.lastSyncAt : null,
       },
       sources: [...mergedBuiltins, ...customSources],
@@ -187,10 +201,22 @@ function toPublicSource(src: MemeLiveSourceRecord): MemeLiveSyncSourcePublic {
     enabled: src.enabled,
     primaryUrl: src.primaryUrl,
     fallbackUrl: src.fallbackUrl ?? null,
+    historyArchiveUrl: src.historyArchiveUrl ?? null,
     hasCookie: hasSourceCookie(src.id),
     lastSyncAt: src.lastSyncAt ?? null,
     lastError: src.lastError ?? null,
   };
+}
+
+function toDateOnly(iso: string | undefined | null): string | undefined {
+  if (!iso) return undefined;
+  const m = String(iso).match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : undefined;
+}
+
+function deriveEra(iso: string | undefined | null): string {
+  const d = toDateOnly(iso);
+  return d ? d.slice(0, 7) : new Date().toISOString().slice(0, 7);
 }
 
 /**
@@ -253,6 +279,7 @@ export function getMemeLiveSyncSummary(): MemeLiveSyncStatusSummary {
     liveSyncEnabled: state.config.enabled,
     syncIntervalMinutes: state.config.syncIntervalMinutes,
     retentionDays: state.config.retentionDays,
+    archivePoolLimit: state.config.archivePoolLimit,
     lastSyncAt: state.config.lastSyncAt,
     sources: state.sources.map(toPublicSource),
   };
@@ -263,6 +290,7 @@ export async function addCustomMemeSource(input: {
   kind: "rss" | "custom_json";
   primaryUrl: string;
   fallbackUrl?: string | null;
+  historyArchiveUrl?: string | null;
   enabled?: boolean;
 }): Promise<MemeLiveSyncSourcePublic> {
   const name = String(input.name ?? "").trim().slice(0, 60);
@@ -274,6 +302,9 @@ export async function addCustomMemeSource(input: {
   if (input.fallbackUrl?.trim()) {
     await assertSafeFeedUrl(input.fallbackUrl.trim());
   }
+  if (input.historyArchiveUrl?.trim()) {
+    await assertSafeHistoryArchiveUrl(input.historyArchiveUrl.trim());
+  }
 
   const state = readState();
   const created: MemeLiveSourceRecord = {
@@ -284,6 +315,7 @@ export async function addCustomMemeSource(input: {
     enabled: input.enabled !== false,
     primaryUrl: input.primaryUrl.trim(),
     fallbackUrl: input.fallbackUrl?.trim() || null,
+    historyArchiveUrl: input.historyArchiveUrl?.trim() || null,
     lastSyncAt: null,
     lastError: null,
   };
@@ -296,11 +328,13 @@ export async function patchMemeLiveSyncSources(input: {
   liveSyncEnabled?: boolean;
   syncIntervalMinutes?: number;
   retentionDays?: number;
+  archivePoolLimit?: number;
   sourceId?: string;
   enabled?: boolean;
   name?: string;
   primaryUrl?: string;
   fallbackUrl?: string | null;
+  historyArchiveUrl?: string | null;
   cookie?: string | null;
 }): Promise<MemeLiveSyncStatusSummary> {
   const state = readState();
@@ -313,6 +347,9 @@ export async function patchMemeLiveSyncSources(input: {
   }
   if (input.retentionDays !== undefined) {
     state.config.retentionDays = clampInt(input.retentionDays, 1, 90);
+  }
+  if (input.archivePoolLimit !== undefined) {
+    state.config.archivePoolLimit = clampInt(input.archivePoolLimit, 100, 10000);
   }
 
   if (input.sourceId) {
@@ -332,6 +369,11 @@ export async function patchMemeLiveSyncSources(input: {
       const fb = typeof input.fallbackUrl === "string" ? input.fallbackUrl.trim() : "";
       if (fb) await assertSafeFeedUrl(fb);
       src.fallbackUrl = fb || null;
+    }
+    if (input.historyArchiveUrl !== undefined) {
+      const ha = typeof input.historyArchiveUrl === "string" ? input.historyArchiveUrl.trim() : "";
+      if (ha) await assertSafeHistoryArchiveUrl(ha);
+      src.historyArchiveUrl = ha || null;
     }
     if (input.cookie !== undefined) {
       const cleanCookie = typeof input.cookie === "string" ? input.cookie.trim() : "";
@@ -376,6 +418,11 @@ export function attachLiveMetaToMemes(
     freshness?: string;
     pinnedOnly?: boolean;
     includeMuted?: boolean;
+    tab?: "live" | "history" | "enabled" | "all";
+    era?: string;
+    historyCategory?: string;
+    dateFrom?: string;
+    dateTo?: string;
   },
 ): Meme[] {
   const state = readState();
@@ -384,18 +431,36 @@ export function attachLiveMetaToMemes(
   const freshness = filters?.freshness?.trim() || "all";
   const pinnedOnly = filters?.pinnedOnly === true;
   const includeMuted = filters?.includeMuted === true;
+  const tab = filters?.tab ?? "live";
+  const eraFilter = filters?.era?.trim().toLowerCase() || "";
+  const historyCatFilter = filters?.historyCategory?.trim().toLowerCase() || "";
+  const dateFrom = filters?.dateFrom?.trim() || "";
+  const dateTo = filters?.dateTo?.trim() || "";
 
   const enriched = items.map((meme): Meme => {
     const meta = state.memeMeta[meme.id];
     if (!meta) {
+      const firstDate = toDateOnly(meme.createdAt);
+      const lastDate = toDateOnly(meme.updatedAt || meme.createdAt);
       return {
         ...meme,
         platforms: [],
         pinned: false,
         muted: false,
         isLiveSync: false,
+        lifecycle: "active",
+        era: deriveEra(meme.createdAt),
+        historyCategory: "manual",
+        firstSeenDate: firstDate,
+        lastSeenDate: lastDate,
       };
     }
+    const lifecycle: MemeLifecycle = meta.lifecycle === "archived" ? "archived" : "active";
+    const firstSeenDate = meta.firstSeenDate ?? toDateOnly(meta.firstSeenAt || meme.createdAt);
+    const lastSeenDate = meta.lastSeenDate ?? toDateOnly(meta.lastSeenAt || meme.updatedAt || meme.createdAt);
+    const historyCategory: MemeHistoryCategory =
+      meta.historyCategory ?? (meta.isLiveSync ? "trending" : "manual");
+    const era = meta.era ?? deriveEra(meta.firstSeenAt || meme.createdAt);
     return {
       ...meme,
       platforms: meta.platforms,
@@ -409,6 +474,11 @@ export function attachLiveMetaToMemes(
       summary: meta.summary,
       isLiveSync: meta.isLiveSync,
       enrichedCard: meta.enrichedCard,
+      lifecycle,
+      era,
+      historyCategory,
+      firstSeenDate,
+      lastSeenDate,
     };
   });
 
@@ -416,6 +486,35 @@ export function attachLiveMetaToMemes(
     .filter((meme) => {
       if (!includeMuted && meme.muted) return false;
       if (pinnedOnly && !meme.pinned) return false;
+
+      if (tab === "live") {
+        if (meme.lifecycle === "archived") return false;
+      } else if (tab === "enabled") {
+        if (meme.lifecycle === "archived" || !meme.enabled) return false;
+      } else if (tab === "history") {
+        const isHistorical =
+          meme.lifecycle === "archived" ||
+          meme.historyCategory === "historical_internet" ||
+          meme.historyCategory === "historical_idiom";
+        if (!isHistorical) return false;
+      }
+
+      if (eraFilter && eraFilter !== "all") {
+        if ((meme.era ?? "").toLowerCase() !== eraFilter) return false;
+      }
+
+      if (historyCatFilter && historyCatFilter !== "all") {
+        if ((meme.historyCategory ?? "").toLowerCase() !== historyCatFilter) return false;
+      }
+
+      if (dateFrom) {
+        const refDate = meme.lastSeenDate ?? meme.firstSeenDate ?? "";
+        if (!refDate || refDate < dateFrom) return false;
+      }
+      if (dateTo) {
+        const refDate = meme.firstSeenDate ?? meme.lastSeenDate ?? "";
+        if (!refDate || refDate > dateTo) return false;
+      }
 
       if (platformFilter && platformFilter !== "all") {
         if (platformFilter === "manual") {
@@ -445,7 +544,7 @@ export function attachLiveMetaToMemes(
 
 export function setMemeLiveFlags(
   memeId: string,
-  patch: { pinned?: boolean; muted?: boolean },
+  patch: { pinned?: boolean; muted?: boolean; lifecycle?: MemeLifecycle },
 ): Meme {
   const meme = getMeme(memeId);
   if (!meme) throw new MemeLiveSyncError(404, "MEME_NOT_FOUND", "热梗不存在");
@@ -453,7 +552,8 @@ export function setMemeLiveFlags(
   const state = readState();
   const dedupKey = state.memeMeta[memeId]?.dedupKey ?? computeMemeDedupKey(meme.phrase);
   const now = new Date().toISOString();
-  const existing = state.memeMeta[memeId] ?? {
+  const today = toDateOnly(now);
+  const existing: MemeLiveMetaEntry = state.memeMeta[memeId] ?? {
     dedupKey,
     platforms: [],
     heatScore: 0,
@@ -461,7 +561,12 @@ export function setMemeLiveFlags(
     muted: false,
     firstSeenAt: meme.createdAt || now,
     lastSeenAt: meme.updatedAt || now,
+    firstSeenDate: toDateOnly(meme.createdAt) ?? today,
+    lastSeenDate: toDateOnly(meme.updatedAt) ?? today,
     isLiveSync: false,
+    lifecycle: "active",
+    era: deriveEra(meme.createdAt || now),
+    historyCategory: "manual",
   };
 
   if (typeof patch.pinned === "boolean") existing.pinned = patch.pinned;
@@ -475,10 +580,21 @@ export function setMemeLiveFlags(
       state.mutedDedupKeys = state.mutedDedupKeys.filter((k) => k !== existing.dedupKey);
     }
   }
+  if (patch.lifecycle === "active" || patch.lifecycle === "archived") {
+    existing.lifecycle = patch.lifecycle;
+    if (patch.lifecycle === "active") {
+      existing.lastSeenAt = now;
+      existing.lastSeenDate = today;
+      updateMeme(memeId, { enabled: true });
+    } else {
+      updateMeme(memeId, { enabled: false });
+    }
+  }
 
   state.memeMeta[memeId] = existing;
   writeState(state);
-  return attachLiveMetaToMemes([meme], { includeMuted: true })[0];
+  const refreshed = getMeme(memeId) ?? meme;
+  return attachLiveMetaToMemes([refreshed], { includeMuted: true, tab: "all" })[0];
 }
 
 /* ============================================================================
@@ -665,9 +781,16 @@ export async function syncLiveMemes(input: {
         const prevPlatformCount = existingMeta.platforms.length;
         const mergedPlatforms = [...new Set([...existingMeta.platforms, ...entry.platforms])];
         const heatScore = computeNormalizedHeat(entry.maxHeat, mergedPlatforms.length);
+        const today = toDateOnly(now);
         existingMeta.platforms = mergedPlatforms;
         existingMeta.heatScore = Math.max(existingMeta.heatScore, heatScore);
         existingMeta.lastSeenAt = now;
+        existingMeta.lastSeenDate = today;
+        if (!existingMeta.firstSeenDate) existingMeta.firstSeenDate = toDateOnly(existingMeta.firstSeenAt) ?? today;
+        if (!existingMeta.era) existingMeta.era = deriveEra(existingMeta.firstSeenAt || now);
+        if (!existingMeta.historyCategory) existingMeta.historyCategory = "trending";
+        const wasArchived = existingMeta.lifecycle === "archived";
+        existingMeta.lifecycle = "active";
         if (!existingMeta.summary && entry.summary) existingMeta.summary = entry.summary;
         if (!existingMeta.sourceUrl && entry.url) existingMeta.sourceUrl = entry.url;
 
@@ -676,6 +799,7 @@ export async function syncLiveMemes(input: {
           updateMeme(existingId, {
             tags: nextTags,
             source: formatSourceText(mergedPlatforms),
+            ...(wasArchived ? { enabled: true } : {}),
           });
         }
         updated += 1;
@@ -685,6 +809,7 @@ export async function syncLiveMemes(input: {
       } else {
         const platforms = [...entry.platforms];
         const heatScore = computeNormalizedHeat(entry.maxHeat, platforms.length);
+        const today = toDateOnly(now);
         const created = createMeme({
           novelId: null,
           phrase: entry.title,
@@ -704,6 +829,11 @@ export async function syncLiveMemes(input: {
           muted: false,
           firstSeenAt: now,
           lastSeenAt: now,
+          firstSeenDate: today,
+          lastSeenDate: today,
+          era: deriveEra(now),
+          historyCategory: "trending",
+          lifecycle: "active",
           sourceUrl: entry.url || undefined,
           summary: entry.summary || undefined,
           isLiveSync: true,
@@ -714,30 +844,50 @@ export async function syncLiveMemes(input: {
       }
     }
 
-    // 过期归档与 400 条上限裁剪（绝不触碰手工条目与已置顶条目）
+    // M-2 过期归档留存（替代物理删除）与 400 条活跃上限 + 历史池 LRU 上限裁剪（绝不触碰手工与已置顶条目）
     const retentionMs = state.config.retentionDays * 86_400_000;
     const nowMs = Date.now();
     const activeAfterUpsert = listMemes({ novelId: null });
     const syncedCandidates: Array<{ id: string; lastSeenMs: number }> = [];
+    const archivedPool: Array<{ id: string; lastSeenMs: number }> = [];
     let archived = 0;
 
     for (const m of activeAfterUpsert) {
       const meta = state.memeMeta[m.id];
       if (!meta || !meta.isLiveSync || meta.pinned) continue;
       const lastSeenMs = Date.parse(meta.lastSeenAt || m.updatedAt || now);
-      if (Number.isFinite(lastSeenMs) && nowMs - lastSeenMs > retentionMs) {
-        softDeleteMeme(m.id);
+      const safeTs = Number.isFinite(lastSeenMs) ? lastSeenMs : nowMs;
+      if (meta.lifecycle === "archived") {
+        archivedPool.push({ id: m.id, lastSeenMs: safeTs });
+        continue;
+      }
+      if (nowMs - safeTs > retentionMs) {
+        meta.lifecycle = "archived";
+        updateMeme(m.id, { enabled: false });
+        archivedPool.push({ id: m.id, lastSeenMs: safeTs });
         archived += 1;
       } else {
-        syncedCandidates.push({ id: m.id, lastSeenMs: Number.isFinite(lastSeenMs) ? lastSeenMs : nowMs });
+        syncedCandidates.push({ id: m.id, lastSeenMs: safeTs });
       }
     }
 
     if (syncedCandidates.length > MAX_SYNCED_ACTIVE_MEMES) {
       syncedCandidates.sort((a, b) => b.lastSeenMs - a.lastSeenMs);
       for (const overflow of syncedCandidates.slice(MAX_SYNCED_ACTIVE_MEMES)) {
-        softDeleteMeme(overflow.id);
+        const meta = state.memeMeta[overflow.id];
+        if (meta) meta.lifecycle = "archived";
+        updateMeme(overflow.id, { enabled: false });
+        archivedPool.push(overflow);
         archived += 1;
+      }
+    }
+
+    const poolLimit = state.config.archivePoolLimit || DEFAULT_ARCHIVE_POOL_LIMIT;
+    if (archivedPool.length > poolLimit) {
+      archivedPool.sort((a, b) => b.lastSeenMs - a.lastSeenMs);
+      for (const evicted of archivedPool.slice(poolLimit)) {
+        softDeleteMeme(evicted.id);
+        delete state.memeMeta[evicted.id];
       }
     }
 
@@ -870,6 +1020,323 @@ export function _setMemeLastSeenForTest(memeId: string, isoTimestamp: string): v
   const state = readState();
   if (state.memeMeta[memeId]) {
     state.memeMeta[memeId].lastSeenAt = isoTimestamp;
+    state.memeMeta[memeId].lastSeenDate = toDateOnly(isoTimestamp);
     writeState(state);
   }
+}
+
+/* ============================================================================
+ * M-2 历史归档浏览、内置离线历史梗精选库与按日期拉取历史归档
+ * ============================================================================ */
+
+export interface BrowseMemeHistoryResult {
+  archivedItems: Meme[];
+  catalogItems: MemeHistoryCatalogItem[];
+  archiveSources: MemeLiveSyncSourcePublic[];
+  eras: string[];
+}
+
+export function browseMemeHistory(input: {
+  novelId?: string | null;
+  era?: string;
+  category?: string;
+  group?: string;
+  genre?: string;
+  q?: string;
+  dateFrom?: string;
+  dateTo?: string;
+} = {}): BrowseMemeHistoryResult {
+  const state = readState();
+  const allDbMemes = listMemes({ novelId: input.novelId ?? null, query: input.q });
+  const archivedItems = attachLiveMetaToMemes(allDbMemes, {
+    tab: "history",
+    era: input.era,
+    historyCategory: input.category,
+    dateFrom: input.dateFrom,
+    dateTo: input.dateTo,
+  });
+
+  const importedKeys = new Set<string>();
+  const allUnfiltered = listMemes({ novelId: input.novelId ?? null });
+  for (const m of allUnfiltered) {
+    const meta = state.memeMeta[m.id];
+    if (meta?.lifecycle === "archived") continue;
+    importedKeys.add(meta?.dedupKey ?? computeMemeDedupKey(m.phrase));
+  }
+
+  const catalogItems = listHistoryCatalog({
+    era: input.era,
+    category: input.category,
+    group: input.group,
+    genre: input.genre,
+    q: input.q,
+    importedKeys,
+    dedupKeyFn: computeMemeDedupKey,
+  });
+
+  const archiveSources = state.sources
+    .filter((s) => Boolean(s.historyArchiveUrl?.trim()))
+    .map(toPublicSource);
+
+  const eraSet = new Set<string>(["2010s", "2020s", "ming_qing", "classic"]);
+  for (const m of archivedItems) {
+    if (m.era) eraSet.add(m.era);
+  }
+
+  return {
+    archivedItems,
+    catalogItems,
+    archiveSources,
+    eras: [...eraSet].sort((a, b) => b.localeCompare(a)),
+  };
+}
+
+export interface PullMemeHistoryResult {
+  mode: "catalog" | "remote_archive";
+  inserted: number;
+  skipped: number;
+  restored: number;
+  items: Meme[];
+  previewItems?: Array<{
+    title: string;
+    summary: string;
+    tags: string[];
+    era: string;
+    targetDate: string;
+    alreadyImported: boolean;
+  }>;
+  sourceId?: string;
+  era?: string;
+}
+
+export async function pullMemeHistory(input: {
+  mode: "catalog" | "remote_archive";
+  novelId?: string | null;
+  catalogIds?: string[];
+  sourceId?: string;
+  date?: string;
+  yearMonth?: string;
+  selectedTitles?: string[];
+  previewOnly?: boolean;
+  enableImported?: boolean;
+}): Promise<PullMemeHistoryResult> {
+  const novelId = input.novelId ?? null;
+  const enableImported = input.enableImported !== false;
+  const state = readState();
+  const now = new Date().toISOString();
+  const today = toDateOnly(now);
+
+  const existingMemes = listMemes({ novelId });
+  const memeByDedupKey = new Map<string, Meme>();
+  for (const m of existingMemes) {
+    const dk = state.memeMeta[m.id]?.dedupKey ?? computeMemeDedupKey(m.phrase);
+    if (!memeByDedupKey.has(dk)) memeByDedupKey.set(dk, m);
+  }
+
+  if (input.mode === "catalog") {
+    const ids = Array.isArray(input.catalogIds) ? input.catalogIds : [];
+    const selected = getHistoryCatalogByIds(ids);
+    if (selected.length === 0) {
+      throw new MemeLiveSyncError(400, "EMPTY_CATALOG_SELECTION", "请至少选择一条历史梗或典故");
+    }
+
+    let inserted = 0;
+    let skipped = 0;
+    let restored = 0;
+    const touchedIds: string[] = [];
+
+    for (const item of selected) {
+      const dk = computeMemeDedupKey(item.title);
+      const existing = memeByDedupKey.get(dk);
+      if (existing) {
+        const meta = state.memeMeta[existing.id];
+        if (meta?.lifecycle === "archived") {
+          meta.lifecycle = "active";
+          meta.lastSeenAt = now;
+          meta.lastSeenDate = today;
+          updateMeme(existing.id, { enabled: enableImported });
+          restored += 1;
+          touchedIds.push(existing.id);
+        } else {
+          skipped += 1;
+          touchedIds.push(existing.id);
+        }
+        continue;
+      }
+
+      const created = createMeme({
+        novelId,
+        phrase: item.title,
+        category: mapCatalogCategoryLabel(item.category),
+        tags: item.genreTags.slice(0, 10),
+        intensity: "medium",
+        adaptation: "auto",
+        cooldownDays: 14,
+        source: "history_catalog",
+        enabled: enableImported,
+      });
+
+      state.memeMeta[created.id] = {
+        dedupKey: dk,
+        platforms: [],
+        heatScore: 60,
+        pinned: false,
+        muted: false,
+        firstSeenAt: now,
+        lastSeenAt: now,
+        firstSeenDate: today,
+        lastSeenDate: today,
+        summary: item.summary,
+        isLiveSync: false,
+        lifecycle: "active",
+        era: item.era,
+        historyCategory: item.category,
+        enrichedCard: {
+          meaning: item.summary,
+          usageContext: item.usageContext,
+          sampleDialogue: item.sampleDialogue,
+          genreTags: [...item.genreTags],
+        },
+      };
+      memeByDedupKey.set(dk, created);
+      inserted += 1;
+      touchedIds.push(created.id);
+    }
+
+    writeState(state);
+    const hydrated = attachLiveMetaToMemes(
+      touchedIds.map((id) => getMeme(id)).filter((m): m is Meme => Boolean(m)),
+      { tab: "all", includeMuted: true },
+    );
+    return { mode: "catalog", inserted, skipped, restored, items: hydrated };
+  }
+
+  if (input.mode === "remote_archive") {
+    const sourceId = typeof input.sourceId === "string" ? input.sourceId.trim() : "";
+    const src = sourceId
+      ? state.sources.find((s) => s.id === sourceId)
+      : state.sources.find((s) => Boolean(s.historyArchiveUrl?.trim()));
+    if (!src) {
+      throw new MemeLiveSyncError(404, "ARCHIVE_SOURCE_NOT_FOUND", "未找到已配置历史归档地址的热梗源");
+    }
+
+    const res = await fetchHistoryArchiveSource(src, {
+      date: input.date,
+      yearMonth: input.yearMonth,
+    });
+    if (!res.ok) {
+      throw new MemeLiveSyncError(res.statusCode && res.statusCode >= 400 ? res.statusCode : 502, "ARCHIVE_FETCH_FAILED", res.error ?? "历史归档拉取失败");
+    }
+
+    const cleanedItems = res.items
+      .map((item) => ({
+        ...item,
+        displayTitle: cleanDisplayTitle(item.title),
+      }))
+      .filter((item) => Boolean(item.displayTitle));
+
+    if (input.previewOnly) {
+      return {
+        mode: "remote_archive",
+        inserted: 0,
+        skipped: 0,
+        restored: 0,
+        items: [],
+        sourceId: src.id,
+        era: res.era,
+        previewItems: cleanedItems.map((item) => ({
+          title: item.displayTitle,
+          summary: item.summary,
+          tags: item.tags,
+          era: res.era,
+          targetDate: res.targetDate,
+          alreadyImported: memeByDedupKey.has(computeMemeDedupKey(item.displayTitle)),
+        })),
+      };
+    }
+
+    const selectedSet = Array.isArray(input.selectedTitles) && input.selectedTitles.length > 0
+      ? new Set(input.selectedTitles.map((t) => computeMemeDedupKey(t)))
+      : null;
+
+    let inserted = 0;
+    let skipped = 0;
+    let restored = 0;
+    const touchedIds: string[] = [];
+
+    for (const item of cleanedItems) {
+      const dk = computeMemeDedupKey(item.displayTitle);
+      if (selectedSet && !selectedSet.has(dk)) continue;
+      if (state.mutedDedupKeys.includes(dk)) {
+        skipped += 1;
+        continue;
+      }
+
+      const existing = memeByDedupKey.get(dk);
+      if (existing) {
+        const meta = state.memeMeta[existing.id];
+        if (meta?.lifecycle === "archived") {
+          meta.lifecycle = "active";
+          meta.lastSeenAt = now;
+          meta.lastSeenDate = res.targetDate;
+          updateMeme(existing.id, { enabled: enableImported });
+          restored += 1;
+        } else {
+          skipped += 1;
+        }
+        touchedIds.push(existing.id);
+        continue;
+      }
+
+      const created = createMeme({
+        novelId,
+        phrase: item.displayTitle,
+        category: `${platformLabel(src.platform)}历史归档`,
+        tags: [...item.tags, res.era].slice(0, 10),
+        intensity: "medium",
+        adaptation: "auto",
+        cooldownDays: 7,
+        source: `${src.name}归档(${res.era})`,
+        enabled: enableImported,
+      });
+
+      state.memeMeta[created.id] = {
+        dedupKey: dk,
+        platforms: [src.platform],
+        heatScore: computeNormalizedHeat(item.heat, 1),
+        pinned: false,
+        muted: false,
+        firstSeenAt: `${res.targetDate}T00:00:00.000Z`,
+        lastSeenAt: now,
+        firstSeenDate: res.targetDate,
+        lastSeenDate: res.targetDate,
+        sourceUrl: item.url || undefined,
+        summary: item.summary || undefined,
+        isLiveSync: false,
+        lifecycle: "active",
+        era: res.era,
+        historyCategory: "historical_internet",
+      };
+      memeByDedupKey.set(dk, created);
+      inserted += 1;
+      touchedIds.push(created.id);
+    }
+
+    writeState(state);
+    const hydrated = attachLiveMetaToMemes(
+      touchedIds.map((id) => getMeme(id)).filter((m): m is Meme => Boolean(m)),
+      { tab: "all", includeMuted: true },
+    );
+    return {
+      mode: "remote_archive",
+      inserted,
+      skipped,
+      restored,
+      items: hydrated,
+      sourceId: src.id,
+      era: res.era,
+    };
+  }
+
+  throw new MemeLiveSyncError(400, "INVALID_PULL_MODE", "mode 仅支持 catalog 或 remote_archive");
 }

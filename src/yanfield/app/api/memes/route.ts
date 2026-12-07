@@ -6,16 +6,28 @@ import * as memes from "@/lib/memes/repo";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const HISTORY_CATEGORY_VALUES = new Set(["trending", "historical_internet", "historical_idiom", "manual"]);
+
 export const GET = handle(async (request) => {
   const novelId = queryParam(request, "novelId") ?? null;
+  const rawCategory = queryParam(request, "category")?.trim() || undefined;
+  const isHistoryCategory = rawCategory ? HISTORY_CATEGORY_VALUES.has(rawCategory) : false;
+  const rawTab = queryParam(request, "tab")?.trim();
+  const tab = rawTab === "history" || rawTab === "enabled" || rawTab === "all" ? rawTab : "live";
+
   const rawItems = memes.listMemes({
     novelId,
-    category: queryParam(request, "category"),
+    category: isHistoryCategory ? undefined : rawCategory,
     query: queryParam(request, "q"),
   });
   const items = attachLiveMetaToMemes(rawItems, {
+    tab,
     platform: queryParam(request, "platform"),
     freshness: queryParam(request, "freshness"),
+    era: queryParam(request, "era"),
+    historyCategory: isHistoryCategory ? rawCategory : queryParam(request, "historyCategory"),
+    dateFrom: queryParam(request, "dateFrom"),
+    dateTo: queryParam(request, "dateTo"),
     pinnedOnly: queryParam(request, "pinnedOnly") === "1" || queryParam(request, "pinnedOnly") === "true",
     includeMuted: queryParam(request, "includeMuted") === "1" || queryParam(request, "includeMuted") === "true",
   });
@@ -32,6 +44,7 @@ export const PATCH = handle(async (request) => {
   const updated = setMemeLiveFlags(id, {
     pinned: typeof body.pinned === "boolean" ? body.pinned : undefined,
     muted: typeof body.muted === "boolean" ? body.muted : undefined,
+    lifecycle: body.lifecycle === "active" || body.lifecycle === "archived" ? body.lifecycle : undefined,
   });
   return ok(updated);
 });

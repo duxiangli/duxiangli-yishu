@@ -43,6 +43,7 @@ export interface MemeLiveSourceRecord {
   enabled: boolean;
   primaryUrl: string;
   fallbackUrl: string | null;
+  historyArchiveUrl?: string | null;
   etag?: string | null;
   lastModified?: string | null;
   lastSyncAt: string | null;
@@ -757,5 +758,105 @@ export async function fetchSourceWithFallback(
     statusCode: primaryStatus,
     items: [],
     error: primaryError,
+  };
+}
+
+/**
+ * 展开历史归档 URL 模板中的 `{date}` / `{year}` / `{month}` 占位符，并严格校格式防注入。
+ */
+export function resolveHistoryArchiveUrl(
+  templateUrl: string,
+  params: { date?: string; yearMonth?: string },
+): { url: string; era: string; targetDate: string } {
+  const raw = String(templateUrl ?? "").trim();
+  if (!raw) {
+    throw new FeedSecurityError("INVALID_ARCHIVE_URL", "未配置历史归档源地址", 400);
+  }
+  const dateInput = typeof params.date === "string" ? params.date.trim() : "";
+  const ymInput = typeof params.yearMonth === "string" ? params.yearMonth.trim() : "";
+
+  let year = "";
+  let month = "";
+  let targetDate = "";
+
+  if (dateInput) {
+    const m = dateInput.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) {
+      throw new FeedSecurityError("INVALID_ARCHIVE_DATE", "日期格式须为 YYYY-MM-DD", 400);
+    }
+    const mm = Number.parseInt(m[2], 10);
+    const dd = Number.parseInt(m[3], 10);
+    if (mm < 1 || mm > 12 || dd < 1 || dd > 31) {
+      throw new FeedSecurityError("INVALID_ARCHIVE_DATE", "日期月份或天数超出合法范围", 400);
+    }
+    [, year, month] = m;
+    targetDate = dateInput;
+  } else if (ymInput) {
+    const m = ymInput.match(/^(\d{4})-(\d{2})$/);
+    if (!m) {
+      throw new FeedSecurityError("INVALID_ARCHIVE_DATE", "月份格式须为 YYYY-MM", 400);
+    }
+    const mm = Number.parseInt(m[2], 10);
+    if (mm < 1 || mm > 12) {
+      throw new FeedSecurityError("INVALID_ARCHIVE_DATE", "月份超出 01–12 合法范围", 400);
+    }
+    [, year, month] = m;
+    targetDate = `${year}-${month}-01`;
+  } else {
+    const now = new Date();
+    year = String(now.getUTCFullYear());
+    month = String(now.getUTCMonth() + 1).padStart(2, "0");
+    const day = String(now.getUTCDate()).padStart(2, "0");
+    targetDate = `${year}-${month}-${day}`;
+  }
+
+  const expanded = raw
+    .replaceAll("{date}", targetDate)
+    .replaceAll("{year}", year)
+    .replaceAll("{month}", month);
+
+  return {
+    url: expanded,
+    era: `${year}-${month}`,
+    targetDate,
+  };
+}
+
+/**
+ * 校验历史归档模板 URL 的安全性（以合法样例日期展开后复用 assertSafeFeedUrl）。
+ */
+export async function assertSafeHistoryArchiveUrl(templateUrl: string): Promise<URL> {
+  const { url } = resolveHistoryArchiveUrl(templateUrl, { date: "2026-01-01" });
+  return assertSafeFeedUrl(url);
+}
+
+/**
+ * 按指定日期/月份拉取历史归档源（严格复用 safeFetchFeed SSRF 防护，且不附带任何平台 Cookie）。
+ */
+export async function fetchHistoryArchiveSource(
+  source: MemeLiveSourceRecord,
+  params: { date?: string; yearMonth?: string },
+): Promise<FetchSourceAttemptResult & { era: string; targetDate: string; resolvedUrl: string }> {
+  if (!source.historyArchiveUrl?.trim()) {
+    throw new FeedSecurityError("NO_HISTORY_ARCHIVE_URL", `热梗源「${source.name}」未配置历史归档地址`, 400);
+  }
+  const { url, era, targetDate } = resolveHistoryArchiveUrl(source.historyArchiveUrl, params);
+  const res = await safeFetchFeed(url, {
+    platform: source.platform,
+    etag: null,
+    lastModified: null,
+    cookie: null,
+  });
+  const items = parseFetchedPayload(res.text, res.contentType, source.platform, source.kind);
+  return {
+    ok: items.length > 0,
+    usedFallback: false,
+    cached304: false,
+    statusCode: res.statusCode,
+    items,
+    era,
+    targetDate,
+    resolvedUrl: url,
+    ...(items.length === 0 ? { error: "历史归档源返回空列表" } : {}),
   };
 }

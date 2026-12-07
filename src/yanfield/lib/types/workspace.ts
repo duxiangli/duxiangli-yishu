@@ -36,12 +36,28 @@ export interface MemeConfig {
 
 export type MemePlatform = "bilibili" | "weibo" | "zhihu" | "douyin" | "tieba" | "custom";
 export type MemeSourceKind = "builtin" | "rss" | "custom_json";
+export type MemeLifecycle = "active" | "archived";
+export type MemeHistoryCategory = "trending" | "historical_internet" | "historical_idiom" | "manual";
+export type MemeHistoryGroup = "internet_2010s" | "trending_2020_2025" | "ancient_idiom" | "webnovel_trope";
 
 export interface MemeEnrichedCard {
   meaning: string;
   usageContext: string;
   sampleDialogue: string;
   genreTags: string[];
+}
+
+export interface MemeHistoryCatalogItem {
+  id: string;
+  title: string;
+  summary: string;
+  era: string;
+  category: MemeHistoryCategory;
+  group: MemeHistoryGroup;
+  genreTags: string[];
+  usageContext: string;
+  sampleDialogue: string;
+  alreadyImported?: boolean;
 }
 
 export interface MemeLiveSyncSourcePublic {
@@ -52,6 +68,7 @@ export interface MemeLiveSyncSourcePublic {
   enabled: boolean;
   primaryUrl: string;
   fallbackUrl: string | null;
+  historyArchiveUrl?: string | null;
   hasCookie: boolean;
   lastSyncAt: string | null;
   lastError: string | null;
@@ -72,6 +89,7 @@ export interface MemeLiveSyncStatusSummary {
   liveSyncEnabled: boolean;
   syncIntervalMinutes: number;
   retentionDays: number;
+  archivePoolLimit?: number;
   lastSyncAt: string | null;
   sources: MemeLiveSyncSourcePublic[];
 }
@@ -109,6 +127,12 @@ export interface Meme {
   summary?: string;
   isLiveSync?: boolean;
   enrichedCard?: MemeEnrichedCard;
+  /** M-2 历史归档与年代分类元数据（同样隔离在本地元数据，向后兼容老数据）。 */
+  lifecycle?: MemeLifecycle;
+  era?: string;
+  historyCategory?: MemeHistoryCategory;
+  firstSeenDate?: string;
+  lastSeenDate?: string;
 }
 
 export interface MemeSubscription {

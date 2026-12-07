@@ -53,6 +53,7 @@ export async function POST(request: Request) {
       kind: body.kind === "rss" || body.kind === "custom_json" ? body.kind : ("invalid" as "rss"),
       primaryUrl: typeof body.primaryUrl === "string" ? body.primaryUrl : "",
       fallbackUrl: typeof body.fallbackUrl === "string" ? body.fallbackUrl : null,
+      historyArchiveUrl: typeof body.historyArchiveUrl === "string" ? body.historyArchiveUrl : null,
       enabled: body.enabled !== false,
     });
     return NextResponse.json({ source }, { status: 201 });
@@ -68,11 +69,13 @@ export async function PATCH(request: Request) {
       liveSyncEnabled: typeof body.liveSyncEnabled === "boolean" ? body.liveSyncEnabled : undefined,
       syncIntervalMinutes: typeof body.syncIntervalMinutes === "number" ? body.syncIntervalMinutes : undefined,
       retentionDays: typeof body.retentionDays === "number" ? body.retentionDays : undefined,
+      archivePoolLimit: typeof body.archivePoolLimit === "number" ? body.archivePoolLimit : undefined,
       sourceId: typeof body.sourceId === "string" ? body.sourceId.trim() : undefined,
       enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
       name: typeof body.name === "string" ? body.name : undefined,
       primaryUrl: typeof body.primaryUrl === "string" ? body.primaryUrl : undefined,
       fallbackUrl: body.fallbackUrl === undefined ? undefined : (typeof body.fallbackUrl === "string" ? body.fallbackUrl : null),
+      historyArchiveUrl: body.historyArchiveUrl === undefined ? undefined : (typeof body.historyArchiveUrl === "string" ? body.historyArchiveUrl : null),
       cookie: body.cookie === undefined ? undefined : (typeof body.cookie === "string" ? body.cookie : null),
     });
     return NextResponse.json(summary);
