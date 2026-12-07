@@ -8,6 +8,7 @@ import { openAiChatAdapter } from "./openai-chat";
 import { openAiResponsesAdapter } from "./openai-responses";
 import { ProviderGatewayError, stripThinkTags } from "./security";
 import { getAiProfilesState, getProfileCredentials } from "./store";
+import { streamWithToolFallback } from "./tool-fallback";
 import type {
   ModelProfile,
   ModelProtocol,
@@ -108,7 +109,7 @@ export async function* streamUnifiedCompletion(
     );
   }
   const adapter = getProviderAdapter(creds.profile.protocol);
-  yield* adapter.streamCompletion(creds, request);
+  yield* streamWithToolFallback(adapter, creds, request);
 }
 
 function buildFallbackOrder(requested: StructuredOutputMode, capability: StructuredOutputMode): StructuredOutputMode[] {

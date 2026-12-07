@@ -60,6 +60,17 @@ export const ollamaAdapter: ProviderAdapter = {
       body.format = "json";
     }
 
+    if (request.tools?.length && request.toolChoice !== "none") {
+      body.tools = request.tools.map((t) => ({
+        type: "function",
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+        },
+      }));
+    }
+
     const res = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -111,6 +122,22 @@ export const ollamaAdapter: ProviderAdapter = {
             }
             if (typeof msg.content === "string" && msg.content) {
               yield { type: "text_delta", text: msg.content };
+            }
+            if (Array.isArray(msg.tool_calls)) {
+              for (const rawTc of msg.tool_calls as Array<Record<string, unknown>>) {
+                const fn = rawTc.function as Record<string, unknown> | undefined;
+                if (typeof fn?.name === "string" && fn.name) {
+                  yield {
+                    type: "tool_call",
+                    id: `ollama_call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                    name: fn.name,
+                    arguments:
+                      fn.arguments && typeof fn.arguments === "object" && !Array.isArray(fn.arguments)
+                        ? (fn.arguments as Record<string, unknown>)
+                        : {},
+                  };
+                }
+              }
             }
           }
           if (chunk.done === true) {

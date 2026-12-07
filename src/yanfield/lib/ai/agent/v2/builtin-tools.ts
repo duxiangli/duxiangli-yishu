@@ -1,0 +1,512 @@
+/**
+ * A-2 9 项确定性内建写作工具（只读查库 + 写前节拍/锁金句校验提案）。
+ * 服务端专用模块，纳入 scripts/check-arch.mjs FORBIDDEN_BROWSER_FILES。
+ */
+import { z } from "zod";
+import { listChapterLockViews } from "@/lib/locks/repo";
+import { listEntityAliases } from "@/lib/memory/aliases";
+import { listConflicts } from "@/lib/memory/conflicts";
+import { getBookMemoryDb, hasBookMemoryDb } from "@/lib/memory/db";
+import { queryCharacterEpistemic, queryRelevantHooks, replayWorldState } from "@/lib/memory/replay";
+import { searchMemoryChapters, stripHtmlToPlainText } from "@/lib/memory/repo";
+import * as repo from "@/lib/repo";
+import type { AgentToolRegistry } from "./registry";
+import type { BeatPlanPayload, TextPatchProposal } from "./types";
+
+function resolveEntityIdByNameOrId(novelId: string, nameOrId: string): string | null {
+  const q = nameOrId.trim();
+  if (!q) return null;
+  if (hasBookMemoryDb(novelId)) {
+    const db = getBookMemoryDb(novelId);
+    const direct = db
+      .prepare("SELECT id FROM entities WHERE id = ? OR LOWER(name) = LOWER(?) LIMIT 1")
+      .get(q, q) as { id: string } | undefined;
+    if (direct?.id) return direct.id;
+    const aliases = listEntityAliases(novelId);
+    const matchedAlias = aliases.find((a) => a.aliasText.toLowerCase() === q.toLowerCase());
+    if (matchedAlias) return matchedAlias.entityId;
+  }
+  const chars = repo.listCharacters(novelId);
+  const foundChar = chars.find(
+    (c) =>
+      c.id === q ||
+      c.name.toLowerCase() === q.toLowerCase() ||
+      c.aliases.some((a) => a.toLowerCase() === q.toLowerCase()),
+  );
+  if (foundChar) return foundChar.id;
+  return null;
+}
+
+export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
+  // 1. search_manuscript (read)
+  registry.register({
+    name: "search_manuscript",
+    description: "按关键词检索全书正文（支持 >=3 字 FTS 与 1–2 字短词回退），返回命中章号、标题与摘录片段。",
+    permission: "read",
+    source: "builtin",
+    jsonSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "检索关键词" },
+        limit: { type: "number", description: "最多返回条数（1-10，默认 5）" },
+      },
+      required: ["query"],
+    },
+    inputSchema: z.object({
+      query: z.string().trim().min(1).max(120),
+      limit: z.number().int().min(1).max(10).optional(),
+    }),
+    execute: (args, ctx) => {
+      const limit = args.limit ?? 5;
+      if (hasBookMemoryDb(ctx.novelId)) {
+        const hits = searchMemoryChapters(ctx.novelId, args.query, limit);
+        if (hits.length > 0) {
+          return {
+            summary: `命中 ${hits.length} 章（关键词：${args.query}）`,
+            hits: hits.map((h) => ({
+              chapterId: h.chapterId,
+              chapterSeq: h.seqOrder,
+              title: h.title,
+              snippet: h.snippet.slice(0, 320),
+            })),
+          };
+        }
+      }
+      const chapters = repo.listChapters(ctx.novelId);
+      const qLower = args.query.toLowerCase();
+      const fallbackHits: Array<{ chapterId: string; chapterSeq: number; title: string; snippet: string }> = [];
+      for (let i = 0; i < chapters.length; i += 1) {
+        const ch = chapters[i];
+        const plain = stripHtmlToPlainText(ch.content);
+        const idx = plain.toLowerCase().indexOf(qLower);
+        if (idx >= 0) {
+          const start = Math.max(0, idx - 60);
+          const end = Math.min(plain.length, idx + args.query.length + 140);
+          fallbackHits.push({
+            chapterId: ch.id,
+            chapterSeq: i + 1,
+            title: ch.title,
+            snippet: plain.slice(start, end),
+          });
+          if (fallbackHits.length >= limit) break;
+        }
+      }
+      return {
+        summary: `命中 ${fallbackHits.length} 章（关键词：${args.query}）`,
+        hits: fallbackHits,
+      };
+    },
+  });
+
+  // 2. get_entity_state (read)
+  registry.register({
+    name: "get_entity_state",
+    description: "按名称、别名或 ID 查询角色/地点/道具在目标章节之前的重放状态（生死、在场、属性与最近变更章号）。",
+    permission: "read",
+    source: "builtin",
+    jsonSchema: {
+      type: "object",
+      properties: {
+        entityNameOrId: { type: "string", description: "实体名称、别名或 ID" },
+        upToChapterSeq: { type: "number", description: "截至章号（默认当前章）" },
+      },
+      required: ["entityNameOrId"],
+    },
+    inputSchema: z.object({
+      entityNameOrId: z.string().trim().min(1).max(120),
+      upToChapterSeq: z.number().int().min(1).optional(),
+    }),
+    execute: (args, ctx) => {
+      const targetSeq = args.upToChapterSeq ?? Math.max(1, ctx.currentChapterSeq);
+      const entityId = resolveEntityIdByNameOrId(ctx.novelId, args.entityNameOrId);
+      if (entityId && hasBookMemoryDb(ctx.novelId)) {
+        const db = getBookMemoryDb(ctx.novelId);
+        const snapshot = replayWorldState(db, targetSeq);
+        const stateObj = snapshot.entities[entityId];
+        const metaRow = db
+          .prepare("SELECT id, name, type, aliases_json FROM entities WHERE id = ? LIMIT 1")
+          .get(entityId) as { id: string; name: string; type: string; aliases_json: string } | undefined;
+        if (stateObj || metaRow) {
+          let aliases: string[] = [];
+          try { aliases = JSON.parse(metaRow?.aliases_json ?? "[]"); } catch {}
+          return {
+            summary: `${metaRow?.name ?? entityId}（截至第 ${targetSeq} 章）`,
+            entityId,
+            name: metaRow?.name ?? entityId,
+            type: metaRow?.type ?? "character",
+            aliases,
+            state: stateObj ?? {},
+          };
+        }
+      }
+      const chars = repo.listCharacters(ctx.novelId);
+      const c = chars.find(
+        (ch) =>
+          ch.id === args.entityNameOrId ||
+          ch.name === args.entityNameOrId ||
+          ch.aliases.includes(args.entityNameOrId),
+      );
+      if (c) {
+        return {
+          summary: `档案：${c.name}（${c.role}）`,
+          entityId: c.id,
+          name: c.name,
+          type: "character",
+          aliases: c.aliases,
+          state: {
+            identity: c.identity,
+            personality: c.personality,
+            currentState: c.currentState,
+            goals: c.goals,
+          },
+        };
+      }
+      return { summary: `未找到实体：${args.entityNameOrId}`, found: false };
+    },
+  });
+
+  // 3. get_character_knowledge (read)
+  registry.register({
+    name: "get_character_knowledge",
+    description: "按 P4-3 半开区间 [since, until) 查询某角色截至目标章节已知、怀疑、被误导的事实及绝对盲区（blindSpots）。",
+    permission: "read",
+    source: "builtin",
+    jsonSchema: {
+      type: "object",
+      properties: {
+        characterNameOrId: { type: "string", description: "角色姓名、别名或 ID" },
+        upToChapterSeq: { type: "number", description: "截至章号（默认当前章）" },
+      },
+      required: ["characterNameOrId"],
+    },
+    inputSchema: z.object({
+      characterNameOrId: z.string().trim().min(1).max(120),
+      upToChapterSeq: z.number().int().min(1).optional(),
+    }),
+    execute: (args, ctx) => {
+      const targetSeq = args.upToChapterSeq ?? Math.max(1, ctx.currentChapterSeq);
+      const entityId = resolveEntityIdByNameOrId(ctx.novelId, args.characterNameOrId);
+      if (!entityId || !hasBookMemoryDb(ctx.novelId)) {
+        return {
+          summary: `未查到 ${args.characterNameOrId} 的认知记录`,
+          certain: [],
+          suspected: [],
+          misinformed: [],
+          blindSpots: [],
+        };
+      }
+      const db = getBookMemoryDb(ctx.novelId);
+      const epistemic = queryCharacterEpistemic(db, entityId, targetSeq);
+      const certain = epistemic.knownFacts.filter((f) => f.confidence === "certain");
+      const suspected = epistemic.knownFacts.filter((f) => f.confidence === "suspected");
+      return {
+        summary: `${args.characterNameOrId}：已知 ${certain.length} · 误信 ${epistemic.misinformedFacts.length} · 盲区 ${epistemic.blindSpots.length}`,
+        characterId: entityId,
+        upToChapterSeq: targetSeq,
+        certain: certain.map((f) => ({ factId: f.id, summary: f.summary, sourceType: f.sourceType })),
+        suspected: suspected.map((f) => ({ factId: f.id, summary: f.summary })),
+        misinformed: epistemic.misinformedFacts.map((f) => ({
+          factId: f.id,
+          summary: f.summary,
+          evidenceExcerpt: f.evidenceExcerpt ?? null,
+        })),
+        blindSpots: epistemic.blindSpots.map((f) => ({ factId: f.id, summary: f.summary })),
+      };
+    },
+  });
+
+  // 4. query_foreshadowing (read)
+  registry.register({
+    name: "query_foreshadowing",
+    description: "查询全书未收束或全部伏笔列表（埋设章号、描述、状态与优先级）。",
+    permission: "read",
+    source: "builtin",
+    jsonSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["open", "all"], description: "筛选状态（默认 open）" },
+        entityNameOrId: { type: "string", description: "可选按实体名过滤" },
+      },
+    },
+    inputSchema: z.object({
+      status: z.enum(["open", "all"]).optional(),
+      entityNameOrId: z.string().trim().max(120).optional(),
+    }),
+    execute: (args, ctx) => {
+      const onlyOpen = (args.status ?? "open") === "open";
+      const results: Array<{
+        id: string;
+        title: string;
+        description: string;
+        state: string;
+        plantedSeq?: number;
+        priority?: string;
+      }> = [];
+
+      if (hasBookMemoryDb(ctx.novelId)) {
+        const db = getBookMemoryDb(ctx.novelId);
+        const hooks = queryRelevantHooks(db, Math.max(1, ctx.currentChapterSeq), []);
+        for (const h of hooks) {
+          if (onlyOpen && h.state !== "open" && h.state !== "triggered") continue;
+          if (args.entityNameOrId && !`${h.title} ${h.description}`.includes(args.entityNameOrId)) continue;
+          results.push({
+            id: h.id,
+            title: h.title,
+            description: h.description,
+            state: h.state,
+            plantedSeq: h.expectedPayoffSeq ?? undefined,
+            priority: h.priority,
+          });
+        }
+      }
+
+      if (results.length === 0) {
+        const fsList = repo.listForeshadows(ctx.novelId);
+        for (const f of fsList) {
+          if (onlyOpen && (f.status === "paid" || f.status === "dropped")) continue;
+          if (args.entityNameOrId && !`${f.title} ${f.description}`.includes(args.entityNameOrId)) continue;
+          results.push({
+            id: f.id,
+            title: f.title,
+            description: f.description,
+            state: f.status,
+          });
+        }
+      }
+
+      return {
+        summary: `查到 ${results.length} 条${onlyOpen ? "未回收" : ""}伏笔`,
+        hooks: results.slice(0, 20),
+      };
+    },
+  });
+
+  // 5. query_conflicts (read)
+  registry.register({
+    name: "query_conflicts",
+    description: "读取当前 conflict_queue 冲突队列（时间序倒置、认知重叠、重放前置条件违例、手工保护冲突）。",
+    permission: "read",
+    source: "builtin",
+    jsonSchema: {
+      type: "object",
+      properties: {
+        onlyOpen: { type: "boolean", description: "仅返回未裁决冲突（默认 true）" },
+      },
+    },
+    inputSchema: z.object({
+      onlyOpen: z.boolean().optional(),
+    }),
+    execute: (args, ctx) => {
+      if (!hasBookMemoryDb(ctx.novelId)) {
+        return { summary: "当前无未决冲突", conflicts: [] };
+      }
+      const db = getBookMemoryDb(ctx.novelId);
+      const onlyOpen = args.onlyOpen !== false;
+      const rows = listConflicts(db, { resolution: onlyOpen ? "open" : "all", limit: 20 });
+      return {
+        summary: `查到 ${rows.length} 条${onlyOpen ? "未决" : ""}冲突`,
+        conflicts: rows.map((c) => ({
+          id: c.id,
+          type: c.conflictType,
+          severity: c.severity,
+          summary: c.summary,
+          resolution: c.resolution,
+        })),
+      };
+    },
+  });
+
+  // 6. read_chapter_slice (read)
+  registry.register({
+    name: "read_chapter_slice",
+    description: "按章号分页补读指定远章正文片段（强制单次 <= 3000 字防爆上下文）。",
+    permission: "read",
+    source: "builtin",
+    jsonSchema: {
+      type: "object",
+      properties: {
+        chapterSeq: { type: "number", description: "章节序号（从 1 开始）" },
+        paragraphStart: { type: "number", description: "起始段落索引（默认 0）" },
+        maxChars: { type: "number", description: "最大字符数（默认 2000，上限 3000）" },
+      },
+      required: ["chapterSeq"],
+    },
+    inputSchema: z.object({
+      chapterSeq: z.number().int().min(1),
+      paragraphStart: z.number().int().min(0).optional(),
+      maxChars: z.number().int().min(100).max(3000).optional(),
+    }),
+    execute: (args, ctx) => {
+      const chapters = repo.listChapters(ctx.novelId);
+      const ch = chapters[args.chapterSeq - 1];
+      if (!ch) {
+        return { summary: `第 ${args.chapterSeq} 章不存在`, found: false };
+      }
+      const plain = stripHtmlToPlainText(ch.content);
+      const paragraphs = plain.split(/\n+/).filter((p) => p.trim().length > 0);
+      const startIdx = Math.min(args.paragraphStart ?? 0, Math.max(0, paragraphs.length - 1));
+      const maxChars = Math.min(3000, args.maxChars ?? 2000);
+      let slice = "";
+      let endIdx = startIdx;
+      for (let i = startIdx; i < paragraphs.length; i += 1) {
+        if (slice.length + paragraphs[i].length + 1 > maxChars && slice.length > 0) break;
+        slice += (slice ? "\n" : "") + paragraphs[i];
+        endIdx = i + 1;
+      }
+      return {
+        summary: `第 ${args.chapterSeq} 章「${ch.title}」段落 ${startIdx}-${endIdx}/${paragraphs.length}`,
+        chapterId: ch.id,
+        chapterSeq: args.chapterSeq,
+        title: ch.title,
+        totalParagraphs: paragraphs.length,
+        hasMore: endIdx < paragraphs.length,
+        text: slice.slice(0, 3000),
+      };
+    },
+  });
+
+  // 7. read_outline (read)
+  registry.register({
+    name: "read_outline",
+    description: "读取作品总纲、卷纲、已归档的 10 章 arc 摘要与邻近章细纲。",
+    permission: "read",
+    source: "builtin",
+    jsonSchema: {
+      type: "object",
+      properties: {
+        scope: { type: "string", enum: ["book", "volume", "arc", "chapter"], description: "大纲范围" },
+        chapterSeq: { type: "number", description: "可选目标章号" },
+      },
+    },
+    inputSchema: z.object({
+      scope: z.enum(["book", "volume", "arc", "chapter"]).optional(),
+      chapterSeq: z.number().int().min(1).optional(),
+    }),
+    execute: (args, ctx) => {
+      const novel = repo.getNovel(ctx.novelId);
+      const volumes = repo.listVolumes(ctx.novelId);
+      const arcs: Array<{ startSeq: number; endSeq: number; content: string }> = [];
+      if (hasBookMemoryDb(ctx.novelId)) {
+        const db = getBookMemoryDb(ctx.novelId);
+        const rows = db
+          .prepare("SELECT start_seq, end_seq, content FROM summaries WHERE level = 'arc' ORDER BY start_seq ASC LIMIT 12")
+          .all() as Array<{ start_seq: number; end_seq: number; content: string }>;
+        for (const r of rows) {
+          arcs.push({ startSeq: Number(r.start_seq), endSeq: Number(r.end_seq), content: String(r.content) });
+        }
+      }
+      return {
+        summary: `总纲 + ${volumes.length} 卷 + ${arcs.length} 条卷级摘要`,
+        bookTitle: novel?.title ?? "",
+        synopsis: novel?.synopsis?.slice(0, 1200) ?? "",
+        volumes: volumes.map((v) => ({ id: v.id, title: v.title, summary: v.summary?.slice(0, 400) ?? "" })),
+        arcs,
+      };
+    },
+  });
+
+  // 8. propose_outline_beat (propose)
+  registry.register({
+    name: "propose_outline_beat",
+    description: "生成写前结构化场次节拍表（含参与者、冲突与禁泄密护栏），仅展示确认卡不写正文。",
+    permission: "propose",
+    source: "builtin",
+    jsonSchema: {
+      type: "object",
+      properties: {
+        beats: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              order: { type: "number" },
+              goal: { type: "string" },
+              participants: { type: "array", items: { type: "string" } },
+              conflict: { type: "string" },
+              epistemicGuardrails: { type: "array", items: { type: "string" } },
+            },
+            required: ["order", "goal", "conflict"],
+          },
+        },
+        openHooksToTouch: { type: "array", items: { type: "string" } },
+      },
+      required: ["beats"],
+    },
+    inputSchema: z.object({
+      beats: z
+        .array(
+          z.object({
+            order: z.number().int().min(1),
+            goal: z.string().min(1).max(300),
+            participants: z.array(z.string().max(60)).default([]),
+            conflict: z.string().min(1).max(300),
+            epistemicGuardrails: z.array(z.string().max(200)).default([]),
+          }),
+        )
+        .min(1)
+        .max(10),
+      openHooksToTouch: z.array(z.string().max(120)).default([]),
+    }),
+    execute: (args, ctx) => {
+      const payload: BeatPlanPayload = {
+        beats: args.beats,
+        openHooksToTouch: args.openHooksToTouch,
+      };
+      ctx.onBeatPlan?.(payload);
+      return {
+        summary: `已生成 ${payload.beats.length} 步场次节拍提案`,
+        accepted: true,
+        beatPlan: payload,
+      };
+    },
+  });
+
+  // 9. propose_text_patch (propose)
+  registry.register({
+    name: "propose_text_patch",
+    description: "提交带锚点定位的正文修订提案；后端先校验是否触碰 chapter_locks 锁金句区间，绝不静默覆盖正文。",
+    permission: "propose",
+    source: "builtin",
+    jsonSchema: {
+      type: "object",
+      properties: {
+        anchorQuote: { type: "string", description: "原文章节中被替换的精确锚点片段" },
+        replacementText: { type: "string", description: "建议替换后的新文本" },
+        reason: { type: "string", description: "修改理由" },
+      },
+      required: ["anchorQuote", "replacementText", "reason"],
+    },
+    inputSchema: z.object({
+      anchorQuote: z.string().min(1).max(2000),
+      replacementText: z.string().min(1).max(8000),
+      reason: z.string().min(1).max(300),
+    }),
+    execute: (args, ctx) => {
+      const conflictingLocks: Array<{ id: string; text: string }> = [];
+      if (ctx.chapterId) {
+        const locks = listChapterLockViews(ctx.chapterId);
+        for (const lock of locks) {
+          if (!lock.quote) continue;
+          if (args.anchorQuote.includes(lock.quote) || lock.quote.includes(args.anchorQuote)) {
+            conflictingLocks.push({ id: lock.id, text: lock.quote });
+          }
+        }
+      }
+      const proposal: TextPatchProposal = {
+        chapterId: ctx.chapterId,
+        anchorQuote: args.anchorQuote,
+        replacementText: args.replacementText,
+        reason: args.reason,
+        lockConflict: conflictingLocks.length > 0,
+        ...(conflictingLocks.length > 0 ? { conflictingLocks } : {}),
+      };
+      ctx.onTextPatch?.(proposal);
+      return {
+        summary: proposal.lockConflict
+          ? `锁金句冲突（已阻断覆盖 ${conflictingLocks.length} 处）`
+          : `已生成正文修订提案（等待作者审阅）`,
+        proposal,
+      };
+    },
+  });
+}

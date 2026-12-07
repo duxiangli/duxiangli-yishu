@@ -87,6 +87,18 @@ export const geminiAdapter: ProviderAdapter = {
       body.systemInstruction = { parts: sysParts };
     }
 
+    if (request.tools?.length && request.toolChoice !== "none") {
+      body.tools = [
+        {
+          functionDeclarations: request.tools.map((t) => ({
+            name: t.name,
+            description: t.description,
+            parameters: t.parameters,
+          })),
+        },
+      ];
+    }
+
     const res = await fetch(endpoint, {
       method: "POST",
       headers,
@@ -141,6 +153,21 @@ export const geminiAdapter: ProviderAdapter = {
             const content = cand.content as Record<string, unknown> | undefined;
             const parts = Array.isArray(content?.parts) ? (content.parts as Array<Record<string, unknown>>) : [];
             for (const part of parts) {
+              if (part.functionCall && typeof part.functionCall === "object") {
+                const fc = part.functionCall as Record<string, unknown>;
+                if (typeof fc.name === "string" && fc.name) {
+                  yield {
+                    type: "tool_call",
+                    id: `gem_call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                    name: fc.name,
+                    arguments:
+                      fc.args && typeof fc.args === "object" && !Array.isArray(fc.args)
+                        ? (fc.args as Record<string, unknown>)
+                        : {},
+                  };
+                }
+                continue;
+              }
               if (typeof part.text !== "string" || !part.text) continue;
               if (part.thought === true) {
                 yield { type: "reasoning_delta", text: part.text };
