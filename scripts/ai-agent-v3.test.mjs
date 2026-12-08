@@ -427,6 +427,7 @@ export * as contextMod from "${path.join(root, "src/yanfield/lib/ai/context.ts")
 export * as engineMod from "${path.join(root, "src/yanfield/lib/ai/engine.ts").replace(/\\/g, "/")}";
 export * as agentRunMod from "${path.join(root, "src/yanfield/lib/ai/agent/run.ts").replace(/\\/g, "/")}";
 export * as reviewMod from "${path.join(root, "src/yanfield/lib/editor/agent-review.ts").replace(/\\/g, "/")}";
+export * as blocksMod from "${path.join(root, "src/yanfield/lib/diff/blocks.ts").replace(/\\/g, "/")}";
 export * as patchOnlyRequestMod from "${path.join(root, "src/yanfield/lib/ai/agent/patch-only-request.ts").replace(/\\/g, "/")}";
 `,
   "utf8",
@@ -1351,7 +1352,108 @@ try {
     console.log("[ai-agent-v3] Group 11 passed (anti-forced-logic guards + attached report/annotation merge & clear + retry keeps context)");
   }
 
-  console.log("[ai-agent-v3] ALL 14 GROUPS PASSED (Group 1-11 + 3b/5b/7b)");
+  // ========================================================================
+  // Group 12: 块间空白与块级结构保留 —— 审阅单元数必须严格等于真实补丁数（严禁同文幽灵卡片）
+  // ========================================================================
+  {
+    const blockHtml = [
+      "<p>第一段：陆沉在漕船上核对账目，雾气渐起。</p>",
+      "<h2>第二章 码头</h2>",
+      "<p>第二段：他俯身看吃水线。</p>",
+      "<blockquote>第三段：说书人拍板。</blockquote>",
+      "<p>第四段：脚价又涨了。</p>",
+      "<p>第五段：徐温站在石阶上。</p>",
+      "<p>第六段：<em>密账</em>就在船底。</p>",
+    ];
+    // 混合块间空白：单换行、双换行、无空白，贴近真实 TipTap 序列化
+    const separators = ["\n", "\n\n", "", "\n", "\n\n", "\n\n"];
+    const content = blockHtml.reduce((acc, html, index) => acc + html + (separators[index] ?? ""), "");
+    const ch5 = mod.repo.createChapter(novel.id, { title: "第五章 空白保留", volumeId: vol.id, content });
+
+    scenario.multiPatches = [
+      {
+        paragraphIndex: 3,
+        anchorQuote: "第二段：他俯身看吃水线。",
+        replacementText: "第二段：他俯身细看吃水线。",
+        reason: "诊断第 1 条：补足动作",
+      },
+      {
+        paragraphIndex: 5,
+        anchorQuote: "第四段：脚价又涨了。",
+        replacementText: "第四段：脚价又涨了三分。",
+        reason: "诊断第 2 条：补足细节",
+      },
+      {
+        // 含内联标签的块：命中 rebuildBlockHtml 的保守回退分支，必须仍保留块间空白
+        paragraphIndex: 7,
+        anchorQuote: "第六段：密账就在船底。",
+        replacementText: "第六段：暗账就压在船底。",
+        reason: "诊断第 3 条：统一用词",
+      },
+    ];
+    scenario.mode = "multi_patch_same_chapter";
+    scenario.step = 0;
+    scenario.requests = [];
+    const originalHtml = ch5.content;
+    let run12;
+    for await (const ev of mod.agentRunMod.runAgent({
+      novelId: novel.id,
+      chapterId: ch5.id,
+      message: "请按诊断报告修改正文",
+      skill: "scene_writer",
+      enableCritic: false,
+      maxSteps: 3,
+      profileId,
+    })) {
+      if (ev.type === "agent") run12 = ev.run;
+    }
+
+    const change = run12.changes.find((c) => c.kind === "chapter");
+    assert.ok(change, "必须生成章节候选");
+    assert.deepEqual(run12.textPatchMerged, [true, true, true], "3 条补丁都应合入整章候选");
+    const afterHtml = change.after.content;
+
+    // 1) 未改动块必须 100% 原样保留（块间空白 + 块级标签）
+    const beforeBlocks = mod.blocksMod.splitBlocks(originalHtml);
+    const afterBlocks = mod.blocksMod.splitBlocks(afterHtml);
+    assert.equal(beforeBlocks.length, 7, "构造的章节应拆成 7 个顶层块");
+    assert.equal(afterBlocks.length, beforeBlocks.length, "块数不得变化");
+    for (let index = 0; index < beforeBlocks.length; index += 1) {
+      if (index === 2 || index === 4 || index === 6) continue; // 被 3 条补丁命中的块
+      assert.equal(
+        afterBlocks[index].html,
+        beforeBlocks[index].html,
+        `第 ${index + 1} 块必须原样保留（含块间空白与标签），实际 before=${JSON.stringify(beforeBlocks[index].html)} after=${JSON.stringify(afterBlocks[index].html)}`,
+      );
+    }
+    assert.ok(afterHtml.includes("<h2>第二章 码头</h2>"), "未改动的 h2 必须保留，不得被压平为 p");
+    assert.ok(afterHtml.includes("<blockquote>第三段：说书人拍板。</blockquote>"), "未改动的 blockquote 必须保留");
+    assert.ok(afterHtml.includes("</p>\n<h2>"), "块间单换行必须保留");
+    assert.ok(afterHtml.includes("</h2>\n\n<p>"), "块间双换行必须保留");
+    assert.ok(afterHtml.includes("</blockquote>\n<p>"), "块间换行必须保留");
+
+    // 2) 含内联标签的块走保守回退分支：必须保留原块前导空白，只把内联结构降级为纯段落
+    const inlineBefore = beforeBlocks[6].html;
+    const inlineAfter = afterBlocks[6].html;
+    const leadingWs = inlineBefore.match(/^\s*/)?.[0] ?? "";
+    assert.ok(leadingWs.length > 0, "构造用例必须让该块带前导空白");
+    assert.ok(inlineAfter.startsWith(leadingWs), `保守回退必须保留前导空白，实际 ${JSON.stringify(inlineAfter)}`);
+    assert.ok(inlineAfter.includes("<p>第六段：暗账就压在船底。</p>"), "回退后必须是纯段落且内容为新文本");
+    assert.ok(!inlineAfter.includes("<em>"), "回退分支不保留内联标签（保守降级）");
+    assert.ok(afterHtml.includes("</p>\n\n<p>第六段"), "回退块与前一块之间的双换行必须保留");
+
+    // 3) 审阅单元数必须严格等于真实改动处数，且无幽灵卡片
+    const sections = mod.reviewMod.chapterReviewSections(change);
+    assert.equal(sections.length, 1, "应产出 1 个可上下对照的章节段落");
+    const units = mod.reviewMod.reviewUnits(sections[0].before, sections[0].after);
+    assert.equal(units.length, 3, `审阅单元必须严格等于 3 处真实修订，实际 ${units.length}`);
+    const ghosts = units.filter((unit) => (unit.beforeText ?? "").trim() === (unit.afterText ?? "").trim());
+    assert.equal(ghosts.length, 0, "不得出现原文与修订稿去首尾换行后完全相同的幽灵卡片");
+    assert.equal(mod.repo.getChapter(ch5.id).content, originalHtml, "候选必须保持 pending，不得静默写库");
+    console.log("[ai-agent-v3] Group 12 passed (inter-block whitespace & block structure preserved + inline fallback keeps leading whitespace + review units == real patch count, no ghost cards)");
+  }
+
+  console.log("[ai-agent-v3] ALL 15 GROUPS PASSED (Group 1-12 + 3b/5b/7b)");
 } finally {
   mockServer.close();
   try {

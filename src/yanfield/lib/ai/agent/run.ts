@@ -18,7 +18,7 @@ import { displayAgentReply } from "./reply"
 import { getRun, propose, saveRun } from "./store"
 import { editProse, writerPlainText } from "./prose-edit"
 import { proseHtml } from "./schema"
-import { splitBlocks } from "@/lib/diff/blocks"
+import { splitBlocks, rebuildBlockHtml } from "@/lib/diff/blocks"
 import type { TextPatchProposal } from "./v2/types"
 import type { AgentRequest, AgentRun, AgentStep, Fields } from "./types"
 import { openWorkspace } from "./workspace"
@@ -391,9 +391,18 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
           // 逐条记录补丁是否成功合入整章候选，供右侧面板区分「可定位」与「未能自动定位」
           const mergedFlags: boolean[] = []
           if (v2TextPatches.length > 0) {
-            const originalBlocks = splitBlocks(sourceHtml).map((b) => b.text)
+            // 保留原块 html 与块间空白：未被补丁命中的块必须原样输出，
+            // 否则整体重新序列化会把块间空行与 <h1>/<blockquote>/内联结构压平，
+            // 既产生大量「同文假修订」淹没真实补丁，也会在确认应用后破坏作者原文格式。
+            const originalBlockList = splitBlocks(sourceHtml)
+            const originalBlocks = originalBlockList.map((b) => b.text)
             const blocks = [...originalBlocks]
+            const dirty = new Map<number, string>()
             const appended: string[] = []
+            const setBlock = (index: number, nextText: string) => {
+              blocks[index] = nextText
+              dirty.set(index, nextText)
+            }
             const normalizeForMatch = (s: string) =>
               s
                 .replace(/^\[P\d+\]\s*/i, "")
@@ -437,9 +446,9 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
               if (pIdx >= 0) {
                 const targetText = blocks[pIdx]
                 if (targetText.includes(orig) && orig.length < targetText.length * 0.85) {
-                  blocks[pIdx] = targetText.replace(orig, repl)
+                  setBlock(pIdx, targetText.replace(orig, repl))
                 } else {
-                  blocks[pIdx] = repl
+                  setBlock(pIdx, repl)
                 }
                 mergedFlags.push(true)
                 changed = true
@@ -450,8 +459,10 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
               const exactIdx = blocks.findIndex((text) => text.includes(orig))
               if (exactIdx >= 0) {
                 const targetText = blocks[exactIdx]
-                blocks[exactIdx] =
-                  orig.length < targetText.length * 0.85 ? targetText.replace(orig, repl) : repl
+                setBlock(
+                  exactIdx,
+                  orig.length < targetText.length * 0.85 ? targetText.replace(orig, repl) : repl,
+                )
                 mergedFlags.push(true)
                 changed = true
                 continue
@@ -469,7 +480,7 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
                 }
               }
               if (bestIdx >= 0 && bestScore >= 0.55) {
-                blocks[bestIdx] = repl
+                setBlock(bestIdx, repl)
                 mergedFlags.push(true)
                 changed = true
               } else {
@@ -478,7 +489,13 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
             }
 
             if (changed) {
-              const candidateHtml = proseHtml([...blocks, ...appended].join("\n\n"))
+              // 只重建被补丁命中的块，其余块原样输出（保留块间空行与块级/内联结构）
+              const parts = originalBlockList.map((block, index) => {
+                const next = dirty.get(index)
+                return next === undefined ? block.html : rebuildBlockHtml(block.html, next)
+              })
+              for (const extra of appended) parts.push(proseHtml(extra))
+              const candidateHtml = parts.join("")
               if (candidateHtml !== sourceHtml) workingHtml = candidateHtml
             }
           } else if (!patchOnly && run.summary.trim()) {

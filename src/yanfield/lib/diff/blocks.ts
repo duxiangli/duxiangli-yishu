@@ -102,6 +102,32 @@ export function splitBlocks(html: string): Block[] {
   return blocks;
 }
 
+/**
+ * 在保留原块外壳与块间空白的前提下重建单个块：
+ * - 原块是「单一标签包裹纯文本」（<p>/<h1>/<blockquote> 等）时，保留标签、属性与前导空白，只替换内部文本；
+ * - 原块含嵌套/内联结构或不是标签包裹时，保守回退为纯段落，避免吞掉结构。
+ * 未被补丁修改的块必须原样使用 block.html，绝不重新序列化（否则会丢块间空行与块级结构）。
+ */
+export function rebuildBlockHtml(originalHtml: string, nextText: string): string {
+  // 块间空白统一由 originalHtml 的前导/尾部提供：nextText 来自 block.text（本身可能带块间前导空白），
+  // 若不剥离就会把换行塞进 <p> 内部，破坏「未改动结构 + 块间空行」的不变量。
+  const leading = originalHtml.match(/^\s*/)?.[0] ?? "";
+  const trailing = originalHtml.match(/\s*$/)?.[0] ?? "";
+  let body = nextText;
+  if (leading && body.startsWith(leading)) body = body.slice(leading.length);
+  else body = body.replace(/^[\r\n\t ]+/, "");
+  if (trailing && body.endsWith(trailing)) body = body.slice(0, body.length - trailing.length);
+  else body = body.replace(/[\r\n\t ]+$/, "");
+  const escaped = body.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  // 保守回退也必须保留原块的前导/尾部空白，否则修改含内联标签的段落会吞掉块间换行
+  const fallback = `${leading}<p>${escaped}</p>${trailing}`;
+  const match = originalHtml.match(/^(\s*<([a-z][\w:-]*)((?:[^"'<>]|"[^"]*"|'[^']*')*)>)([\s\S]*)(<\/\2\s*>\s*)$/i);
+  if (!match) return fallback;
+  const [, open, , , inner, close] = match;
+  if (/<[a-z][\w:-]*[\s/>]/i.test(inner)) return fallback;
+  return `${open}${escaped}${close}`;
+}
+
 /** 逐字/逐词 diff：先裁掉公共前后缀，再对中间段做 LCS */
 export function diffInline(before: string, after: string): InlineDiff[] {
   if (before === after) return before ? [{ type: "same", text: before }] : [];
