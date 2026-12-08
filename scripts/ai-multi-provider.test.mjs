@@ -167,9 +167,14 @@ try {
   const mod = await import(pathToFileURL(bundlePath).href);
   closeAllBookMemoryDbs = mod.closeAllBookMemoryDbs;
 
-  // Verify main DB SCHEMA_VERSION === 18
+  // Verify main DB SCHEMA_VERSION === 19（user_version 必须与迁移链长度一致，避免以后升版本再次误报）
   const mainDb = mod.getDb();
-  assert.equal(Number(mainDb.prepare("PRAGMA user_version").get().user_version), 18);
+  assert.equal(mod.SCHEMA_VERSION, 19, `db 模块 SCHEMA_VERSION 应为 19，实际 ${mod.SCHEMA_VERSION}`);
+  assert.equal(
+    Number(mainDb.prepare("PRAGMA user_version").get().user_version),
+    mod.SCHEMA_VERSION,
+    "迁移落地后 user_version 必须等于 SCHEMA_VERSION",
+  );
 
   // ---------------------------------------------------------------------------
   // Group 7a: Legacy single-model provider smooth migration

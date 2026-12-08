@@ -2,10 +2,12 @@
 
 import { all, get, nowIso, run, tx, type Row } from "@/lib/db";
 import { uid } from "@/lib/ui/cn";
-import type { Meme, MemeAdaptation, MemeInjection, MemeIntensity, MemeSubscription, MemeUsage } from "@/lib/types";
+import type { Meme, MemeAdaptation, MemeFermentationStage, MemeInjection, MemeIntensity, MemeSubscription, MemeUsage } from "@/lib/types";
 import type { AgentRun } from "@/lib/ai/agent/types";
 import { memeScopeKey, normalizeMemePhrase } from "./phrase";
 import { listChapters } from "@/lib/repo";
+import { MEME_TAXONOMY_DEFAULTS, normalizeMemeTaxonomy, parseEnumOrNull, parseStringList, type MemeTaxonomyValues } from "./taxonomy";
+import { MEME_FERMENTATION_STAGES, canAdvanceFermentation, nextFermentationStage, type MemeOccurrence } from "./fermentation";
 import {
   mergeMemePack,
   parseMemePack,
@@ -38,6 +40,21 @@ function memeFromRow(row: Row): Meme {
     updatedAt: String(row.updated_at ?? ""),
     lastUsedAt: row.last_used_at == null ? null : String(row.last_used_at),
     usageCount: row.usage_count == null ? 0 : Number(row.usage_count),
+    // v19 四维坐标与发酵字段：旧库/备份 scratch 库缺列时统一回落安全默认值（fermentationStage 保持 null）
+    ...normalizeMemeTaxonomy({
+      sourceKind: row.source_kind,
+      vitalityTier: row.vitality_tier,
+      triggerMechanisms: row.trigger_mechanisms,
+      carrierForm: row.carrier_form,
+      audienceLayer: row.audience_layer,
+      originEngine: row.origin_engine,
+      allowedFactions: row.allowed_factions,
+      forbiddenFactions: row.forbidden_factions,
+      propagationPath: row.propagation_path,
+      fermentationStage: row.fermentation_stage,
+      literalTransparency: row.literal_transparency,
+      shellSwapReady: Number(row.shell_swap_ready ?? 0) === 1,
+    } as Partial<MemeTaxonomyValues>),
   };
 }
 
@@ -134,6 +151,8 @@ export function createMeme(input: {
   cooldownDays?: unknown;
   source?: unknown;
   enabled?: boolean;
+  /** v19 四维坐标与发酵字段；缺省回落安全默认值（fermentationStage = null）。 */
+  taxonomy?: Partial<MemeTaxonomyValues>;
 }): Meme {
   const novelId = input.novelId ?? null;
   assertNovel(novelId);
@@ -147,13 +166,18 @@ export function createMeme(input: {
   const intensity = INTENSITIES.includes(input.intensity as MemeIntensity) ? input.intensity as MemeIntensity : "medium";
   const adaptation = ADAPTATIONS.includes(input.adaptation as MemeAdaptation) ? input.adaptation as MemeAdaptation : "auto";
   const cooldownDays = Math.max(0, Math.min(365, Number(input.cooldownDays ?? 14) || 0));
+  const tax = normalizeMemeTaxonomy(input.taxonomy);
   const now = nowIso();
   const id = uid("meme");
   run(
-    `INSERT INTO memes (id,novel_id,phrase,normalized_phrase,category,tags,tone,intensity,adaptation,cooldown_days,enabled,source,deleted_at,created_at,updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO memes (id,novel_id,phrase,normalized_phrase,category,tags,tone,intensity,adaptation,cooldown_days,enabled,source,deleted_at,created_at,updated_at,
+       source_kind,vitality_tier,trigger_mechanisms,carrier_form,audience_layer,origin_engine,allowed_factions,forbidden_factions,propagation_path,fermentation_stage,literal_transparency,shell_swap_ready)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [id, novelId, phrase, normalized, category, JSON.stringify(cleanTags(input.tags)), String(input.tone ?? "").trim().slice(0, 40),
-      intensity, adaptation, Math.round(cooldownDays), input.enabled === false ? 0 : 1, cleanSource(input.source), null, now, now],
+      intensity, adaptation, Math.round(cooldownDays), input.enabled === false ? 0 : 1, cleanSource(input.source), null, now, now,
+      tax.sourceKind, tax.vitalityTier, JSON.stringify(tax.triggerMechanisms), tax.carrierForm, tax.audienceLayer, tax.originEngine,
+      JSON.stringify(tax.allowedFactions), JSON.stringify(tax.forbiddenFactions), tax.propagationPath, tax.fermentationStage,
+      tax.literalTransparency, tax.shellSwapReady ? 1 : 0],
   );
   return getMeme(id)!;
 }
@@ -168,6 +192,8 @@ export function updateMeme(id: string, input: Partial<{
   cooldownDays: unknown;
   source: unknown;
   enabled: boolean;
+  /** v19 四维坐标与发酵字段；未提供时保持原值。 */
+  taxonomy: Partial<MemeTaxonomyValues>;
 }>): Meme {
   const current = getMeme(id);
   if (!current) throw new Error("热梗不存在");
@@ -179,8 +205,27 @@ export function updateMeme(id: string, input: Partial<{
   if (conflict) throw new Error("同一范围已有相同热梗");
   const intensity = input.intensity === undefined ? current.intensity : INTENSITIES.includes(input.intensity as MemeIntensity) ? input.intensity as MemeIntensity : current.intensity;
   const adaptation = input.adaptation === undefined ? current.adaptation : ADAPTATIONS.includes(input.adaptation as MemeAdaptation) ? input.adaptation as MemeAdaptation : current.adaptation;
+  const tax = input.taxonomy === undefined
+    ? normalizeMemeTaxonomy({
+        sourceKind: current.sourceKind,
+        vitalityTier: current.vitalityTier,
+        triggerMechanisms: current.triggerMechanisms,
+        carrierForm: current.carrierForm,
+        audienceLayer: current.audienceLayer,
+        originEngine: current.originEngine,
+        allowedFactions: current.allowedFactions,
+        forbiddenFactions: current.forbiddenFactions,
+        propagationPath: current.propagationPath,
+        fermentationStage: current.fermentationStage,
+        literalTransparency: current.literalTransparency,
+        shellSwapReady: current.shellSwapReady,
+      })
+    : normalizeMemeTaxonomy({ ...current, ...input.taxonomy } as Partial<MemeTaxonomyValues>);
   run(
-    `UPDATE memes SET phrase=?, normalized_phrase=?, category=?, tags=?, tone=?, intensity=?, adaptation=?, cooldown_days=?, enabled=?, source=?, updated_at=? WHERE id=?`,
+    `UPDATE memes SET phrase=?, normalized_phrase=?, category=?, tags=?, tone=?, intensity=?, adaptation=?, cooldown_days=?, enabled=?, source=?, updated_at=?,
+       source_kind=?, vitality_tier=?, trigger_mechanisms=?, carrier_form=?, audience_layer=?, origin_engine=?, allowed_factions=?, forbidden_factions=?,
+       propagation_path=?, fermentation_stage=?, literal_transparency=?, shell_swap_ready=?
+     WHERE id=?`,
     [nextPhrase.phrase, nextPhrase.normalized,
       input.category === undefined ? current.category : cleanCategory(input.category),
       input.tags === undefined ? JSON.stringify(current.tags) : JSON.stringify(cleanTags(input.tags)),
@@ -189,7 +234,11 @@ export function updateMeme(id: string, input: Partial<{
       input.cooldownDays === undefined ? current.cooldownDays : Math.max(0, Math.min(365, Number(input.cooldownDays) || 0)),
       input.enabled === undefined ? (current.enabled ? 1 : 0) : input.enabled ? 1 : 0,
       input.source === undefined ? current.source : cleanSource(input.source),
-      nowIso(), id],
+      nowIso(),
+      tax.sourceKind, tax.vitalityTier, JSON.stringify(tax.triggerMechanisms), tax.carrierForm, tax.audienceLayer, tax.originEngine,
+      JSON.stringify(tax.allowedFactions), JSON.stringify(tax.forbiddenFactions), tax.propagationPath, tax.fermentationStage,
+      tax.literalTransparency, tax.shellSwapReady ? 1 : 0,
+      id],
   );
   return getMeme(id)!;
 }
@@ -299,6 +348,11 @@ function usageFromRow(row: Row): MemeUsage {
     runId: row.run_id == null ? null : String(row.run_id),
     changeId: row.change_id == null ? null : String(row.change_id),
     createdAt: String(row.created_at ?? ""),
+    // v19 出场轨迹扩展列：旧记录为 NULL，原样兼容
+    fermentationStage: parseEnumOrNull(row.fermentation_stage, MEME_FERMENTATION_STAGES),
+    sceneSummary: row.scene_summary == null ? null : String(row.scene_summary),
+    characters: row.characters == null ? null : parseStringList(row.characters),
+    anchorDetail: row.anchor_detail == null ? null : String(row.anchor_detail),
   };
 }
 
@@ -411,4 +465,107 @@ function updateMemeFields(id: string, item: MemePackItem): void {
     cooldownDays: item.cooldownDays,
     source: item.source,
   });
+}
+
+/* ============================== v19 出场轨迹与发酵 ============================== */
+
+/** 出场轨迹：复用 meme_usages（单一事实源），扩展列全部可空。 */
+export function listMemeOccurrences(input: { memeId: string; novelId: string }): MemeUsage[] {
+  return all<Row>(
+    "SELECT * FROM meme_usages WHERE novel_id = ? AND meme_id = ? ORDER BY chapter_num ASC, created_at ASC",
+    [input.novelId, input.memeId],
+  ).map(usageFromRow);
+}
+
+/** 记录一次出场（回调）：可附带当次发酵阶段、场景摘要、关联角色与物理/动作锚点。 */
+export function recordMemeOccurrence(input: {
+  memeId: string;
+  novelId: string;
+  chapterId?: string | null;
+  fermentationStage?: MemeFermentationStage | null;
+  sceneSummary?: string;
+  characters?: string[];
+  anchorDetail?: string;
+  source?: "manual" | "ai";
+  mode?: "direct" | "adapted";
+  phraseUsed?: string;
+}): MemeUsage {
+  const meme = getMeme(input.memeId);
+  if (!meme || (meme.novelId && meme.novelId !== input.novelId)) throw new Error("热梗不属于该作品");
+  let chapterId: string | null = input.chapterId ?? null;
+  if (chapterId) {
+    const chapter = get<Row>("SELECT id, novel_id FROM chapters WHERE id = ?", [chapterId]);
+    if (!chapter || String(chapter.novel_id) !== input.novelId) throw new Error("章节不属于该作品");
+  }
+  const stage = input.fermentationStage === undefined ? meme.fermentationStage ?? null : input.fermentationStage;
+  run(
+    `INSERT INTO meme_usages (id,novel_id,chapter_id,chapter_num,meme_id,source,mode,phrase_used,run_id,change_id,created_at,fermentation_stage,scene_summary,characters,anchor_detail)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [
+      uid("meme_usage"), input.novelId, chapterId, chapterId ? chapterNumber(input.novelId, chapterId) : 0, meme.id,
+      input.source === "ai" ? "ai" : "manual", input.mode === "adapted" ? "adapted" : "direct",
+      input.phraseUsed ?? meme.phrase, null, null, nowIso(), stage,
+      input.sceneSummary ? input.sceneSummary.trim().slice(0, 400) : null,
+      input.characters?.length ? JSON.stringify(parseStringList(input.characters)) : null,
+      input.anchorDetail ? input.anchorDetail.trim().slice(0, 200) : null,
+    ],
+  );
+  return all<Row>(
+    "SELECT * FROM meme_usages WHERE novel_id = ? AND meme_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+    [input.novelId, meme.id],
+  ).map(usageFromRow)[0]!;
+}
+
+/**
+ * 手动指定发酵阶段：允许跳级与回退（作者手滑校正、删改章节、补录前文老梗都需要），
+ * 只返回 `stepwise` 供 UI 给温和提示，绝不阻断写入。null = 回到入库待埋。
+ */
+export function setMemeFermentationStage(
+  memeId: string,
+  stage: MemeFermentationStage | null,
+): { meme: Meme; stepwise: boolean } {
+  const current = getMeme(memeId);
+  if (!current) throw new Error("热梗不存在");
+  const meme = updateMeme(memeId, { taxonomy: { fermentationStage: stage } });
+  return { meme, stepwise: stage !== null && canAdvanceFermentation(current.fermentationStage, stage) };
+}
+
+/** 推荐下一阶段（严格逐级）；已到末阶段或未埋设时按状态机返回。 */
+export function nextMemeFermentationStage(memeId: string): MemeFermentationStage | null {
+  const current = getMeme(memeId);
+  if (!current) throw new Error("热梗不存在");
+  return nextFermentationStage(current.fermentationStage);
+}
+
+/** 防雷规则引擎所需聚合：每条梗的出场轨迹 + 其最近一次 seeded 所在章节的 seeded 词条数。 */
+export function listMemeGuardrailContext(novelId: string): {
+  occurrencesByMemeId: Map<string, MemeOccurrence[]>;
+  seededCountByMemeId: Map<string, number>;
+} {
+  const rows = all<Row>(
+    "SELECT meme_id, chapter_num, fermentation_stage FROM meme_usages WHERE novel_id = ? ORDER BY chapter_num ASC, created_at ASC",
+    [novelId],
+  );
+  const occurrencesByMemeId = new Map<string, MemeOccurrence[]>();
+  const seededByChapter = new Map<number, Set<string>>();
+  const lastSeededChapterByMeme = new Map<string, number>();
+  for (const row of rows) {
+    const memeId = String(row.meme_id);
+    const chapterNum = Number(row.chapter_num ?? 0);
+    const stage = parseEnumOrNull(row.fermentation_stage, MEME_FERMENTATION_STAGES);
+    const list = occurrencesByMemeId.get(memeId) ?? [];
+    list.push({ chapterNum, fermentationStage: stage });
+    occurrencesByMemeId.set(memeId, list);
+    if (stage === "seeded" && chapterNum > 0) {
+      const set = seededByChapter.get(chapterNum) ?? new Set<string>();
+      set.add(memeId);
+      seededByChapter.set(chapterNum, set);
+      lastSeededChapterByMeme.set(memeId, chapterNum);
+    }
+  }
+  const seededCountByMemeId = new Map<string, number>();
+  for (const [memeId, chapterNum] of lastSeededChapterByMeme) {
+    seededCountByMemeId.set(memeId, seededByChapter.get(chapterNum)?.size ?? 0);
+  }
+  return { occurrencesByMemeId, seededCountByMemeId };
 }

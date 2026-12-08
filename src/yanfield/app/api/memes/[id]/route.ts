@@ -1,6 +1,7 @@
 import { ApiError, handle, notFound, ok } from "@/lib/api-utils";
 import { readBody } from "@/app/api/_lib/http";
 import { setMemeLiveFlags } from "@/lib/memes/live-sync";
+import type { MemeTaxonomyValues } from "@/lib/memes/taxonomy";
 import * as memes from "@/lib/memes/repo";
 
 export const runtime = "nodejs";
@@ -15,6 +16,20 @@ export const GET = handle<{ id: string }>(async (_request, { params }) => {
 export const PATCH = handle<{ id: string }>(async (request, { params }) => {
   const body = await readBody(request);
   try {
+    const taxonomyPatch = {
+      sourceKind: body.sourceKind,
+      vitalityTier: body.vitalityTier,
+      triggerMechanisms: body.triggerMechanisms,
+      carrierForm: body.carrierForm,
+      audienceLayer: body.audienceLayer,
+      originEngine: body.originEngine,
+      allowedFactions: body.allowedFactions,
+      forbiddenFactions: body.forbiddenFactions,
+      propagationPath: body.propagationPath,
+      literalTransparency: body.literalTransparency,
+      shellSwapReady: body.shellSwapReady === undefined ? undefined : body.shellSwapReady === true,
+    };
+    const hasTaxonomyFields = Object.values(taxonomyPatch).some((value) => value !== undefined);
     const hasCoreFields =
       body.phrase !== undefined ||
       body.category !== undefined ||
@@ -24,7 +39,8 @@ export const PATCH = handle<{ id: string }>(async (request, { params }) => {
       body.adaptation !== undefined ||
       body.cooldownDays !== undefined ||
       body.source !== undefined ||
-      body.enabled !== undefined;
+      body.enabled !== undefined ||
+      hasTaxonomyFields;
     let updated = hasCoreFields
       ? memes.updateMeme(params.id, {
           phrase: body.phrase === undefined ? undefined : String(body.phrase),
@@ -36,6 +52,8 @@ export const PATCH = handle<{ id: string }>(async (request, { params }) => {
           cooldownDays: body.cooldownDays,
           source: body.source,
           enabled: body.enabled === undefined ? undefined : body.enabled === true,
+          // 发酵阶段不在此直接写入：必须走 /api/memes/[id]/fermentation 逐级推进
+          ...(hasTaxonomyFields ? { taxonomy: taxonomyPatch as Partial<MemeTaxonomyValues> } : {}),
         })
       : memes.getMeme(params.id);
     if (!updated) return notFound("热梗不存在");

@@ -864,6 +864,40 @@ const MIGRATIONS: ((db: DB) => void)[] = [
   (db) => {
     db.exec(MEME_SCHEMA);
   },
+  // v19：梗库四维分级、土著梗发酵追踪与三道防雷自检字段；出场轨迹复用 meme_usages 增量扩展（不新建平行表）。
+  (db) => {
+    const memeColumns = columnsOf(db, "memes");
+    const addMeme = (name: string, ddl: string) => {
+      if (!memeColumns.has(name)) db.exec(`ALTER TABLE memes ADD COLUMN ${name} ${ddl}`);
+    };
+    // 存的是四维坐标的来源类型 MemeTaxonomySource（argot/meme/allusion/trend_core），
+    // 与 live-sync 同步源类型 MemeSourceKind（builtin/rss/custom_json，仅存在于 settings JSON 的 kind 字段）无关。
+    addMeme("source_kind", "TEXT NOT NULL DEFAULT 'meme'");
+    // 生命力与传播门槛保持可空：NULL = 未分级，避免旧数据全库误报 T3/T4 出戏红点
+    addMeme("vitality_tier", "TEXT");
+    addMeme("trigger_mechanisms", "TEXT NOT NULL DEFAULT '[]'");
+    addMeme("carrier_form", "TEXT NOT NULL DEFAULT 'construction'");
+    addMeme("audience_layer", "TEXT");
+    addMeme("origin_engine", "TEXT");
+    addMeme("allowed_factions", "TEXT NOT NULL DEFAULT '[]'");
+    addMeme("forbidden_factions", "TEXT NOT NULL DEFAULT '[]'");
+    addMeme("propagation_path", "TEXT NOT NULL DEFAULT ''");
+    // NULL = 入库待埋；严禁默认 seeded，只有作者标记或记录首次正文埋设后才进入发酵流转
+    addMeme("fermentation_stage", "TEXT");
+    addMeme("literal_transparency", "TEXT NOT NULL DEFAULT 'medium'");
+    addMeme("shell_swap_ready", "INTEGER NOT NULL DEFAULT 0");
+    const usageColumns = columnsOf(db, "meme_usages");
+    const addUsage = (name: string, ddl: string) => {
+      if (!usageColumns.has(name)) db.exec(`ALTER TABLE meme_usages ADD COLUMN ${name} ${ddl}`);
+    };
+    // 出场轨迹扩展列全部可空，旧记录原样兼容
+    addUsage("fermentation_stage", "TEXT");
+    addUsage("scene_summary", "TEXT");
+    addUsage("characters", "TEXT");
+    addUsage("anchor_detail", "TEXT");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_memes_scope_stage ON memes(COALESCE(novel_id, ''), fermentation_stage)");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_memes_scope_tier ON memes(COALESCE(novel_id, ''), vitality_tier)");
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

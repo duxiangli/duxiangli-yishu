@@ -36,6 +36,36 @@ export interface MemeConfig {
 
 export type MemePlatform = "bilibili" | "weibo" | "zhihu" | "douyin" | "tieba" | "custom";
 export type MemeSourceKind = "builtin" | "rss" | "custom_json";
+/* ---------- 四维分类与分级（v19） ---------- */
+/** 来源类型：世界观内生行话 / 外部通用梗 / 传统典故 / 热点抽离的底层冲突结构。 */
+export type MemeTaxonomySource = "argot" | "meme" | "allusion" | "trend_core";
+/** 生命力分级：T0 原型级 → T4 表层损耗级。 */
+export type MemeVitalityTier = "T0" | "T1" | "T2" | "T3" | "T4";
+/** 修辞与触发机制（多选）。 */
+export type MemeTriggerMechanism =
+  | "phonetic"
+  | "irony"
+  | "double_entendre"
+  | "register_clash"
+  | "logic_break"
+  | "scale_imbalance"
+  | "intertextual";
+/** 承载形态。 */
+export type MemeCarrierForm =
+  | "trope"
+  | "construction"
+  | "inworld_argot"
+  | "allusion_easter"
+  | "character_dynamic"
+  | "action_motif";
+/** 传播门槛分层：L1 全民通约 → L4 文本独占。 */
+export type MemeAudienceLayer = "L1" | "L2" | "L3" | "L4";
+/** 土著梗衍生引擎（可选）。 */
+export type MemeOriginEngine = "taboo_evasion" | "work_compression" | "class_friction" | "trauma_humor";
+/** 四阶段发酵；NULL = 入库待埋（严禁默认 seeded）。 */
+export type MemeFermentationStage = "seeded" | "calibrated" | "inverted" | "recalled";
+/** 去掉出处后的字面自洽度。 */
+export type MemeLiteralTransparency = "high" | "medium" | "low";
 export type MemeLifecycle = "active" | "archived";
 export type MemeHistoryCategory = "trending" | "historical_internet" | "historical_idiom" | "manual";
 export type MemeHistoryGroup = "internet_2010s" | "trending_2020_2025" | "ancient_idiom" | "webnovel_trope";
@@ -133,6 +163,27 @@ export interface Meme {
   historyCategory?: MemeHistoryCategory;
   firstSeenDate?: string;
   lastSeenDate?: string;
+  /* ---------- v19 四维坐标与土著梗发酵 ---------- */
+  /** 来源类型（注意与同步源类型 MemeSourceKind 无关）。 */
+  sourceKind?: MemeTaxonomySource;
+  /** 生命力分级；NULL = 未分级（不触发 T3/T4 出戏预警）。 */
+  vitalityTier?: MemeVitalityTier | null;
+  triggerMechanisms?: MemeTriggerMechanism[];
+  carrierForm?: MemeCarrierForm;
+  /** 传播门槛；NULL = 未分级。 */
+  audienceLayer?: MemeAudienceLayer | null;
+  originEngine?: MemeOriginEngine | null;
+  /** 允许自然使用该词的阶层/阵营标签。 */
+  allowedFactions?: string[];
+  /** 不该知晓或说出该词的阵营/角色限制。 */
+  forbiddenFactions?: string[];
+  /** 传播路径说明。 */
+  propagationPath?: string;
+  /** 四阶段发酵；缺省 = 入库待埋。 */
+  fermentationStage?: MemeFermentationStage | null;
+  literalTransparency?: MemeLiteralTransparency;
+  /** 是否已剥离现代词皮、仅保留内核反差/结构。 */
+  shellSwapReady?: boolean;
 }
 
 export interface MemeSubscription {
@@ -154,6 +205,15 @@ export interface MemeUsage {
   runId: string | null;
   changeId: string | null;
   createdAt: string;
+  /* ---------- v19 出场轨迹扩展（全部可空，兼容旧记录） ---------- */
+  /** 当次出场所处的发酵阶段。 */
+  fermentationStage?: MemeFermentationStage | null;
+  /** 使用场景摘要。 */
+  sceneSummary?: string | null;
+  /** 关联角色。 */
+  characters?: string[] | null;
+  /** 复用的物理/动作/物件锚点。 */
+  anchorDetail?: string | null;
 }
 
 /** 交给 AI 的结构化用梗指令。 */

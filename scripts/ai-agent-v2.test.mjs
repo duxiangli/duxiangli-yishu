@@ -6,7 +6,7 @@
  * - Group 4: Plan-Write-Critic 闭环（beat_plan -> approvedBeats）+ 检出 epistemic_leak 与 lock_conflict 且正文/锁金句 0 改动
  * - Group 5: continuity_auditor 严格只读权限隔离（越权调 propose_text_patch -> PERMISSION_DENIED）
  * - Group 6: Standalone 401 鉴权 + GET /api/ai/agent/tools 0 MCP 子进程
- * - Group 7: yanfield.db SCHEMA_VERSION === 18
+ * - Group 7: yanfield.db SCHEMA_VERSION === 19 且 user_version 与迁移链长度一致
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -372,9 +372,14 @@ try {
   const mod = await import(pathToFileURL(bundlePath).href);
   closeAllBookMemoryDbs = mod.closeAllBookMemoryDbs;
 
-  // Group 7: SCHEMA_VERSION === 18
+  // Group 7: SCHEMA_VERSION === 19，且迁移必须真正落地（user_version 与迁移链长度一致，避免以后升版本再次误报）
   const mainDb = mod.getDb();
-  assert.equal(Number(mainDb.prepare("PRAGMA user_version").get().user_version), 18);
+  assert.equal(mod.SCHEMA_VERSION, 19, `db 模块 SCHEMA_VERSION 应为 19，实际 ${mod.SCHEMA_VERSION}`);
+  assert.equal(
+    Number(mainDb.prepare("PRAGMA user_version").get().user_version),
+    mod.SCHEMA_VERSION,
+    "迁移落地后 user_version 必须等于 SCHEMA_VERSION",
+  );
 
   // Seed test novel, chapter, golden lock, memory entities, secret blindSpot, and open hook
   const novel = mod.createNovel({ title: "A-2 Agent 2.0 验收书", synopsis: "江南漕运暗账迷局" });
@@ -668,7 +673,7 @@ try {
   assert.equal(toolsJson.skills.length, 5, "Must expose 5 specialized skills");
   assert.ok(toolsJson.tools.length >= 9, "Must expose at least 9 built-in writing tools");
   assert.equal(toolsJson.mcp.activeSubprocesses, 0, "Cold start / unauthorized MCP must spawn 0 subprocesses");
-  console.log("[ai-agent-v2] Group 6 & 7 passed (standalone 401 auth + 5 skills + 9 tools + 0 MCP subprocesses + SCHEMA_VERSION=18)");
+  console.log("[ai-agent-v2] Group 6 & 7 passed (standalone 401 auth + 5 skills + 9 tools + 0 MCP subprocesses + SCHEMA_VERSION=19)");
 
   console.log("[ai-agent-v2] ALL 7 GROUPS PASSED");
   failed = false;

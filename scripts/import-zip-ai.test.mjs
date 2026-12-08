@@ -432,10 +432,10 @@ try {
   assert.equal(g5Bomb.json?.error?.code, "ZIP_BOMB_REJECTED");
   console.log("[import-zip-ai] Group 5 passed (Zip-Slip & Zip-Bomb rejected with 400)");
 
-  // Verify yanfield.db SCHEMA_VERSION remains 18
+  // Verify yanfield.db SCHEMA_VERSION remains 19（梗库 v19 之后；本脚本直读独立进程库，无 bundle 常量可比）
   const mainDb = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    assert.equal(Number(mainDb.prepare("PRAGMA user_version").get().user_version), 18);
+    assert.equal(Number(mainDb.prepare("PRAGMA user_version").get().user_version), 19);
   } finally {
     mainDb.close();
   }

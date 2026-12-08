@@ -73,7 +73,7 @@
     "eval:ai": "node scripts/eval-ai-rag.test.mjs",
     "bench:manuscript": "node scripts/bench-manuscript.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "test": "node scripts/p1-offline-resources.test.mjs && node scripts/p1-update-policy.test.mjs && node scripts/p1-ai-gateway.test.mjs && node scripts/p1-secret-store.test.mjs && node scripts/p1-vault-backup.test.mjs && node scripts/p1-runtime-reconcile.test.mjs && node scripts/p1-mobile-layout.test.mjs && node scripts/l2-meme.test.mjs && node scripts/import-formats.test.mjs && node scripts/build.mjs && node scripts/check.mjs && node scripts/smoke.mjs",
+    "test": "node scripts/p1-offline-resources.test.mjs && node scripts/p1-update-policy.test.mjs && node scripts/p1-ai-gateway.test.mjs && node scripts/p1-secret-store.test.mjs && node scripts/p1-vault-backup.test.mjs && node scripts/p1-runtime-reconcile.test.mjs && node scripts/p1-mobile-layout.test.mjs && node scripts/l2-meme.test.mjs && node scripts/meme-taxonomy.test.mjs && node scripts/meme-migration-smoke.mjs && node scripts/import-formats.test.mjs && node scripts/build.mjs && node scripts/check.mjs && node scripts/smoke.mjs",
     "build:standalone": "node scripts/build.mjs && node scripts/build-standalone.mjs",
     "start:standalone": "node dist/standalone/server.mjs",
     "smoke:standalone": "node scripts/smoke-standalone.mjs",

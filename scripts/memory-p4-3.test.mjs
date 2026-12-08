@@ -7,7 +7,7 @@
  * 5. chapter_diffs 单调递增 diff_seq（永不重置为 1）+ UNIQUE (chapter_id, diff_seq) 约束
  * 6. 冲突裁决（keep_new/keep_old/manual/ignored）+ 未决冲突 > 5 门禁阻断（E_CONFLICT_BACKLOG_BLOCKED）与降至 <= 5 放行
  * 7. 双轨持久化（ledger/conflicts.json + ledger/change_log.jsonl）、删库冷重建与 .yanfield 备份重映射往返
- * 8. P4-3 之前旧库无损热升级（ensureBookMemorySchema）+ yanfield.db SCHEMA_VERSION = 18 未改动验证
+ * 8. P4-3 之前旧库无损热升级（ensureBookMemorySchema）+ yanfield.db SCHEMA_VERSION = 19 一致性验证
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -62,10 +62,11 @@ try {
   closeAllBookMemoryDbs = mod.closeAllBookMemoryDbs;
   closeMainDb = mod.closeDb;
 
-  // Verify main DB stays at SCHEMA_VERSION = 18
+  // Verify main DB stays at SCHEMA_VERSION = 19（梗库 v19 之后；user_version 必须与迁移链长度一致）
   const mainDb = mod.getDb();
   const mainSchemaVer = Number(mainDb.prepare("PRAGMA user_version").get().user_version);
-  assert.equal(mainSchemaVer, 18, `yanfield.db SCHEMA_VERSION must remain 18, got ${mainSchemaVer}`);
+  assert.equal(mod.SCHEMA_VERSION, 19, `db 模块 SCHEMA_VERSION 应为 19，实际 ${mod.SCHEMA_VERSION}`);
+  assert.equal(mainSchemaVer, mod.SCHEMA_VERSION, `yanfield.db user_version must equal SCHEMA_VERSION, got ${mainSchemaVer}`);
 
   // Create a real novel in main DB so extractor & runAgent work end-to-end
   const novel = mod.createNovel({ title: "P4-3 冲突与对账验收", summary: "测试半开区间、重放前置与二次重提" });

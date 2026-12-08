@@ -36,6 +36,10 @@ import type {
 import { cn } from "@/lib/ui/cn";
 import type { MemePack } from "@/lib/memes/pack";
 import { MemeDetailPopover, MemeOverflowMenu, type MemeDetailTarget } from "./MemeDetailPopover";
+import { MemeEditorDialog } from "./MemeEditorDialog";
+import { MemeTaxonomyBadges, MemeTaxonomyDetail, MemeTaxonomyFilterBar, type MemeOccurrenceView } from "./MemeTaxonomyView";
+import { filterMemesByTaxonomy, type MemeTaxonomyFilter } from "@/lib/memes/taxonomy";
+import type { MemeGuardrailWarning } from "@/lib/memes/guardrails";
 
 interface MemeListResponse {
   items: Meme[];
@@ -174,6 +178,42 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
   const [editCategory, setEditCategory] = React.useState("");
   const [detailTarget, setDetailTarget] = React.useState<MemeDetailTarget | null>(null);
   const [overflowState, setOverflowState] = React.useState<{ meme: Meme; rect: DOMRect } | null>(null);
+  /* ---------- v19 四维筛选 / 防雷预警 / 出场轨迹 ---------- */
+  const [taxonomyFilter, setTaxonomyFilter] = React.useState<MemeTaxonomyFilter>({});
+  const [guardrailWarnings, setGuardrailWarnings] = React.useState<MemeGuardrailWarning[]>([]);
+  const [occurrencesByMemeId, setOccurrencesByMemeId] = React.useState<Record<string, MemeOccurrenceView[]>>({});
+  const [expandedMemeId, setExpandedMemeId] = React.useState<string | null>(null);
+  const [editorTarget, setEditorTarget] = React.useState<{ open: boolean; meme: Meme | null }>({ open: false, meme: null });
+
+  React.useEffect(() => {
+    let live = true;
+    void apiGet<{ warnings: MemeGuardrailWarning[]; occurrencesByMemeId: Record<string, MemeOccurrenceView[]> }>(
+      `/api/memes/guardrails?novelId=${encodeURIComponent(novelId)}`,
+    )
+      .then((result) => {
+        if (!live) return;
+        setGuardrailWarnings(result.warnings ?? []);
+        setOccurrencesByMemeId(result.occurrencesByMemeId ?? {});
+      })
+      .catch(() => {
+        if (!live) return;
+        setGuardrailWarnings([]);
+        setOccurrencesByMemeId({});
+      });
+    return () => {
+      live = false;
+    };
+  }, [novelId, data.items]);
+
+  const warningsFor = React.useCallback(
+    (memeId: string) => guardrailWarnings.filter((item) => item.memeId === memeId),
+    [guardrailWarnings],
+  );
+  const warningIds = React.useMemo(() => new Set(guardrailWarnings.map((item) => item.memeId)), [guardrailWarnings]);
+  const filteredItems = React.useMemo(
+    () => filterMemesByTaxonomy(data.items, taxonomyFilter, warningIds),
+    [data.items, taxonomyFilter, warningIds],
+  );
   const fileRef = React.useRef<HTMLInputElement | null>(null);
 
   const load = React.useCallback(async () => {
@@ -709,6 +749,33 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
           <p className="min-w-0 line-clamp-1 break-words text-[10.5px] leading-snug text-ink-3">
             {summaryText}
           </p>
+        ) : null}
+
+        {/* v19：默认只展示 T/L 徽章 + 四阶段微进度条 + 预警点；详情与编辑入口按需展开 */}
+        <MemeTaxonomyBadges meme={meme} warningCount={warningsFor(meme.id).length} />
+        <div className="flex items-center gap-2 text-[10.5px]">
+          <button
+            type="button"
+            aria-expanded={expandedMemeId === meme.id}
+            onClick={() => setExpandedMemeId((cur) => (cur === meme.id ? null : meme.id))}
+            className="text-ink-3 hover:text-accent"
+          >
+            {expandedMemeId === meme.id ? tr("收起详情") : tr("展开详情")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setEditorTarget({ open: true, meme })}
+            className="ml-auto text-ink-3 hover:text-accent"
+          >
+            {tr("编辑")}
+          </button>
+        </div>
+        {expandedMemeId === meme.id ? (
+          <MemeTaxonomyDetail
+            meme={meme}
+            occurrences={occurrencesByMemeId[meme.id] ?? []}
+            warnings={warningsFor(meme.id)}
+          />
         ) : null}
 
         {/* 第 3 层：按需操作栏（默认隐藏，hover / focus-within / 选中时展开） */}
@@ -1287,9 +1354,25 @@ export function MemePanel({ novelId, chapterId, config, onInserted }: MemePanelP
             className="py-8"
           />
         ) : (
-          data.items.map((meme) => renderMemeCard(meme, "live"))
+          <>
+            <MemeTaxonomyFilterBar filter={taxonomyFilter} onChange={setTaxonomyFilter} />
+            {filteredItems.length === 0 ? (
+              <p className="p-3 text-[11.5px] text-ink-3">{tr("当前筛选条件下没有热梗。")}</p>
+            ) : (
+              filteredItems.map((meme) => renderMemeCard(meme, "live"))
+            )}
+          </>
         )}
       </div>
+
+      <MemeEditorDialog
+        open={editorTarget.open}
+        onClose={() => setEditorTarget({ open: false, meme: null })}
+        novelId={novelId}
+        chapterId={chapterId}
+        meme={editorTarget.meme}
+        onSaved={() => void load()}
+      />
 
       {/* 底部按需悬浮确认条（克制化：无勾选时不占高度） */}
       {activeTab === "history" && historySub === "catalog" && selectedCatalogIds.size > 0 ? (
