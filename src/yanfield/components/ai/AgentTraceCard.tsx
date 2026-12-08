@@ -23,9 +23,15 @@ interface AgentTraceCardProps {
   traces: AgentTraceItem[];
   criticReport?: CriticReport | null;
   textPatches?: TextPatchProposal[];
-  onApplyTextPatch?: (patch: TextPatchProposal, index: number) => void;
+  /** 每条补丁是否已合入整章 pending 候选（false = 原文定位失败，需标示「未能自动定位」） */
+  mergedPatchFlags?: boolean[];
+  /** 已合入整章候选、可在左侧 AgentReview 对照审阅的改动处数量 */
+  reviewableCount?: number;
+  /** 打开左侧主写作区 AgentReview 做上下对照审阅（绝不在此静默覆写正文） */
+  onOpenReview?: () => void;
+  /** 打开左侧 AgentReview 并滚动到该补丁对应的改动块 */
+  onLocatePatch?: (patch: TextPatchProposal, index: number) => void;
   onDismissTextPatches?: () => void;
-  appliedPatchIndices?: Set<number>;
   memoryPatches?: MemoryPatchProposal[];
   onAutoRepair?: (report: CriticReport) => void;
   onDismissCritic?: () => void;
@@ -53,9 +59,11 @@ export function AgentTraceCard({
   traces,
   criticReport,
   textPatches = [],
-  onApplyTextPatch,
+  mergedPatchFlags,
+  reviewableCount = 0,
+  onOpenReview,
+  onLocatePatch,
   onDismissTextPatches,
-  appliedPatchIndices,
   memoryPatches = [],
   onAutoRepair,
   onDismissCritic,
@@ -103,44 +111,53 @@ export function AgentTraceCard({
 
           {expanded ? (
             <div className="space-y-1 border-t border-line px-2.5 py-2">
-              {traces.map((t) => (
-                <div
-                  key={t.id}
-                  className="flex min-w-0 items-start justify-between gap-2 rounded border border-line/70 bg-surface px-2 py-1 text-[10.5px]"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-medium text-ink">
-                        {tr(TOOL_LABEL[t.toolName] ?? t.toolName)}
-                      </span>
-                      {t.parallelGroupId ? (
-                        <span className="rounded bg-accent-soft px-1 py-0.2 text-[9.5px] text-accent">
-                          {tr("并发")}
+              {traces.map((t) => {
+                // 入参为空对象时不渲染 {} 占位，避免顶行出现无意义文本
+                const argsText = (t.argsSummary ?? "").trim();
+                const hasArgs = argsText.length > 0 && argsText !== "{}";
+                return (
+                  <div
+                    key={t.id}
+                    className="flex min-w-0 items-start justify-between gap-2 rounded border border-line/70 bg-surface px-2 py-1 text-[10.5px]"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="shrink-0 whitespace-nowrap font-medium text-ink">
+                          {tr(TOOL_LABEL[t.toolName] ?? t.toolName)}
+                        </span>
+                        {t.parallelGroupId ? (
+                          <span className="shrink-0 whitespace-nowrap rounded bg-accent-soft px-1 py-0.2 text-[9.5px] text-accent">
+                            {tr("并发")}
+                          </span>
+                        ) : null}
+                        {hasArgs ? (
+                          <span className="min-w-0 flex-1 truncate text-[10px] text-ink-3" title={argsText}>
+                            {argsText}
+                          </span>
+                        ) : null}
+                      </div>
+                      {t.resultSummary ? (
+                        <p className={cn("mt-0.5 truncate text-[10px]", t.ok === false ? "text-danger" : "text-ink-2")}>
+                          {t.resultSummary}
+                        </p>
+                      ) : null}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1 whitespace-nowrap text-[10px] text-ink-3">
+                      {typeof t.durationMs === "number" ? (
+                        <span className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap">
+                          <Clock className="size-2.5 shrink-0" />
+                          {t.durationMs}ms
                         </span>
                       ) : null}
-                      <span className="truncate text-[10px] text-ink-3">{t.argsSummary}</span>
+                      {t.ok === true ? (
+                        <CheckCircle2 className="size-3 shrink-0 text-emerald-500" />
+                      ) : t.ok === false ? (
+                        <AlertTriangle className="size-3 shrink-0 text-danger" />
+                      ) : null}
                     </div>
-                    {t.resultSummary ? (
-                      <p className={cn("mt-0.5 truncate text-[10px]", t.ok === false ? "text-danger" : "text-ink-2")}>
-                        {t.resultSummary}
-                      </p>
-                    ) : null}
                   </div>
-                  <div className="flex shrink-0 items-center gap-1 text-[10px] text-ink-3">
-                    {typeof t.durationMs === "number" ? (
-                      <span className="inline-flex items-center gap-0.5">
-                        <Clock className="size-2.5" />
-                        {t.durationMs}ms
-                      </span>
-                    ) : null}
-                    {t.ok === true ? (
-                      <CheckCircle2 className="size-3 text-emerald-500" />
-                    ) : t.ok === false ? (
-                      <AlertTriangle className="size-3 text-danger" />
-                    ) : null}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : null}
         </div>
@@ -249,10 +266,15 @@ export function AgentTraceCard({
               ) : null}
             </div>
           </div>
+          {reviewableCount > 0 && onOpenReview ? (
+            <Button size="sm" variant="primary" className="w-full justify-center" onClick={onOpenReview}>
+              {tr("在正文中对照审阅（共 {count} 处）", { count: reviewableCount })}
+            </Button>
+          ) : null}
           {!patchesCollapsed ? (
           <div className="scroll-thin max-h-[min(42vh,340px)] space-y-1.5 overflow-y-auto pr-1">
           {textPatches.map((patch, idx) => {
-            const isApplied = appliedPatchIndices?.has(idx) === true;
+            const unlocated = mergedPatchFlags?.[idx] === false;
             return (
               <div
                 key={`${patch.anchorQuote.slice(0, 20)}-${idx}`}
@@ -281,14 +303,13 @@ export function AgentTraceCard({
                   >
                     {tr("复制修订稿")}
                   </Button>
-                  {onApplyTextPatch ? (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={patch.lockConflict || isApplied}
-                      onClick={() => onApplyTextPatch(patch, idx)}
-                    >
-                      {isApplied ? tr("已应用到正文") : tr("采纳并应用到正文")}
+                  {unlocated ? (
+                    <span className="mr-auto rounded bg-danger/10 px-1.5 py-0.5 text-[10px] text-danger">
+                      {tr("未能自动定位")}
+                    </span>
+                  ) : onLocatePatch ? (
+                    <Button size="sm" variant="secondary" onClick={() => onLocatePatch(patch, idx)}>
+                      {tr("在正文中定位")}
                     </Button>
                   ) : null}
                 </div>

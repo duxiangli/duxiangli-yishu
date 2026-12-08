@@ -28,6 +28,7 @@ import { InactiveSelection } from "@/lib/editor/inactive-selection";
 import { isHistoryTransaction } from "@tiptap/pm/history";
 import { FormatToolbar } from "./FormatToolbar";
 import { AgentReview } from "./AgentReview";
+import type { AgentReviewFocus } from "@/lib/editor/agent-review";
 import type { AgentRun } from "@/lib/ai/agent/types";
 import { EditorStatusBar } from "./EditorStatusBar";
 
@@ -75,7 +76,7 @@ interface EditorCanvasProps {
   onSave: () => void;
   /** 正文顶部的 AI 快捷任务条插槽（由上层注入，保持本组件与 AI 解耦） */
   aiBar?: React.ReactNode;
-  review?: {run:AgentRun;changeId:string}|null;
+  review?: {run:AgentRun;changeId:string;focus?:AgentReviewFocus}|null;
   onCloseReview?:()=>void;
   /** 窄屏抽屉/弹层打开时隐藏选区工具条 */
   selectionToolbarHidden?: boolean;
@@ -543,10 +544,10 @@ export function EditorCanvas(props: EditorCanvasProps) {
 
           {editor ? (
             <>
-              {review && pendingReview?<AgentReview key={`${review.run.id}:${review.changeId}`} initial={review.run} changeId={review.changeId} onClose={onCloseReview||(()=>{})}/>:null}
+              {review && pendingReview?<AgentReview key={`${review.run.id}:${review.changeId}`} initial={review.run} changeId={review.changeId} focus={review.focus} onClose={onCloseReview||(()=>{})}/>:null}
               <div className={pendingReview?"hidden":""}><EditorContent editor={editor} /></div>
               <Sheet open={Boolean(review && !pendingReview)} onClose={onCloseReview || (()=>{})} title={tr("历史改动对比")} width={760}>
-                {review && !pendingReview?<div className="p-5"><AgentReview key={`${review.run.id}:${review.changeId}`} initial={review.run} changeId={review.changeId} onClose={onCloseReview||(()=>{})}/></div>:null}
+                {review && !pendingReview?<div className="p-5"><AgentReview key={`${review.run.id}:${review.changeId}`} initial={review.run} changeId={review.changeId} focus={review.focus} onClose={onCloseReview||(()=>{})}/></div>:null}
               </Sheet>
             </>
           ) : (

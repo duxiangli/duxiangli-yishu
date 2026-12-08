@@ -1,7 +1,9 @@
 import { diffBlocks, splitBlocks } from "@/lib/diff/blocks";
 import { isChapterOperation, type AgentChange, type AgentRun } from "@/lib/ai/agent/types";
 
-export interface AgentReviewState { run: AgentRun; changeId: string }
+/** 打开审阅时的定位信息：patchIndex 指向 run.textPatches 的下标，用于滚动到该补丁对应的改动块 */
+export interface AgentReviewFocus { patchIndex?: number }
+export interface AgentReviewState { run: AgentRun; changeId: string; focus?: AgentReviewFocus }
 export function chapterReviewSections(change: AgentChange) {
   if (change.kind !== "chapter") return []
   if (change.chapterBatch) {

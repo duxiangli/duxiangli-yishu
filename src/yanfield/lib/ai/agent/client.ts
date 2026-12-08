@@ -14,8 +14,10 @@ export function broadcastRun(run:AgentRun):void {window.dispatchEvent(new Custom
 export function requestAutoReview(run: AgentRun): void {
   window.dispatchEvent(new CustomEvent(AGENT_REVIEW_READY, { detail: run }));
 }
-export function openAgentReview(run:AgentRun,changeId:string):void {
-  window.dispatchEvent(new CustomEvent("yanfield:agent-review",{detail:{run,changeId}}));
+/** 打开审阅时的定位信息：patchIndex 指向 run.textPatches 的下标，用于滚动到该补丁对应的改动块 */
+export interface AgentReviewFocus { patchIndex?: number }
+export function openAgentReview(run:AgentRun,changeId:string,focus?:AgentReviewFocus):void {
+  window.dispatchEvent(new CustomEvent("yanfield:agent-review",{detail:{run,changeId,focus}}));
 }
 export async function commitAgent(run:Pick<AgentRun,"id"|"novelId">,body:Record<string,unknown>,bridge:EditorBridge|null):Promise<AgentRun> {
   if (committing.has(run.id)) throw new Error(t("正在保存本轮改动"));

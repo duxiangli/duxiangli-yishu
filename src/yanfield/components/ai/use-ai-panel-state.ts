@@ -28,6 +28,7 @@ export interface HandOffTaskState {
   scenePackText?: string;
   memes?: MemeInjection;
   patchOnly?: boolean;
+  hint?: string;
   targetChapterId?: string;
 }
 
@@ -188,6 +189,7 @@ export function useAiPanelState({
           scenePackText: detail.scenePackText,
           memes: detail.memes,
           patchOnly: detail.patchOnly,
+          hint: detail.hint,
           targetChapterId: detail.reference?.type === "chapter" ? detail.reference.id : undefined,
         });
       }
@@ -197,6 +199,15 @@ export function useAiPanelState({
     apply();
     window.addEventListener(HAND_OFF_EVENT, apply);
     return () => window.removeEventListener(HAND_OFF_EVENT, apply);
+  }, [activeKey]);
+
+  // 切换会话时丢弃上一会话遗留的交接任务（patchOnly / 附带报告 / 待发指令），避免污染后续普通对话
+  const taskKeyRef = React.useRef(activeKey);
+  React.useEffect(() => {
+    if (taskKeyRef.current === activeKey) return;
+    taskKeyRef.current = activeKey;
+    setTask(null);
+    pendingAutoSendRef.current = null;
   }, [activeKey]);
 
   React.useEffect(() => {

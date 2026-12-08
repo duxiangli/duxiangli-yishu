@@ -98,6 +98,10 @@ export interface AgentRun {
   readOnlySkill?: boolean;
   /** 本轮仅允许通过 propose_text_patch 产出补丁（按诊断修改）：严禁纯文本章末续写兜底 */
   patchOnly?: boolean;
+  /** 本轮产出的正文补丁提案（与 textPatchMerged 下标一一对应），供左侧 AgentReview 显示每处改动的 reason */
+  textPatches?: import("./v2/types").TextPatchProposal[];
+  /** 每条补丁是否成功合入整章 pending 候选（false = 原文定位失败，右侧面板需标示「未能自动定位」） */
+  textPatchMerged?: boolean[];
   /** 输出是否因达到长度上限（length / max_tokens）被截断 */
   truncated?: boolean;
   /** 上游流式结束原因（如 stop / length / max_tokens） */

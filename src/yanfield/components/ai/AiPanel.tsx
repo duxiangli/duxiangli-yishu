@@ -8,7 +8,8 @@
 import * as React from "react";
 import { X } from "lucide-react";
 import { localizedAgentName } from "@/lib/ai/agent-display";
-import { requestAutoReview } from "@/lib/ai/agent/client";
+import { openAgentReview, requestAutoReview } from "@/lib/ai/agent/client";
+import { resolvePatchOnlyRequest } from "@/lib/ai/agent/patch-only-request";
 import { displayAgentReply } from "@/lib/ai/agent/reply";
 import { isChapterOperation, type AgentRequest, type AgentRun } from "@/lib/ai/agent/types";
 import { apiGet, apiPatch, apiPost, apiUrl, notifyDataChanged, streamAiAgent, useApi, useDataChanged } from "@/lib/client/api";
@@ -195,7 +196,8 @@ export function AiPanel({
   const [v2ComposeMode, setV2ComposeMode] = React.useState<"whole_chapter" | "beat_by_beat">("beat_by_beat");
   const [v2BeatProgress, setV2BeatProgress] = React.useState<BeatProgressState | null>(null);
   const [v2TextPatches, setV2TextPatches] = React.useState<TextPatchProposal[]>([]);
-  const [v2AppliedPatchIndices, setV2AppliedPatchIndices] = React.useState<Set<number>>(() => new Set());
+  /** 最近一轮含 pending 章节候选的 run：右侧提案面板据此联动打开左侧 AgentReview */
+  const [v2ReviewTarget, setV2ReviewTarget] = React.useState<{ run: AgentRun; changeId: string } | null>(null);
   const [v2MemoryPatches, setV2MemoryPatches] = React.useState<MemoryPatchProposal[]>([]);
   const [v2CriticReport, setV2CriticReport] = React.useState<CriticReport | null>(null);
   const [criticRepairUsed, setCriticRepairUsed] = React.useState(false);
@@ -316,7 +318,7 @@ export function AiPanel({
   }, [compareStreaming, statsApi.refresh]);
 
   const agentRunIdRef = React.useRef(0);
-  const continuation = React.useRef<{ tab: string; runId: string; prefix: string; patchOnly?: boolean } | null>(null);
+  const continuation = React.useRef<{ tab: string; runId: string; prefix: string; patchOnly?: boolean; scenePackText?: string; chapterId?: string | null; originalPrompt?: string } | null>(null);
   const agentRunTabKeyRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
@@ -353,9 +355,23 @@ export function AiPanel({
     setPreparing(true);
     const originalKey = chat.activeKey;
     const savedRequest = retryMessage ? readAgentRequestContext(retryMessage) : undefined;
+    // 「按诊断修改」的 patchOnly / 附带报告 / 目标章节合并与清空规则集中在纯函数里（见 patch-only-request.ts）
+    const chosen = continuation.current;
+    const continuationActive = !retryMessage && chosen?.tab === originalKey && text.startsWith(chosen.prefix);
+    const patchOnlyRequest = resolvePatchOnlyRequest({
+      retry: Boolean(retryMessage),
+      savedPatchOnly: savedRequest?.patchOnly,
+      savedScenePackText: savedRequest?.scenePackText,
+      savedChapterId: savedRequest?.chapterId,
+      task: panel.task,
+      continuation: chosen,
+      continuationActive,
+      text,
+      fallbackChapterId: chapterId ?? null,
+    });
     const requestContext = {
       agentId: savedRequest?.agentId ?? chat.activeTab.agentId,
-      chapterId: retryMessage ? (savedRequest ? savedRequest.chapterId : chapterId ?? null) : (panel.task?.targetChapterId || chapterId || null),
+      chapterId: patchOnlyRequest.chapterId,
       context: savedRequest?.context ?? panel.contextConfig,
       mentions: retryMessage ? (savedRequest?.mentions ?? []) : [...panel.mentions],
       selection: retryMessage
@@ -364,9 +380,9 @@ export function AiPanel({
           ? (panel.task ? panel.task.selection : bridge?.getSelectionText().trim() || undefined)
           : undefined,
       snapshot: retryMessage ? savedRequest?.snapshot : undefined,
-      scenePackText: retryMessage ? savedRequest?.scenePackText : panel.task?.scenePackText,
+      scenePackText: patchOnlyRequest.scenePackText,
       memes: retryMessage ? savedRequest?.memes : panel.task?.memes,
-      patchOnly: retryMessage ? savedRequest?.patchOnly : panel.task?.patchOnly,
+      patchOnly: patchOnlyRequest.patchOnly,
     };
     const selection = requestContext.selection;
     const writingPreset = retryMessage ? undefined : /^shortcut-(continue|expand|polish|deai)$/.exec(panel.task?.id ?? "")?.[1] as AgentRequest["writingPreset"];
@@ -391,8 +407,7 @@ export function AiPanel({
     const history = historyMessages.filter((m) => m.status !== "streaming").slice(-10).map((m) => ({ role: m.role, content: m.content }));
     const previous = [...(retryMessage ? [retryMessage] : chat.activeTab.messages)].reverse().flatMap((m) => m.actions).find((a) => a.type === "agent-run");
     const lastRunId = previous && typeof previous.payload === "object" && previous.payload ? (previous.payload as { runId?: string }).runId : undefined;
-    const chosen = continuation.current;
-    const previousRunId = !retryMessage && chosen?.tab === originalKey && text.startsWith(chosen.prefix) ? chosen.runId : lastRunId;
+    const previousRunId = continuationActive && chosen ? chosen.runId : lastRunId;
     const references = requestContext.mentions;
     const attached = panel.referenceSnapshots[originalKey];
     const snapshot = requestContext.snapshot ?? (retryMessage ? undefined : panel.task?.snapshot ?? (attached && (!attached.id || references.some((m) => m.type === attached.kind && m.id === attached.id)) ? attached : undefined));
@@ -406,7 +421,7 @@ export function AiPanel({
       return;
     }
 
-    const assistantId = chat.beginExchange(text, retryMessage?.id, selection ? {
+    const assistantId = chat.beginExchange(patchOnlyRequest.outgoingText, retryMessage?.id, selection ? {
       id: String(runId),
       type: "selection-reference",
       label: "引用正文",
@@ -430,8 +445,10 @@ export function AiPanel({
     const receiveRun = (run: AgentRun) => {
       const newlyReady = run.status === "ready" && currentRun?.status !== "ready";
       currentRun = run;
-      if (newlyReady && activeTabKeyRef.current === originalKey &&
-        run.changes.some((change) => change.kind === "chapter" && !isChapterOperation(change) && change.state === "pending")) {
+      const pendingChapter = run.changes.find((change) => change.kind === "chapter" && !isChapterOperation(change) && change.state === "pending");
+      if (pendingChapter) setV2ReviewTarget({ run, changeId: pendingChapter.id });
+      else if (run.status !== "running") setV2ReviewTarget(null);
+      if (newlyReady && activeTabKeyRef.current === originalKey && pendingChapter) {
         requestAutoReview(run);
       }
     };
@@ -442,7 +459,7 @@ export function AiPanel({
         chapterId: requestContext.chapterId,
         sessionId: sessionId || undefined,
         agentId: requestContext.agentId,
-        message: text,
+        message: patchOnlyRequest.outgoingText,
         snapshot,
         scenePackText: requestContext.scenePackText,
         memes: requestContext.memes,
@@ -469,7 +486,7 @@ export function AiPanel({
         excludedTagIds: panel.excludedTagIds.length > 0 ? panel.excludedTagIds : undefined,
         castEntityIds: panel.task?.castEntityIds?.length ? panel.task.castEntityIds : undefined,
         mode: panel.task?.mode,
-        patchOnly: retryMessage ? savedRequest?.patchOnly : (panel.task?.patchOnly ?? chosen?.patchOnly),
+        patchOnly: patchOnlyRequest.patchOnly,
         writingPreset,
       }, {
         signal: controller.signal,
@@ -618,6 +635,14 @@ export function AiPanel({
     void sendAgent(text);
   }, [panel.task, panel.pendingAutoSendRef, sendAgent, chat.streaming, compareStreaming]);
 
+  // 切换章节时丢弃遗留的「按诊断修改」待发任务（patchOnly / 附带报告 / 目标章节），避免串台污染普通问答
+  const taskChapterRef = React.useRef(chapterId);
+  React.useEffect(() => {
+    if (taskChapterRef.current === chapterId) return;
+    taskChapterRef.current = chapterId;
+    panel.setTask(null);
+  }, [chapterId, panel.setTask]);
+
   const handleSend = React.useCallback(() => sendAgent(panel.draft.trim()), [sendAgent, panel.draft]);
   const sendAgentRef = React.useRef(sendAgent);
   sendAgentRef.current = sendAgent;
@@ -649,8 +674,16 @@ export function AiPanel({
     chat.closeSession(sessionId);
   }, [chat.closeSession, chat.tabs]);
 
-  const handleContinue = React.useCallback((text: string, runId: string, options?: { patchOnly?: boolean }) => {
-    continuation.current = { tab: activeTabKeyRef.current, runId, prefix: text, patchOnly: options?.patchOnly };
+  const handleContinue = React.useCallback((text: string, runId: string, options?: { patchOnly?: boolean; scenePackText?: string; chapterId?: string | null; originalPrompt?: string }) => {
+    continuation.current = {
+      tab: activeTabKeyRef.current,
+      runId,
+      prefix: text,
+      patchOnly: options?.patchOnly,
+      scenePackText: options?.scenePackText,
+      chapterId: options?.chapterId,
+      originalPrompt: options?.originalPrompt,
+    };
     panel.setDrafts((prev) => ({ ...prev, [activeTabKeyRef.current]: text }));
     panel.setFocusSignal((value) => value + 1);
   }, [panel.setDrafts, panel.setFocusSignal]);
@@ -909,33 +942,12 @@ export function AiPanel({
               traces={v2Traces}
               criticReport={v2CriticReport}
               textPatches={v2TextPatches}
+              mergedPatchFlags={v2ReviewTarget?.run.textPatchMerged}
+              reviewableCount={v2ReviewTarget ? (v2ReviewTarget.run.textPatchMerged ?? v2TextPatches.map(() => true)).filter(Boolean).length : 0}
+              onOpenReview={v2ReviewTarget ? () => openAgentReview(v2ReviewTarget.run, v2ReviewTarget.changeId) : undefined}
+              onLocatePatch={v2ReviewTarget ? (_patch, idx) => openAgentReview(v2ReviewTarget.run, v2ReviewTarget.changeId, { patchIndex: idx }) : undefined}
               onDismissTextPatches={() => {
                 setV2TextPatches([]);
-                setV2AppliedPatchIndices(new Set());
-              }}
-              appliedPatchIndices={v2AppliedPatchIndices}
-              onApplyTextPatch={(patch, idx) => {
-                if (patch.lockConflict) return;
-                if (!bridge) {
-                  toast({ title: tr("打开章节编辑器后可直接一键应用到正文"), tone: "default" });
-                  return;
-                }
-                const currentHtml = bridge.getHtml();
-                if (bridge.setHtml && patch.anchorQuote && currentHtml.includes(patch.anchorQuote)) {
-                  bridge.setHtml(currentHtml.replace(patch.anchorQuote, patch.replacementText));
-                  bridge.focus();
-                } else if (bridge.getSelectionText().trim()) {
-                  bridge.replaceSelection(patch.replacementText);
-                  bridge.focus();
-                } else if (bridge.insertHtml) {
-                  bridge.insertHtml(textToInsertHtml(patch.replacementText));
-                  bridge.focus();
-                } else {
-                  bridge.insertText(patch.replacementText);
-                  bridge.focus();
-                }
-                setV2AppliedPatchIndices((prev) => new Set([...prev, idx]));
-                toast({ title: tr("已应用到正文"), tone: "success" });
               }}
               memoryPatches={v2MemoryPatches}
               repairing={chat.streaming || criticRepairing}
@@ -1089,7 +1101,7 @@ export function AiPanel({
             lastAgentPromptRef.current = panel.draft;
             setV2Traces([]);
             setV2TextPatches([]);
-            setV2AppliedPatchIndices(new Set());
+            setV2ReviewTarget(null);
             setV2CriticReport(null);
             setCriticRepairUsed(false);
             if (!approvedBeatsRef.current) setV2BeatPlan(null);

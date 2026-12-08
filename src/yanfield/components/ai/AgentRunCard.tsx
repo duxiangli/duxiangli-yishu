@@ -67,7 +67,7 @@ export function FieldChange({before,after,format=display,wholeValue=false}:{befo
     <div className="whitespace-pre-wrap break-words rounded-md border-l-2 border-jade/35 bg-jade/[0.035] px-2.5 py-2 text-ink-2"><span className="mr-2 text-[10px] text-jade">{tr("改")}</span>{segments.filter(x=>x.type!=="del").map((s,i)=><span key={i} className={s.type==="add"?"bg-jade/15 text-jade":""}>{s.text}</span>)}</div>
   </div>;
 }
-export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,disabled=false,onContinue}:{runId:string;novelId:string;initial?:AgentRun;thought?:AgentThought;liveReply?:string;streaming?:boolean;disabled?:boolean;onContinue?:(text:string, runId:string, options?:{patchOnly?:boolean})=>void}) {
+export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,disabled=false,onContinue}:{runId:string;novelId:string;initial?:AgentRun;thought?:AgentThought;liveReply?:string;streaming?:boolean;disabled?:boolean;onContinue?:(text:string, runId:string, options?:{patchOnly?:boolean;scenePackText?:string;chapterId?:string|null;originalPrompt?:string})=>void}) {
   const [run,setRun]=React.useState<AgentRun|undefined>(initial);
   const [error,setError]=React.useState("");
   const [expanded,setExpanded]=React.useState<string|null>(null);
@@ -457,7 +457,7 @@ export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,
               onContinue(
                 tr("上一轮没有提交任何 propose_text_patch 补丁。请重新按诊断报告逐条调用 propose_text_patch 提交补丁（填写 paragraphIndex、anchorQuote、replacementText 与 reason），不要输出文字清单或整段修订正文。"),
                 runId,
-                { patchOnly: true },
+                { patchOnly: true, scenePackText: run.requestContext?.scenePackText, chapterId: run.chapterId, originalPrompt: run.request },
               )
             }
           >
@@ -500,23 +500,29 @@ export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,
                 onClick={() => {
                   const report = displayAgentReply(run.summary ?? "").trim();
                   if (!report) return;
+                  const rawTitle = run.chapterId ? run.linkTitles?.[`chapter:${run.chapterId}`] : undefined;
+                  const chapterTag = rawTitle?.match(/^第[^章]{1,8}章/)?.[0] ?? rawTitle ?? tr("当前章节");
                   handToAssistant({
                     reference: run.chapterId ? { type: "chapter", id: run.chapterId, label: tr("诊断章节") } : null,
                     taskId: `audit-apply:${run.id}`,
-                    taskLabel: run.truncated ? tr("按已输出修改") : tr("按诊断修改正文"),
+                    taskLabel: `${run.truncated ? tr("按已输出修改") : tr("按诊断修改")} · ${chapterTag}`,
+                    hint: tr("附带诊断报告与改稿模式，发送时一并带上；点 × 可移除"),
                     skillId: "scene_writer",
                     patchOnly: true,
-                    prompt: `请严格按照下面这份诊断报告逐条修改当前章节正文。要求：
+                    // 整份诊断报告与改稿纪律放进附带任务上下文，不铺满输入框；作者可在输入框里补充取舍后再发送
+                    scenePackText: `【诊断报告】\n${report}
+
+【改稿纪律】
 1) 每条建议都只通过 propose_text_patch 提交补丁；不要在回复里直接输出修订后的正文（那会被当成续写追加到章节末尾）。
 2) anchorQuote 必填：填该段原文中要替换的精确片段，纯正文原文，不要带 [P1] 编号；replacementText 只放修改后的纯小说正文，不要夹杂 Markdown 或修改说明；reason 填一句简短理由。
 3) 尽量同时填写 paragraphIndex（对应正文 [P1]、[P2] 编号，从 1 开始），并保证 anchorQuote 确实出自该段。
 4) 不要整章重写，不要改动报告未提到的事实与锁金句；确实无法定位的条目直接跳过并在回复中说明，不要硬改。
-
-【诊断报告】
-${report}`,
-                    autoSend: true,
+5) 【因果反推自检】每次调用 propose_text_patch 修改人物对白、反应或推论前，必须反推：仅凭该角色当下目击与已知信息（不开上帝视角），正常人能否自然得出该结论？若推不出，禁止提交该补丁。
+6) 【禁止套壳硬拗，允许主动跳过】严禁为了迁就局部数字或硬保原句骨架，编造违背生活常识的强行圆场；若某条诊断的局部改写必然导致因果断裂，或存在互斥多方案且作者未指定取舍，必须跳过该条，并在最终总结中简要列出未改条目与需作者拍板的前提。`,
+                    prompt: tr("按附带的诊断报告修改正文："),
+                    autoSend: false,
                   });
-                  toast({ title: tr("已按诊断发起修改"), tone: "success" });
+                  toast({ title: tr("已填入修改指令，确认后发送"), tone: "success" });
                 }}
               >
                 {run.truncated ? tr("按已输出修改") : tr("按诊断修改正文")}

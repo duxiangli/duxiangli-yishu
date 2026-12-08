@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, Check, FilePenLine, LocateFixed, LockKeyhole, Rotat
 import { Button } from "@/components/ui/kit";
 import { cn } from "@/lib/ui/cn";
 import { splitBlocks } from "@/lib/diff/blocks";
-import { chapterReviewSections, reviewUnits } from "@/lib/editor/agent-review";
+import { chapterReviewSections, reviewUnits, type AgentReviewFocus } from "@/lib/editor/agent-review";
 import { useEditorBridge } from "@/lib/editor/bridge";
 import { ApiError, apiGet, apiPatch, notifyDataChanged, useApi } from "@/lib/client/api";
 import { AGENT_UPDATED, broadcastRun, commitAgent } from "@/lib/ai/agent/client";
@@ -14,7 +14,7 @@ import { findLockViolations } from "@/lib/locks/guard";
 import { describeLockViolations } from "@/lib/locks/violation-message";
 import { useT } from "@/lib/i18n";
 
-export function AgentReview({initial,changeId,onClose}:{initial:AgentRun;changeId:string;onClose:()=>void}) {
+export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;changeId:string;focus?:AgentReviewFocus;onClose:()=>void}) {
   const tr=useT();
   const [run,setRun]=React.useState(initial);
   const [choices,setChoices]=React.useState<Record<string,boolean>>({});
@@ -44,6 +44,41 @@ export function AgentReview({initial,changeId,onClose}:{initial:AgentRun;changeI
   const change = scope?.change;
   const before = scope?.before ?? "";
   const units = scope?.units ?? [];
+  // 本轮 propose_text_patch 提案：用于在对应改动块顶部透传 reason，并支持「在正文中定位」精确跳转
+  const patches = run.textPatches ?? [];
+  const normForMatch = React.useCallback(
+    (value: string) => value.replace(/[\s\u3000“”"‘’'`·—–\-…,.，。！？!?：:；;、（）()【】\[\]]+/g, ""),
+    [],
+  );
+  const patchHitsUnit = React.useCallback(
+    (patch: (typeof patches)[number], unit: (typeof units)[number]) => {
+      const repl = normForMatch(patch.replacementText ?? "");
+      const after = normForMatch(unit.afterText ?? "");
+      if (repl && after && after.includes(repl)) return true;
+      const anchor = normForMatch(patch.anchorQuote ?? "");
+      const before = normForMatch(unit.beforeText ?? "");
+      return Boolean(anchor && before && before.includes(anchor));
+    },
+    [normForMatch],
+  );
+  const reasonsFor = React.useCallback(
+    (unit: (typeof units)[number]) => [
+      ...new Set(patches.filter((patch) => patchHitsUnit(patch, unit)).map((patch) => patch.reason).filter(Boolean)),
+    ],
+    [patches, patchHitsUnit],
+  );
+  const appliedFocusRef = React.useRef<number | null>(null);
+  React.useEffect(() => {
+    const patchIndex = focus?.patchIndex;
+    if (patchIndex === undefined || !scope || !units.length || appliedFocusRef.current === patchIndex) return;
+    const patch = patches[patchIndex];
+    if (!patch) return;
+    const index = units.findIndex((unit) => patchHitsUnit(patch, unit));
+    if (index < 0) return;
+    appliedFocusRef.current = patchIndex;
+    animateJump.current = true;
+    setPosition({ key: scope.key, index });
+  }, [focus, scope, units, patches, patchHitsUnit]);
   const locksApi = useApi<{ items: ChapterLockView[] }>(
     scope?.chapterId ? `/api/chapters/${scope.chapterId}/locks` : null,
     [scope?.chapterId],
@@ -125,6 +160,11 @@ export function AgentReview({initial,changeId,onClose}:{initial:AgentRun;changeI
   };
   // 只记录选择，不自动提交：作者需要能先把每段都看一遍，再决定提交哪些。
   const choose=(id:string,keep:boolean)=>setChoices(current=>({...current,[choiceKey(id)]:keep}));
+  const renderReasons=(item:(typeof units)[number])=>{
+    const reasons=reasonsFor(item);
+    if(!reasons.length)return null;
+    return <p className="mb-3 rounded border border-line/60 bg-surface-2/60 px-2.5 py-1.5 font-sans text-[11px] leading-relaxed text-ink-2"><span className="mr-1 text-ink-4">{tr("修改理由：")}</span>{reasons.join("；")}</p>;
+  };
   const renderChange=(item:(typeof units)[number])=>{
     const index=units.indexOf(item),decision=choices[choiceKey(item.id)];
     const itemLocks=chapterLocks.filter(lock=>lock.status==="active"&&(item.beforeText??"").includes(lock.quote));
@@ -132,6 +172,7 @@ export function AgentReview({initial,changeId,onClose}:{initial:AgentRun;changeI
     const locked=itemLocks.length>0,violated=itemViolations.length>0;
     if(pending && decision!==undefined)return <section key={item.id} data-change-index={index} className={cn("my-5 border-l-2 pl-4", decision?"border-jade/50":"border-danger/40")}>
       <button type="button" disabled={busy} className={cn("mb-1 font-sans text-[10px]", decision?"text-jade":"text-danger/80")} onClick={()=>setChoices(current=>{const next={...current};delete next[choiceKey(item.id)];return next;})}>{decision?tr("已保留 · 重新审阅"):tr("已还原 · 重新审阅")}</button>
+      {renderReasons(item)}
       <p className={cn("whitespace-pre-wrap", decision?"":"text-ink-3")}>{decision?item.afterText:item.beforeText}</p>
     </section>;
     return <section key={item.id} data-change-index={index} className="my-7 border-t border-line/70 pt-3">
@@ -145,6 +186,7 @@ export function AgentReview({initial,changeId,onClose}:{initial:AgentRun;changeI
           <button type="button" disabled={busy} className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-ink-3 transition-colors hover:bg-surface-2 disabled:opacity-40" onClick={()=>choose(item.id,false)}><RotateCcw className="size-3"/>{tr("还原")}</button>
         </div>:!pending?<span className="ml-auto text-ink-4">{tr("历史快照")}</span>:null}
       </div>
+      {renderReasons(item)}
       {item.beforeText?<div className="mb-5 border-l border-line-strong pl-4">
         <span className="mb-1 block font-sans text-[10px] tracking-widest text-ink-4">{tr("原文")}</span>
         <p className="whitespace-pre-wrap text-ink-3">{item.inline?item.inline.filter(s=>s.type!=="add").map((s,i)=><span key={i} className={s.type==="del"?"rounded-[3px] bg-danger/10 px-0.5 text-danger line-through decoration-danger/60 decoration-[1.5px]":""}>{s.text}</span>):<del className="rounded-[3px] bg-danger/10 px-0.5 text-danger decoration-danger/60">{item.beforeText}</del>}</p>

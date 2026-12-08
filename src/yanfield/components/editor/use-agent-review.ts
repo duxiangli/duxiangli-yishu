@@ -7,6 +7,7 @@ import {
   chapterReviewSections,
   reviewKey,
   updateAgentReview,
+  type AgentReviewFocus,
   type AgentReviewState,
 } from "@/lib/editor/agent-review";
 import { AGENT_REVIEW_READY, AGENT_UPDATED, isAgentCommitting } from "@/lib/ai/agent/client";
@@ -63,7 +64,7 @@ export function useAgentReview({
   novelIdRef.current = novelId;
 
   /** 手动「在正文中审阅改动」与自动打开共用同一条打开序列。 */
-  const openReview = React.useCallback(async (run: AgentRun, changeId: string, onlyIfPending: boolean) => {
+  const openReview = React.useCallback(async (run: AgentRun, changeId: string, onlyIfPending: boolean, focus?: AgentReviewFocus) => {
     await flush();
     await actions.refresh();
     const latest = await apiGet<AgentRun>(`/api/ai/agent/${run.id}?novelId=${encodeURIComponent(novelId)}`);
@@ -73,7 +74,9 @@ export function useAgentReview({
       if (change.state !== "pending") return;
       if (change.targetId) {
         const latestChapter = await apiGet<Chapter>(`/api/chapters/${encodeURIComponent(change.targetId)}`);
-        if (latestChapter.content !== change.before?.content || latestChapter.updatedAt !== change.before?.updatedAt) return;
+        if (latestChapter.content !== change.before?.content) return;
+        // 仅在候选自带 updatedAt 时比对版本：早期 v2 候选的 before 只有 title/content，缺失时不得误判为已过期
+        if (change.before?.updatedAt && latestChapter.updatedAt !== change.before.updatedAt) return;
       }
       if (reviewRef.current || isAgentCommitting(run.id)) return;
     }
@@ -84,7 +87,7 @@ export function useAgentReview({
     }
     seenReviewKeys.add(reviewKey(latest.id, changeId));
     dispatchNarrowDrawer({ type: "close" });
-    setReview({ run: latest, changeId });
+    setReview({ run: latest, changeId, focus });
   }, [actions, dispatchNarrowDrawer, flush, novelId, setChapterId, setReview, syncChapterRoute]);
 
   const openReviewRef = React.useRef(openReview);
@@ -96,9 +99,9 @@ export function useAgentReview({
 
   React.useEffect(() => {
     const open = (event: Event) => {
-      const value = (event as CustomEvent<{ run: AgentRun; changeId: string }>).detail;
+      const value = (event as CustomEvent<{ run: AgentRun; changeId: string; focus?: AgentReviewFocus }>).detail;
       if (value.run.novelId !== novelId) return;
-      void openReviewRef.current(value.run, value.changeId, false).catch(() => {});
+      void openReviewRef.current(value.run, value.changeId, false, value.focus).catch(() => {});
     };
     const navigate = (event: Event) => {
       const value = (event as CustomEvent<{ kind: string; id: string; novelId?: string }>).detail;

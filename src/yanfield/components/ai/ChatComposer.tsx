@@ -65,7 +65,7 @@ export interface ChatComposerProps {
   /** `/` 触发的技能快捷选项：选中后把 prompt 填入输入框 */
   skillOptions?: SkillOption[];
   /** 设定卡交给助手时带上的任务芯片，发送前可删 */
-  task?: { label: string } | null;
+  task?: { label: string; hint?: string } | null;
   onClearTask?: () => void;
   /** 外部聚焦信号（编辑器 Alt+J），值变化时聚焦输入框 */
   focusSignal?: number;
@@ -137,10 +137,14 @@ export function ChatComposer({
     resize();
   }, [value, resize]);
 
-  /* 外部 Alt+J → 聚焦输入框 */
+  /* 外部 Alt+J / 交接预填 → 聚焦输入框并把光标放到末尾 */
   React.useEffect(() => {
     if (!focusSignal) return;
-    textareaRef.current?.focus();
+    const el = textareaRef.current;
+    if (!el) return;
+    el.focus();
+    const end = el.value.length;
+    el.setSelectionRange(end, end);
   }, [focusSignal]);
 
   /* 编辑器选区变化 → 提示将引用选中正文 */
@@ -380,7 +384,10 @@ export function ChatComposer({
       <div className="rounded-2xl border border-line-strong/70 bg-paper/45 px-3 py-2.5 shadow-[0_3px_16px_-12px_rgba(32,29,24,0.15)] transition-colors duration-150 focus-within:border-jade/45 focus-within:ring-2 focus-within:ring-jade/5 dark:bg-paper/50">
         {task ? (
           <div className="mb-1.5 flex flex-wrap gap-1">
-            <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-line bg-paper px-2 py-0.5 text-[11px] text-ink-2">
+            <span
+              className="inline-flex max-w-full items-center gap-1 rounded-md border border-accent/35 bg-accent-soft/60 px-2 py-0.5 text-[11px] font-medium text-accent"
+              title={task.hint ?? tr("任务：{label}", { label: tr(task.label) })}
+            >
               <span className="truncate">{tr("任务：{label}", { label: tr(task.label) })}</span>
               {onClearTask ? (
                 <button type="button" aria-label={tr("移除任务")} onClick={onClearTask} className="shrink-0 text-ink-4 hover:text-danger">

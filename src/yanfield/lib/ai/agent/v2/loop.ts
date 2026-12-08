@@ -272,6 +272,8 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
     if (patchOnly) {
       dynamicParts.push(
         `【按诊断修改模式】本轮只允许通过 propose_text_patch 提交正文补丁：只读查证最多 ${maxReadToolCalls} 次且不得重复查库；请优先直接使用【当前章节带段号原文】定位目标段落，定位后立刻逐条调用 propose_text_patch（可同轮提交多条）。严禁输出 Markdown 修改清单或整段修订正文（那会被当成续写追加到章末）。`,
+        "【因果反推自检】每次调用 propose_text_patch 修改人物对白、反应或推论前，必须反推：仅凭该角色当下目击与已知信息（不开上帝视角），正常人能否自然得出该结论？若推不出，禁止提交该补丁。",
+        "【禁止套壳硬拗，允许主动跳过】严禁为了迁就局部数字或硬保原句骨架，编造违背生活常识的强行圆场；若某条诊断的局部改写必然导致因果断裂，或存在互斥多方案且作者未指定取舍，必须跳过该条，并在最终总结中简要列出未改条目与需作者拍板的前提。",
       );
     }
     const systemDynamicSuffix = dynamicParts.filter(Boolean).join("\n\n");

@@ -26,6 +26,8 @@ export interface HandOffDetail {
   autoSend?:boolean;
   /** 交接后本轮只允许产出 propose_text_patch 补丁（按诊断修改），禁止纯文本章末续写兜底 */
   patchOnly?: boolean;
+  /** 任务徽标悬停提示（说明附带上下文与清除方式） */
+  hint?: string;
   referenceOnly?:boolean;
   prompt: string;
   /** Structured reference material kept separate from the author's instruction. */
