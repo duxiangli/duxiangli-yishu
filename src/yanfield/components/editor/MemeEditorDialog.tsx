@@ -34,6 +34,7 @@ import {
 } from "@/lib/memes/taxonomy";
 import { evaluateMemeGuardrails } from "@/lib/memes/guardrails";
 import { MEME_FERMENTATION_STAGES } from "@/lib/memes/fermentation";
+import type { MemeTranslateAlternative, MemeTranslateResult } from "@/lib/memes/translate";
 import { MemeGuardrailList, stageLabel, type MemeOccurrenceView } from "./MemeTaxonomyView";
 
 const INTENSITIES: MemeIntensity[] = ["light", "medium", "heavy"];
@@ -84,7 +85,11 @@ export function MemeEditorDialog({
   const [sceneSummary, setSceneSummary] = React.useState("");
   const [charactersText, setCharactersText] = React.useState("");
   const [anchorDetail, setAnchorDetail] = React.useState("");
-  const [openSections, setOpenSections] = React.useState({ basic: true, taxonomy: false, fermentation: false, guardrails: false });
+  const [openSections, setOpenSections] = React.useState({ basic: true, translate: false, taxonomy: false, fermentation: false, guardrails: false });
+  const [targetEra, setTargetEra] = React.useState("");
+  const [factionRegister, setFactionRegister] = React.useState("");
+  const [translateBusy, setTranslateBusy] = React.useState(false);
+  const [translateResult, setTranslateResult] = React.useState<MemeTranslateResult | null>(null);
   const [busy, setBusy] = React.useState(false);
 
   React.useEffect(() => {
@@ -110,7 +115,8 @@ export function MemeEditorDialog({
     setAllowedText(tax.allowedFactions.join("，"));
     setForbiddenText(tax.forbiddenFactions.join("，"));
     setPropagationPath(tax.propagationPath);
-    setOpenSections({ basic: true, taxonomy: false, fermentation: false, guardrails: false });
+    setOpenSections({ basic: true, translate: false, taxonomy: false, fermentation: false, guardrails: false });
+    setTranslateResult(null);
   }, [open, meme]);
 
   const loadOccurrences = React.useCallback(async (memeId: string) => {
@@ -236,6 +242,42 @@ export function MemeEditorDialog({
     }
   };
 
+  const runTranslate = async () => {
+    if (!phrase.trim()) {
+      toast({ title: tr("请先填写待转译的词条名"), tone: "error" });
+      return;
+    }
+    if (!targetEra.trim()) {
+      toast({ title: tr("请填写目标时代"), tone: "error" });
+      return;
+    }
+    setTranslateBusy(true);
+    try {
+      const result = await apiPost<MemeTranslateResult>("/api/memes/translate", {
+        phrase: phrase.trim(),
+        targetEra: targetEra.trim(),
+        factionRegister: factionRegister.trim(),
+      });
+      setTranslateResult(result);
+      if (result.source === "fallback") {
+        toast({ title: tr("转译不可用：{reason}", { reason: result.reason || tr("未知原因") }), tone: "error" });
+      }
+    } catch (error) {
+      toast({ title: error instanceof Error ? error.message : tr("转译失败"), tone: "error" });
+    } finally {
+      setTranslateBusy(false);
+    }
+  };
+
+  const applyAlternative = (alternative: MemeTranslateAlternative) => {
+    setPhrase(alternative.phrase);
+    if (alternative.tone) setTone(alternative.tone);
+    setSourceKind("argot");
+    setLiteralTransparency("high");
+    setShellSwapReady(true);
+    toast({ title: tr("已回填到词条表单"), tone: "success" });
+  };
+
   const section = (key: keyof typeof openSections, title: string, body: React.ReactNode) => (
     <section className="rounded border border-line/70">
       <button
@@ -293,6 +335,49 @@ export function MemeEditorDialog({
               />
               <Input value={cooldown} onChange={(event) => setCooldown(event.target.value)} placeholder={tr("冷却天数")} className="h-8 text-[12px]" />
             </div>
+          </>
+        ))}
+
+        {section("translate", tr("拆壳留核转译"), (
+          <>
+            <p className="text-[10.5px] text-ink-4">{tr("把现代热梗或句式剥离词皮，只保留反差内核，再换成符合时代与阵营语域的土著表达。")}</p>
+            <div className="grid gap-2 @min-[520px]/dialog:grid-cols-2">
+              <Input value={targetEra} onChange={(event) => setTargetEra(event.target.value)} placeholder={tr("目标时代（如 明中期漕运）")} className="h-8 text-[12px]" />
+              <Input value={factionRegister} onChange={(event) => setFactionRegister(event.target.value)} placeholder={tr("阵营语域（如 码头苦力、市井商贾）")} className="h-8 text-[12px]" />
+            </div>
+            <Button size="sm" variant="secondary" disabled={translateBusy} loading={translateBusy} onClick={() => void runTranslate()}>
+              {tr("生成转译方案")}
+            </Button>
+            {translateResult?.source === "model" ? (
+              <div className="space-y-2">
+                <div className="rounded border border-line/60 px-2 py-1.5">
+                  <p className="text-[10.5px] text-ink-4">{tr("反差内核")}</p>
+                  <p className="text-[11.5px] text-ink-2">{translateResult.core}</p>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-[10.5px] text-ink-4">{tr("土著替代方案")}</p>
+                  {translateResult.alternatives.map((alternative, index) => (
+                    <div key={`${alternative.phrase}-${index}`} className="flex items-start justify-between gap-2 rounded border border-line/60 px-2 py-1.5">
+                      <div className="min-w-0">
+                        <p className="text-[11.5px] text-ink-2">
+                          {alternative.phrase}
+                          {alternative.tone ? <span className="ml-1 text-ink-4">· {alternative.tone}</span> : null}
+                        </p>
+                        {alternative.note ? <p className="text-[10.5px] text-ink-4">{alternative.note}</p> : null}
+                      </div>
+                      <Button size="sm" variant="ghost" onClick={() => applyAlternative(alternative)}>{tr("回填到词条")}</Button>
+                    </div>
+                  ))}
+                </div>
+                <div className="rounded border border-line/60 px-2 py-1.5">
+                  <p className="text-[10.5px] text-ink-4">{tr("首次埋设思路（动作先行、零旁白下定义）")}</p>
+                  <p className="text-[11.5px] text-ink-2">{translateResult.firstSeed}</p>
+                </div>
+              </div>
+            ) : null}
+            {translateResult?.source === "fallback" ? (
+              <p className="text-[10.5px] text-gold">{tr("转译不可用：{reason}", { reason: translateResult.reason || tr("未知原因") })}</p>
+            ) : null}
           </>
         ))}
 

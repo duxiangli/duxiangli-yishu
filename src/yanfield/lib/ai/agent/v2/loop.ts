@@ -22,7 +22,7 @@ import { runHybridCritic } from "./critic";
 import { cleanupAuthorizedMcpSessions, registerAuthorizedMcpTools } from "./mcp-bridge";
 import { appendPlaybookToZoneA, readBookAgentPlaybook } from "./playbook";
 import { AgentToolRegistry, type ToolInvokeOutcome } from "./registry";
-import { getAgentSkill } from "./skills";
+import { getAgentSkill, MEME_DIAGNOSTIC_TOOL } from "./skills";
 import type {
   AgentSkillId,
   BeatPlanItem,
@@ -242,7 +242,10 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
   }
 
   try {
-    const toolDefs = registry.toUnifiedDefinitions(skill, allowMcp);
+    // 梗库模块关闭时，把梗库诊断工具从发给模型的清单中隐藏（省 schema token，且避免白耗总工具调用配额）；
+    // 工具内部仍保留 enabled:false 返回作为双保险。
+    const hiddenToolNames = repo.getSettings().memes.enabled ? undefined : new Set<string>([MEME_DIAGNOSTIC_TOOL]);
+    const toolDefs = registry.toUnifiedDefinitions(skill, allowMcp, hiddenToolNames);
     const readOnlyToolNames = registry.listReadOnlyToolNames();
     const beatModeActive = enableBeatPlan && (!input.approvedBeats || input.approvedBeats.length === 0);
     // patchOnly（按诊断修改）模式：只读查证与补丁提案各自独立配额，读操作绝不挤占 propose_text_patch

@@ -3,6 +3,16 @@
  */
 import type { AgentSkillId, AgentSkillSpec } from "./types";
 
+/** 梗库只读诊断工具名：门控关闭时必须从发给模型的工具清单中隐藏（工具内部仍保留 enabled:false 作为双保险）。 */
+export const MEME_DIAGNOSTIC_TOOL = "query_meme_diagnostics";
+
+/**
+ * 梗库诊断指令段：仅在 settings.memes.enabled === true 时由服务端追加，
+ * 关闭时不得进入 systemInstruction（省 token，且避免诱导模型调用不存在的工具）。
+ */
+export const MEME_REVIEW_INSTRUCTION =
+  "【梗库诊断】作品已启用梗库模块：请调用 query_meme_diagnostics 获取角色越界用词、百科全书式注释、现代词皮出戏、机械复读与土著梗回调机会诊断，并把梗库条目并入「一、优先修改清单」（每条仍须写【定位】与【改法】）。";
+
 const READ_TOOLS = [
   "search_manuscript",
   "get_entity_state",
@@ -14,6 +24,7 @@ const READ_TOOLS = [
   "trace_entity_timeline",
   "check_voice_samples",
   "verify_timeline_sequence",
+  MEME_DIAGNOSTIC_TOOL,
 ] as const;
 
 export const AGENT_SKILLS: readonly AgentSkillSpec[] = [

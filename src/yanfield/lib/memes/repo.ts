@@ -569,3 +569,23 @@ export function listMemeGuardrailContext(novelId: string): {
   }
   return { occurrencesByMemeId, seededCountByMemeId };
 }
+
+/** 章节序号（与 meme_usages.chapter_num 同源：listChapters 顺序，1 起）；找不到返回 0。 */
+export function getMemeChapterNumber(novelId: string, chapterId: string): number {
+  return chapterNumber(novelId, chapterId);
+}
+
+/** 一次查询取回整本书的出场轨迹（含场景摘要与物理锚点），供 AI 上下文注入与只读诊断复用。 */
+export function listMemeOccurrencesByNovel(novelId: string): Map<string, MemeUsage[]> {
+  const rows = all<Row>(
+    "SELECT * FROM meme_usages WHERE novel_id = ? ORDER BY chapter_num ASC, created_at ASC",
+    [novelId],
+  ).map(usageFromRow);
+  const byMemeId = new Map<string, MemeUsage[]>();
+  for (const usage of rows) {
+    const list = byMemeId.get(usage.memeId);
+    if (list) list.push(usage);
+    else byMemeId.set(usage.memeId, [usage]);
+  }
+  return byMemeId;
+}

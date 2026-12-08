@@ -647,4 +647,7 @@ export const server: Record<string, TranslateValue> = {
   "MCP 工具输入过大": "The MCP tool input is too large",
   "MCP 连接失败": "Could not connect to the MCP server",
   "已读取 MCP 参考资料（不可信数据）": "Read MCP reference data (untrusted)",
+  "梗库模块未启用，无法使用拆壳留核转译": "The meme library is disabled, so shell-strip translation is unavailable",
+  "待转译的现代热梗或句式不能为空": "The modern meme or phrase to translate cannot be empty",
+  "目标时代不能为空": "The target era cannot be empty",
 }

@@ -74,10 +74,11 @@ export class AgentToolRegistry {
     return set;
   }
 
-  listDescriptors(skill?: AgentSkillSpec): AgentV2ToolDescriptor[] {
+  listDescriptors(skill?: AgentSkillSpec, hiddenToolNames?: ReadonlySet<string>): AgentV2ToolDescriptor[] {
     const allowed = skill ? new Set(skill.allowedTools) : null;
     const out: AgentV2ToolDescriptor[] = [];
     for (const tool of this.tools.values()) {
+      if (hiddenToolNames?.has(tool.name)) continue;
       if (allowed && tool.source === "builtin" && !allowed.has(tool.name)) continue;
       if (skill?.readOnly && tool.permission !== "read") continue;
       out.push({
@@ -92,10 +93,12 @@ export class AgentToolRegistry {
     return out;
   }
 
-  toUnifiedDefinitions(skill: AgentSkillSpec, allowMcp: boolean): UnifiedToolDefinition[] {
+  toUnifiedDefinitions(skill: AgentSkillSpec, allowMcp: boolean, hiddenToolNames?: ReadonlySet<string>): UnifiedToolDefinition[] {
     const allowed = new Set(skill.allowedTools);
     const out: UnifiedToolDefinition[] = [];
     for (const tool of this.tools.values()) {
+      // 门控隐藏：模块关闭时不得把工具 schema 发给模型（省 token，且避免白耗总工具调用配额）
+      if (hiddenToolNames?.has(tool.name)) continue;
       if (tool.source === "mcp" && !allowMcp) continue;
       if (tool.source === "builtin" && !allowed.has(tool.name)) continue;
       if (skill.readOnly && tool.permission !== "read") continue;

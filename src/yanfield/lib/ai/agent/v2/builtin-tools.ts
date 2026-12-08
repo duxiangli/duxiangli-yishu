@@ -10,7 +10,10 @@ import { listConflicts } from "@/lib/memory/conflicts";
 import { getBookMemoryDb, hasBookMemoryDb } from "@/lib/memory/db";
 import { queryCharacterEpistemic, queryRelevantHooks, replayWorldState } from "@/lib/memory/replay";
 import { searchMemoryChapters, stripHtmlToPlainText } from "@/lib/memory/repo";
-import * as repo from "@/lib/repo";
+import * as repo from "@/lib/repo"
+import * as memeRepo from "@/lib/memes/repo"
+import { collectChapterFactionTags } from "@/lib/memes/agent-context"
+import { evaluateMemeReviewDiagnostics } from "@/lib/memes/review-diagnostics";
 import type { AgentToolRegistry } from "./registry";
 import type { BeatPlanPayload, MemoryPatchProposal, TextPatchProposal } from "./types";
 
@@ -860,6 +863,58 @@ export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
       return {
         summary: `已生成记忆补丁提案（${args.patchType}，待作者手动确认，未直接写入记忆库）`,
         proposal,
+      };
+    },
+  });
+
+  // 14. query_meme_diagnostics (read) — 梗库只读审阅诊断（严格受 settings.memes.enabled 门控，零写权限）
+  registry.register({
+    name: "query_meme_diagnostics",
+    description:
+      "只读扫描当前章正文与梗库：角色越界用词（命中 forbiddenFactions）、百科全书式生硬下定义注释、T3/T4 现代词皮出戏、非 T0 无阶段推进的机械复读，并提示高契合度已埋土著梗的回调机会。只产出诊断条目，绝不修改正文。",
+    permission: "read",
+    source: "builtin",
+    jsonSchema: {
+      type: "object",
+      properties: {
+        chapterId: { type: "string", description: "待诊断章节 id（默认当前章）" },
+        seriousRegister: { type: "boolean", description: "作品是否偏严肃/历史语域（提升出戏预警等级）" },
+      },
+    },
+    inputSchema: z.object({
+      chapterId: z.string().optional(),
+      seriousRegister: z.boolean().optional(),
+    }),
+    execute: (args, ctx) => {
+      // 门控：梗库关闭时零检索、零诊断，直接返回
+      if (!repo.getSettings().memes.enabled) {
+        return { summary: "梗库模块已关闭，跳过梗库诊断（零检索、零注入）", enabled: false, diagnostics: [] };
+      }
+      const chapterId = args.chapterId ?? ctx.chapterId;
+      if (!chapterId) {
+        return { summary: "未指定章节，无法执行梗库诊断", enabled: true, diagnostics: [] };
+      }
+      const chapter = repo.getChapter(chapterId);
+      if (!chapter || chapter.novelId !== ctx.novelId) {
+        return { summary: "章节不存在或不属于该作品，无法执行梗库诊断", enabled: true, diagnostics: [] };
+      }
+      const chapterText = stripHtmlToPlainText(chapter.content ?? "");
+      const memes = memeRepo.listMemes({ novelId: ctx.novelId });
+      const diagnostics = evaluateMemeReviewDiagnostics({
+        memes,
+        occurrencesByMemeId: memeRepo.listMemeOccurrencesByNovel(ctx.novelId),
+        chapterText,
+        currentChapterNum: memeRepo.getMemeChapterNumber(ctx.novelId, chapterId),
+        factionTags: collectChapterFactionTags(ctx.novelId, chapterId),
+        seriousRegister: args.seriousRegister,
+      });
+      const count = (severity: "high" | "medium" | "low") => diagnostics.filter((item) => item.severity === severity).length;
+      return {
+        summary: `梗库诊断 ${diagnostics.length} 条（高 ${count("high")} / 中 ${count("medium")} / 低 ${count("low")}）`,
+        enabled: true,
+        chapterId,
+        checkedMemes: memes.length,
+        diagnostics,
       };
     },
   });

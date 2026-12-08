@@ -68,6 +68,7 @@ SQLite，默认 `$DSH_HOME/yanfield/yanfield.db`；可用 `YANFIELD_DB_PATH` 或
 | `providers` / `app_settings` / `prompt_presets` | 模型服务、设置、提示词预设 |
 | `ai_logs` / `word_snapshots` | 用量日志、全局字数快照 |
 | `writing_daily` | 作品级每日正文净变化；UTC 日界、备份随作品迁移 |
+| `memes` / `meme_subscriptions` / `meme_usages` | 热梗库、分类订阅与出场轨迹；v19 起 `memes` 带四维坐标与发酵阶段，`meme_usages` 带场景摘要、关联角色与物理锚点（扩展列全部可空，旧记录原样兼容） |
 
 数据库是唯一事实来源；前端不存草稿副本（AI 审阅状态由服务端的 run 记录恢复）。
 

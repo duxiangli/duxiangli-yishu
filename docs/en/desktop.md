@@ -194,9 +194,9 @@ Electron and electron-builder download binaries from GitHub by default. For rest
 
 ## Verification checklist
 
-- `npm test`: plugin build, manifest, i18n, backup smoke, full smoke.
+- `npm test`: plugin build, manifest, i18n, backup smoke, full smoke, plus the meme library 4D taxonomy, v19 migration, and AI integration suites.
 - `npm run smoke:standalone`: static shell, novel CRUD, demo provider, cross-site rejection.
-- `npm run test:standalone`: standalone service, FTS triggers, scheduled backups, the M3 / M4.1 / M4.2 / M4.3 / M4.4 / M4.5 / M5.1 / M5.2 / M5.3 smokes, and the zero-external-request runtime gate.
+- `npm run test:standalone`: standalone service, FTS triggers, scheduled backups, the M3 / M4.1 / M4.2 / M4.3 / M4.4 / M4.5 / M5.1 / M5.2 / M5.3 smokes, the meme library smoke, and the zero-external-request runtime gate.
 - Standalone / Desktop builds scan shipped artifacts for external resources; Desktop smoke asserts that the update scheduler is not armed and the updater call count is zero by default.
 - `npm run smoke:m3`: FTS, RAG indexing/search/agent injection, graph/timeline, parallel comparison, and error isolation.
 - `npm run smoke:m4`: spark CRUD/validation, style asset persistence, and agent prompt injection.

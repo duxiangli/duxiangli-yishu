@@ -194,8 +194,8 @@ Electron 与 electron-builder 的二进制默认从 GitHub 下载。国内网络
 
 ## 验证清单
 
-- `npm test`：插件构建、清单、i18n、备份与完整冒烟。
-- `npm run test:standalone`：独立服务、FTS 触发器、定时备份、M3 / M4.1 / M4.2 / M4.3 / M4.4 / M4.5 / M5.1 / M5.2 / M5.3 冒烟，以及零外网运行时门禁。
+- `npm test`：插件构建、清单、i18n、备份与完整冒烟，以及热梗库四维分级、v19 迁移与 AI 联动套件。
+- `npm run test:standalone`：独立服务、FTS 触发器、定时备份、M3 / M4.1 / M4.2 / M4.3 / M4.4 / M4.5 / M5.1 / M5.2 / M5.3 冒烟、热梗库冒烟，以及零外网运行时门禁。
 - Standalone / Desktop 构建会扫描产物外链；Desktop smoke 断言默认不武装更新调度且更新器调用次数为 0。
 - `npm run smoke:m3`：FTS、RAG 索引/检索/Agent 注入、关系图/时间线、多模型并行与错误隔离。
 - `npm run smoke:m4`：闪念 CRUD/校验、文风资产持久化、Agent 提示词注入。

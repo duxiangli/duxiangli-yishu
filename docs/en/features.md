@@ -98,6 +98,17 @@ Capabilities:
 - **Style arena**: generate two styles in parallel with the same model and factual context. Copy a result or send it to Agent review; neither lane writes prose directly.
 - **MCP references**: use only explicitly trusted, allowlisted read-only stdio tools. External descriptions and results are untrusted data and are never executed automatically. stdio is not a security sandbox; see [desktop notes](desktop.md#mcp-read-only-reference-plugins-m45).
 
+### Meme library (v19)
+
+The meme library is off by default; enable it in settings. While it is off, the assistant injects no meme content, runs no meme retrieval, and leaves existing prompts unchanged.
+
+- **4D coordinates**: each meme can record its source kind, vitality tier, carrier form, and audience layer. Vitality and audience layer stay **Ungraded** until you set them, so ungraded entries never raise false immersion warnings.
+- **In-world fermentation & faction boundaries**: fermentation advances step by step from **Unplaced** through seeded, calibrated, inverted, and recalled. **Advance to next stage** follows that order strictly; **Set stage manually** allows skipping or rolling back and only shows a gentle note instead of locking the state. You can also record the factions allowed to use a term and the factions that must not know it.
+- **Guardrail self-check (non-blocking)**: literal transparency, shell-swap immersion risk, wear-out from repetition, and per-chapter new-term overload. These are warnings only and never block writing.
+- **Strip the shell, keep the core**: inside the meme editor dialog, enter a target era and a faction register to generate the contrast core, 2–3 in-world alternatives, and an action-first first-placement idea. Each alternative can be filled into the entry with one click. It requires an available model profile and never invents entries when none is available.
+- **AI context injection**: when enabled, the assistant recalls a small set of dense summaries based on the factions present in the current chapter and the fermentation stage (phrase, 4D brief, faction boundaries, last physical anchor, and fermentation advice). The result stays within the existing context budget and is never a full library dump.
+- **Read-only review diagnostics**: the continuity auditor skill can query meme diagnostics to detect faction overreach, encyclopedic glosses, modern-shell immersion risk, and mechanical repetition, and to surface callback opportunities for already seeded in-world memes. Diagnostics are strictly read-only and never change the manuscript.
+
 Review flow:
 
 1. Prose proposals show a word delta such as `319 → 338 words (+19)`. Note proposals start as clickable names. Open one to see field differences and source passages, or to apply or discard that item. Linked fields such as **Parent place** show the linked item's name. Use the checkboxes next to the names to select notes to apply together. Open **Activity log** to see tools and materials read.

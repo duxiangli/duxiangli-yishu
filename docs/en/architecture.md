@@ -66,6 +66,7 @@ SQLite, default `$DSH_HOME/yanfield/yanfield.db`; override with `YANFIELD_DB_PAT
 | `providers` / `app_settings` / `prompt_presets` | model services, settings, presets |
 | `ai_logs` / `word_snapshots` | usage log, global word snapshots |
 | `writing_daily` | per-book daily net manuscript changes; UTC day boundaries, included in book backups |
+| `memes` / `meme_subscriptions` / `meme_usages` | meme library, category subscriptions, and occurrence trail; since v19 `memes` carries 4D coordinates and the fermentation stage, and `meme_usages` carries scene summary, linked characters, and physical anchor (all added columns are nullable, so older rows stay valid) |
 
 The database is the single source of truth; the UI keeps no draft copy (review state is restored from the run record on the server).
 
