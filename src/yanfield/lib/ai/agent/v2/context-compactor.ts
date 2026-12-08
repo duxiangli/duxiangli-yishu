@@ -7,6 +7,19 @@
 import type { UnifiedMessage } from "@/lib/ai/providers/types";
 
 export const MAX_COMPACTED_TOOL_CHARS = 600;
+export const MAX_SINGLE_TOOL_RESULT_CHARS = 2400;
+
+/**
+ * 在将单条工具返回体写回对话 messages 前做硬长度裁剪，避免超大 JSON 撑爆上下文与推理消耗。
+ */
+export function truncateToolMessageForContext(
+  content: string,
+  maxChars = MAX_SINGLE_TOOL_RESULT_CHARS,
+): string {
+  if (content.length <= maxChars) return content;
+  const budget = Math.max(120, maxChars - 40);
+  return `${content.slice(0, budget)}\n...[工具返回已裁剪，原长 ${content.length} 字符]`;
+}
 
 function extractKeyHints(raw: string): string {
   try {
@@ -67,20 +80,25 @@ export function compactOlderToolMessages(
   messages: UnifiedMessage[],
   currentStep: number,
   readOnlyToolNames?: ReadonlySet<string>,
+  options?: { keepRecentTurns?: number },
 ): number {
-  if (currentStep < 3) return 0;
+  const keepRecentTurns = Math.max(0, options?.keepRecentTurns ?? 2);
+  if (currentStep < 3 && keepRecentTurns >= 2) return 0;
 
-  // 找到所有带 toolCalls 的 assistant 轮次索引，保留最近 2 轮工具结果不压缩
+  // 找到所有带 toolCalls 的 assistant 轮次索引，保留最近 keepRecentTurns 轮工具结果不压缩
   const assistantToolTurnIndices: number[] = [];
   for (let i = 0; i < messages.length; i += 1) {
     if (messages[i].role === "assistant" && messages[i].toolCalls && messages[i].toolCalls!.length > 0) {
       assistantToolTurnIndices.push(i);
     }
   }
-  if (assistantToolTurnIndices.length <= 2) return 0;
+  if (assistantToolTurnIndices.length <= keepRecentTurns) return 0;
 
-  // 倒数第 2 轮工具调用的起始位置之前的所有 tool 消息属于「倒数 2 轮之前」
-  const keepFromIndex = assistantToolTurnIndices[assistantToolTurnIndices.length - 2];
+  // 倒数第 keepRecentTurns 轮工具调用的起始位置之前的所有 tool 消息属于需要压缩的历史轮次
+  const keepFromIndex =
+    keepRecentTurns === 0
+      ? messages.length
+      : assistantToolTurnIndices[assistantToolTurnIndices.length - keepRecentTurns];
   let compacted = 0;
   for (let i = 0; i < keepFromIndex; i += 1) {
     const msg = messages[i];

@@ -39,6 +39,13 @@ const staticDir = path.join(__dirname, "..", "standalone")
 const ENC_PREFIX = "yf-enc:v1:"
 const ORIGINAL_DB_PATH = process.env.YANFIELD_DB_PATH
 
+// 开发预览模式（electron dist/desktop/main.cjs）对齐已安装客户端的 userData 目录，
+// 确保 safeStorage（Windows DPAPI）使用同一份 Local State 密钥解密 secrets.enc.json。
+if (!app.isPackaged && !ORIGINAL_DB_PATH && !process.argv.includes("--yanfield-smoke")) {
+  app.setName("dsh-yanfield")
+  app.setPath("userData", path.join(app.getPath("appData"), "dsh-yanfield"))
+}
+
 const zh = app.getLocale().toLowerCase().startsWith("zh")
 const L = (zhText: string, enText: string) => (zh ? zhText : enText)
 

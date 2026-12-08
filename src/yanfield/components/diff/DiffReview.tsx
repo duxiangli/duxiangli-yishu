@@ -58,12 +58,6 @@ export function DiffReview({
   const [accepted, setAccepted] = React.useState<Set<string>>(new Set());
   const [viewMode, setViewMode] = React.useState<"blocks" | "stacked">("blocks");
 
-  // 每次重新计算 diff（或重新打开）默认全选
-  React.useEffect(() => {
-    if (mode === "dialog" && !open) return;
-    setAccepted(new Set(diff.items.map((item) => item.id)));
-  }, [diff, mode, open]);
-
   const beforePlain = React.useMemo(
     () => splitBlocks(beforeHtml).map((b) => b.text).join("\n\n"),
     [beforeHtml],
@@ -74,6 +68,16 @@ export function DiffReview({
   );
   const beforeWords = React.useMemo(() => countWords(beforePlain), [beforePlain]);
   const afterWords = React.useMemo(() => countWords(afterPlain), [afterPlain]);
+
+  // 每次重新计算 diff（或重新打开）：若修订稿大幅短于原文，默认不勾选「删除」块，防止误删整章其余段落
+  React.useEffect(() => {
+    if (mode === "dialog" && !open) return;
+    const isHeavyShrink = beforeWords >= 200 && afterWords < beforeWords * 0.5;
+    const initialIds = isHeavyShrink
+      ? diff.items.filter((item) => item.type !== "removed").map((item) => item.id)
+      : diff.items.map((item) => item.id);
+    setAccepted(new Set(initialIds));
+  }, [diff, mode, open, beforeWords, afterWords]);
 
   const selectAll = React.useCallback(() => {
     setAccepted(new Set(diff.items.map((item) => item.id)));

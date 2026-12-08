@@ -1,7 +1,7 @@
 /**
  * OpenAI Responses API 协议适配器（/v1/responses）
  */
-import { assertSafeProviderUrl, ProviderGatewayError, sanitizeProviderError } from "./security";
+import { assertSafeProviderUrl, formatProviderConnectionError, ProviderGatewayError, sanitizeProviderError } from "./security";
 import type {
   ProviderAdapter,
   ProviderModelInfo,
@@ -247,7 +247,7 @@ export const openAiResponsesAdapter: ProviderAdapter = {
         protocol: "openai_responses",
         model: creds.profile.model,
         detectedCapabilities: {},
-        error: sanitizeProviderError(error instanceof Error ? error.message : String(error), creds.apiKey),
+        error: formatProviderConnectionError(error, creds.apiKey, creds.profile.baseUrl),
       };
     }
   },

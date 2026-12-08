@@ -91,6 +91,7 @@ export interface AiUsage {
   estimatedTokens?: boolean;
   cachedInputTokens?: number;
   cacheReportedInputTokens?: number;
+  reasoningTokens?: number;
   reportedCost?: { amount: number; currency: "USD" | "CNY"; complete: boolean };
 }
 
@@ -132,7 +133,7 @@ export type AiStreamEvent =
   | { type: "memory_patch_proposal"; proposal: import("@/lib/ai/agent/v2/types").MemoryPatchProposal }
   | { type: "critic_report"; report: import("@/lib/ai/agent/v2/types").CriticReport }
   | { type: "action"; action: AiAction }
-  | { type: "done"; usage: AiUsage; messageId?: ID }
+  | { type: "done"; usage: AiUsage; messageId?: ID; finishReason?: string; truncated?: boolean }
   | { type: "error"; message: string; code?: string };
 
 export interface CompareTargetInput {

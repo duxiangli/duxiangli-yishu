@@ -34,6 +34,8 @@ export interface AgentRequestContext {
   selection?: string;
   scenePackText?: string;
   memes?: MemeInjection;
+  /** 本轮仅允许产出 propose_text_patch 补丁（按诊断修改） */
+  patchOnly?: boolean;
   snapshot?: {
     kind: "world" | "character" | "location" | "foreshadow";
     id: string | null;

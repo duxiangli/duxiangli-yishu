@@ -24,6 +24,8 @@ export interface HandOffDetail {
   range?: { from: number; to: number };
   selection?:string;
   autoSend?:boolean;
+  /** 交接后本轮只允许产出 propose_text_patch 补丁（按诊断修改），禁止纯文本章末续写兜底 */
+  patchOnly?: boolean;
   referenceOnly?:boolean;
   prompt: string;
   /** Structured reference material kept separate from the author's instruction. */

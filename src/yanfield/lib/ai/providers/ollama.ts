@@ -1,7 +1,7 @@
 /**
  * Ollama 本地推理协议适配器（/api/chat NDJSON 流 + /api/tags 本地模型发现）
  */
-import { assertSafeProviderUrl, ProviderGatewayError, sanitizeProviderError } from "./security";
+import { assertSafeProviderUrl, formatProviderConnectionError, ProviderGatewayError, sanitizeProviderError } from "./security";
 import type {
   ProviderAdapter,
   ProviderModelInfo,
@@ -213,7 +213,7 @@ export const ollamaAdapter: ProviderAdapter = {
         protocol: "ollama",
         model: creds.profile.model,
         detectedCapabilities: {},
-        error: sanitizeProviderError(error instanceof Error ? error.message : String(error)),
+        error: formatProviderConnectionError(error, undefined, creds.profile.baseUrl),
       };
     }
   },

@@ -103,6 +103,49 @@ const mockServer = http.createServer((req, res) => {
     scenario.requests.push(body);
     scenario.step += 1;
 
+    if (scenario.mode === "audit_budget_and_truncate") {
+      if (scenario.step === 1) {
+        sendOaiSse(res, [
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 0, id: "tc_b1", function: { name: "read_chapter_slice", arguments: '{"chapterSeq":1,"offset":0,"limit":3000}' } },
+                    { index: 1, id: "tc_b2", function: { name: "trace_entity_timeline", arguments: '{"entityNameOrId":"陆沉"}' } },
+                    { index: 2, id: "tc_b3", function: { name: "query_foreshadowing", arguments: '{"state":"open"}' } },
+                  ],
+                },
+              },
+            ],
+          },
+        ]);
+        return;
+      }
+      if (scenario.step === 2) {
+        sendOaiSse(res, [
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 0, id: "tc_b4", function: { name: "read_outline", arguments: '{"scope":"book"}' } },
+                    { index: 1, id: "tc_b5", function: { name: "verify_timeline_sequence", arguments: '{"upToChapterSeq":5}' } },
+                    { index: 2, id: "tc_b6", function: { name: "check_voice_samples", arguments: '{"characterNameOrId":"陆沉"}' } },
+                  ],
+                },
+              },
+            ],
+          },
+        ]);
+        return;
+      }
+      sendOaiSse(res, [
+        { choices: [{ delta: { content: "一、优先修改清单\n1. 【定位】第1章【改法】补足衔接。" }, finish_reason: "length" }] },
+      ]);
+      return;
+    }
+
     if (scenario.mode === "parallel_and_compact") {
       if (scenario.step === 1) {
         // 第 1 步同时下发 3 个只读工具（并发执行）
@@ -232,6 +275,76 @@ const mockServer = http.createServer((req, res) => {
       return;
     }
 
+    if (scenario.mode === "patch_only_reads_then_patch") {
+      if (scenario.step === 1) {
+        // 第 1 步下发 3 个只读工具（patchOnly 只读额度为 2，应有 1 条被跳过）
+        sendOaiSse(res, [
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 0, id: "tc_p1", function: { name: "read_chapter_slice", arguments: '{"chapterSeq":1,"offset":0,"limit":3000}' } },
+                    { index: 1, id: "tc_p2", function: { name: "trace_entity_timeline", arguments: '{"entityNameOrId":"陆沉"}' } },
+                    { index: 2, id: "tc_p3", function: { name: "query_foreshadowing", arguments: '{"state":"open"}' } },
+                  ],
+                },
+              },
+            ],
+          },
+        ]);
+        return;
+      }
+      if (scenario.step === 2) {
+        // 第 2 步只读额度已满，补丁工具必须仍然可用
+        sendOaiSse(res, [
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "tc_p4",
+                      function: {
+                        name: "propose_text_patch",
+                        arguments: JSON.stringify({
+                          paragraphIndex: 1,
+                          anchorQuote: "陆沉站在舵楼前",
+                          replacementText: "陆沉立在舵楼前",
+                          reason: "按诊断第 1 条调整动作",
+                        }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ]);
+        return;
+      }
+      sendOaiSse(res, [{ choices: [{ delta: { content: "已按诊断提交 1 条正文补丁。" } }] }]);
+      return;
+    }
+
+    if (scenario.mode === "patch_only_markdown_only") {
+      // 模拟实测故障：工具被关闭后模型只能输出 Markdown 清单（远超 60 字）
+      sendOaiSse(res, [
+        {
+          choices: [
+            {
+              delta: {
+                content:
+                  "工具已关闭，无法调用 propose_text_patch，以下为修改清单：\n## 一、优先修改清单\n1. 【定位】第1章舵楼【改法】补足人物动作与视线，让陆沉先确认账册再开口。\n2. 【定位】第1章末尾【改法】收束密账伏笔并留出自然钩子。\n3. 【定位】第2章开头【改法】补写时间线衔接与人物在场位置。\n二、简要核验结论：以上均为文字建议，本轮未提交任何补丁。",
+              },
+            },
+          ],
+        },
+      ]);
+      return;
+    }
+
     sendOaiSse(res, [{ choices: [{ delta: { content: "默认响应。" } }] }]);
   });
 });
@@ -250,6 +363,7 @@ export * as repo from "${path.join(root, "src/yanfield/lib/repo.ts").replace(/\\
 export * as providerStore from "${path.join(root, "src/yanfield/lib/ai/providers/store.ts").replace(/\\/g, "/")}";
 export * as agentLoop from "${path.join(root, "src/yanfield/lib/ai/agent/v2/loop.ts").replace(/\\/g, "/")}";
 export * as registryMod from "${path.join(root, "src/yanfield/lib/ai/agent/v2/registry.ts").replace(/\\/g, "/")}";
+export * as compactorMod from "${path.join(root, "src/yanfield/lib/ai/agent/v2/context-compactor.ts").replace(/\\/g, "/")}";
 export * as builtinTools from "${path.join(root, "src/yanfield/lib/ai/agent/v2/builtin-tools.ts").replace(/\\/g, "/")}";
 export * as skillsMod from "${path.join(root, "src/yanfield/lib/ai/agent/v2/skills.ts").replace(/\\/g, "/")}";
 export * as playbookMod from "${path.join(root, "src/yanfield/lib/ai/agent/v2/playbook.ts").replace(/\\/g, "/")}";
@@ -261,6 +375,7 @@ export * as memAliases from "${path.join(root, "src/yanfield/lib/memory/aliases.
 export * as locksRepo from "${path.join(root, "src/yanfield/lib/locks/repo.ts").replace(/\\/g, "/")}";
 export * as contextMod from "${path.join(root, "src/yanfield/lib/ai/context.ts").replace(/\\/g, "/")}";
 export * as engineMod from "${path.join(root, "src/yanfield/lib/ai/engine.ts").replace(/\\/g, "/")}";
+export * as agentRunMod from "${path.join(root, "src/yanfield/lib/ai/agent/run.ts").replace(/\\/g, "/")}";
 `,
   "utf8",
 );
@@ -713,6 +828,96 @@ try {
   }
 
   // ========================================================================
+  // Group 8: continuity_auditor 工具总预算、超长 tool result 裁剪、推理模型输出预算与 finishReason 透传
+  // ========================================================================
+  {
+    // 1) computeAgentMaxOutputTokens: 尊重用户显式上限与模型硬上限，未配置时为推理模型预留思考额度且不超过上下文窗口一半
+    const reasoningDefaultBudget = mod.agentLoop.computeAgentMaxOutputTokens(
+      { id: "continuity_auditor", readOnly: true },
+      { model: "deepseek-reasoner", maxOutputTokens: 0, contextWindow: 128000, capabilities: { reasoning: true } },
+    );
+    assert.equal(reasoningDefaultBudget, 16384, `未显式设限时推理模型默认审计预算应为 16384，实际 ${reasoningDefaultBudget}`);
+
+    const explicitSmallBudget = mod.agentLoop.computeAgentMaxOutputTokens(
+      { id: "continuity_auditor", readOnly: true },
+      { model: "deepseek-reasoner", maxOutputTokens: 4096, contextWindow: 128000, capabilities: { reasoning: true } },
+    );
+    assert.equal(explicitSmallBudget, 4096, "用户显式配置更小的 maxOutputTokens 时不得反向抬高");
+
+    const deepseekChatCap = mod.agentLoop.computeAgentMaxOutputTokens(
+      { id: "continuity_auditor", readOnly: true },
+      { model: "deepseek-chat", maxOutputTokens: 16384, contextWindow: 128000, capabilities: { reasoning: true } },
+    );
+    assert.equal(deepseekChatCap, 8192, "deepseek-chat 必须受 8192 硬上限约束，避免触发上游 400");
+
+    const smallCtxBudget = mod.agentLoop.computeAgentMaxOutputTokens(
+      { id: "continuity_auditor", readOnly: true },
+      { model: "deepseek-reasoner", maxOutputTokens: 0, contextWindow: 16384, capabilities: { reasoning: true } },
+    );
+    assert.equal(smallCtxBudget, 8192, "输出预算不得超过上下文窗口的一半");
+
+    // 2) truncateToolMessageForContext: 超长 tool result 必须被硬裁剪
+    const hugeJson = JSON.stringify({ payload: "甲乙丙丁".repeat(1500) });
+    assert.ok(hugeJson.length > 5000);
+    const trimmed = mod.compactorMod.truncateToolMessageForContext(hugeJson, 1200);
+    assert.ok(trimmed.length <= 1220, `裁剪后长度应受限于预算，实际 ${trimmed.length}`);
+    assert.ok(trimmed.includes("工具返回已裁剪"), "裁剪后应包含裁剪标记");
+
+    // 3) continuity_auditor 总工具调用受 maxTotalToolCalls 硬预算约束 + 强制收口 + finishReason 透传 + 只读约束不破坏
+    scenario.mode = "audit_budget_and_truncate";
+    scenario.step = 0;
+    scenario.requests = [];
+    const auditEvents = [];
+    for await (const ev of mod.agentLoop.runAgentV2Loop({
+      novelId: novel.id,
+      chapterId: ch2.id,
+      skill: "continuity_auditor",
+      message: "对全章做逻辑审计",
+      maxSteps: 6,
+      maxTotalToolCalls: 4,
+      maxSingleToolResultChars: 500,
+      profileId,
+    })) {
+      auditEvents.push(ev);
+    }
+    const toolResults = auditEvents.filter((e) => e.type === "tool_call_result");
+    const executedResults = toolResults.filter((e) => e.errorCode !== "TOOL_BUDGET_EXCEEDED");
+    const skippedResults = toolResults.filter((e) => e.errorCode === "TOOL_BUDGET_EXCEEDED");
+    assert.equal(executedResults.length, 4, `实际执行的工具调用数应严格 <= 4，实际 ${executedResults.length}`);
+    assert.equal(skippedResults.length, 2, `超出预算的 2 条工具应标记 TOOL_BUDGET_EXCEEDED，实际 ${skippedResults.length}`);
+    assert.equal(scenario.requests.length, 3, "第 3 步达到工具总预算后应强制收口，不再继续循环");
+    assert.equal(scenario.requests[2].tools, undefined, "预算耗尽后的收口步必须移除 tools");
+
+    // 校验写回给模型的 tool 消息均 <= 520 字符（受 maxSingleToolResultChars 硬裁剪）
+    const finalReqToolMsgs = (scenario.requests[2].messages || []).filter((m) => m.role === "tool");
+    assert.ok(finalReqToolMsgs.length >= 4, "收口步应携带历史 tool 消息");
+    for (const tm of finalReqToolMsgs) {
+      assert.ok(
+        String(tm.content || "").length <= 620,
+        `单条 tool 消息应受硬裁剪或压缩，实际长度 ${String(tm.content || "").length}`,
+      );
+    }
+
+    const doneEv = auditEvents.find((e) => e.type === "done");
+    assert.equal(doneEv?.finishReason, "length", "done 事件必须透传上游真实 finishReason");
+
+    // 确认只读约束未破坏：continuity_auditor 仍拒绝 propose_text_patch
+    const reg = new mod.registryMod.AgentToolRegistry();
+    mod.builtinTools.registerBuiltinWritingTools(reg);
+    const auditSkill = mod.skillsMod.getAgentSkill("continuity_auditor");
+    const blockedPatch = await reg.invoke(
+      "propose_text_patch",
+      { anchorQuote: "测试", replacementText: "改写", reason: "测试" },
+      auditSkill,
+      false,
+      { novelId: novel.id, chapterId: ch2.id, currentChapterSeq: 2 },
+    );
+    assert.equal(blockedPatch.ok, false);
+    assert.equal(blockedPatch.errorCode, "PERMISSION_DENIED");
+    console.log("[ai-agent-v3] Group 8 passed (audit total tool cap + single tool truncation + reasoning output budget + finishReason + read-only guard)");
+  }
+
+  // ========================================================================
   // Group 3b + 5b: Standalone HTTP 路由级验收（Playbook 401/PUT/GET + critic_repair 400 E_REPAIR_LIMIT_REACHED）
   // ========================================================================
   {
@@ -819,7 +1024,80 @@ try {
     }
   }
 
-  console.log("[ai-agent-v3] ALL 7 GROUPS PASSED");
+  // ========================================================================
+  // Group 9: audit-apply（patchOnly）——读操作不挤占补丁配额 + 0 补丁时绝不生成章末续写候选
+  // ========================================================================
+  {
+    // 1) loop 层：只读额度独立封顶（2 次），补丁工具保留独立配额且始终可用
+    scenario.mode = "patch_only_reads_then_patch";
+    scenario.step = 0;
+    scenario.requests = [];
+    const patchEvents = [];
+    for await (const ev of mod.agentLoop.runAgentV2Loop({
+      novelId: novel.id,
+      chapterId: ch1.id,
+      skill: "scene_writer",
+      message: "请按诊断报告逐条修改正文",
+      patchOnly: true,
+      maxReadToolCalls: 2,
+      maxTotalToolCalls: 4,
+      maxSteps: 5,
+      enableCritic: false,
+      profileId,
+    })) {
+      patchEvents.push(ev);
+    }
+    const patchResults = patchEvents.filter((e) => e.type === "tool_call_result");
+    const readResults = patchResults.filter((e) => e.name !== "propose_text_patch");
+    const readExecuted = readResults.filter((e) => e.errorCode !== "TOOL_BUDGET_EXCEEDED");
+    const readSkipped = readResults.filter((e) => e.errorCode === "TOOL_BUDGET_EXCEEDED");
+    const proposeResults = patchResults.filter((e) => e.name === "propose_text_patch");
+    assert.equal(readExecuted.length, 2, `patchOnly 下只读工具应受独立上限 2 次约束，实际执行 ${readExecuted.length}`);
+    assert.equal(readSkipped.length, 1, "超出只读额度的调用应标记 TOOL_BUDGET_EXCEEDED");
+    assert.equal(proposeResults.length, 1, "补丁工具必须保留独立配额并被执行");
+    assert.ok(proposeResults.every((e) => e.ok), "propose_text_patch 不得被只读额度挤占");
+    assert.ok(patchEvents.some((e) => e.type === "text_patch"), "应产出 text_patch 提案");
+    const step2Req = scenario.requests[1];
+    assert.ok(Array.isArray(step2Req.tools), "只读额度耗尽后不得关闭全部工具（补丁工具必须保留）");
+    const step2ToolNames = step2Req.tools.map((t) => t.function?.name ?? t.name);
+    assert.ok(step2ToolNames.includes("propose_text_patch"), "第 2 轮必须仍可调用 propose_text_patch");
+    assert.ok(!step2ToolNames.includes("read_chapter_slice"), "只读额度耗尽后只读工具应从可选工具中移除");
+
+    // 2) run 层：0 补丁 + 长 Markdown 文本时，patchOnly 绝不生成章末「新增正文」候选（对照组证明兜底存在）
+    scenario.mode = "patch_only_markdown_only";
+    scenario.step = 0;
+    scenario.requests = [];
+    const originalContent = mod.repo.getChapter(ch1.id).content;
+    const collectRun = async (patchOnly) => {
+      let last;
+      for await (const ev of mod.agentRunMod.runAgent({
+        novelId: novel.id,
+        chapterId: ch1.id,
+        message: "请按诊断报告逐条修改正文",
+        skill: "scene_writer",
+        patchOnly,
+        enableCritic: false,
+        maxSteps: 3,
+        profileId,
+      })) {
+        if (ev.type === "agent") last = ev.run;
+      }
+      return last;
+    };
+    const controlRun = await collectRun(false);
+    assert.equal(controlRun.patchOnly, false);
+    assert.equal(controlRun.changes.length, 1, "对照组（非 patchOnly）应生成 1 条章末追加候选，用于证明兜底确实存在");
+    assert.equal(controlRun.changes[0].kind, "chapter");
+
+    const patchOnlyRun = await collectRun(true);
+    assert.equal(patchOnlyRun.patchOnly, true);
+    assert.equal(patchOnlyRun.changes.length, 0, "patchOnly 且 0 补丁时严禁生成章末新增正文候选");
+    assert.ok(patchOnlyRun.summary.includes("优先修改清单"), "模型文本仍应正常显示在卡片中");
+    assert.equal(mod.repo.getChapter(ch1.id).content, originalContent, "正文不得被写入");
+    console.log("[ai-agent-v3] Group 9 passed (patchOnly read cap does not starve propose_text_patch + 0-patch markdown never appends prose)");
+  }
+
+  console.log("[ai-agent-v3] ALL 12 GROUPS PASSED (Group 1-9 + 3b/5b/7b)");
 } finally {
   mockServer.close();
   try {

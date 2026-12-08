@@ -41,6 +41,8 @@ export interface BeatPlanPayload {
 
 export interface TextPatchProposal {
   chapterId: string | null;
+  /** 可选：1-based 段落序号（对应正文中的 [P1] / [P2] 标注），用于精准定位 */
+  paragraphIndex?: number;
   anchorQuote: string;
   replacementText: string;
   reason: string;

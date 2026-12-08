@@ -1,7 +1,7 @@
 /**
  * OpenAI Chat Completions 协议适配器（兼容 DeepSeek / OpenAI / Qwen / Kimi / GLM / OpenRouter / 自定义）
  */
-import { assertSafeProviderUrl, ProviderGatewayError, sanitizeProviderError } from "./security";
+import { assertSafeProviderUrl, formatProviderConnectionError, ProviderGatewayError, sanitizeProviderError } from "./security";
 import type {
   ProviderAdapter,
   ProviderModelInfo,
@@ -155,13 +155,23 @@ export const openAiChatAdapter: ProviderAdapter = {
       }
     }
 
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      signal: request.signal,
-      redirect: "error",
-    });
+    let res: Response;
+    try {
+      res = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: request.signal,
+        redirect: "error",
+      });
+    } catch (error) {
+      throw new ProviderGatewayError(
+        "UPSTREAM_NETWORK_ERROR",
+        formatProviderConnectionError(error, creds.apiKey, endpoint),
+        502,
+        { retryable: true },
+      );
+    }
 
     if (!res.ok) {
       const errText = sanitizeProviderError(await res.text().catch(() => ""), creds.apiKey);
@@ -288,7 +298,7 @@ export const openAiChatAdapter: ProviderAdapter = {
         protocol: "openai_chat",
         model: creds.profile.model,
         detectedCapabilities: {},
-        error: sanitizeProviderError(error instanceof Error ? error.message : String(error), creds.apiKey),
+        error: formatProviderConnectionError(error, creds.apiKey, creds.profile.baseUrl),
       };
     }
   },
@@ -302,7 +312,17 @@ export const openAiChatAdapter: ProviderAdapter = {
     });
     const headers: Record<string, string> = { Accept: "application/json" };
     if (creds.apiKey.trim()) headers.Authorization = `Bearer ${creds.apiKey.trim()}`;
-    const res = await fetch(endpoint, { method: "GET", headers, signal, redirect: "error" });
+    let res: Response;
+    try {
+      res = await fetch(endpoint, { method: "GET", headers, signal, redirect: "error" });
+    } catch (error) {
+      throw new ProviderGatewayError(
+        "UPSTREAM_NETWORK_ERROR",
+        formatProviderConnectionError(error, creds.apiKey, endpoint),
+        502,
+        { retryable: true },
+      );
+    }
     if (!res.ok) {
       const errText = sanitizeProviderError(await res.text().catch(() => ""), creds.apiKey);
       throw new ProviderGatewayError(`UPSTREAM_HTTP_${res.status}`, `获取模型列表失败 (${res.status}): ${errText}`, res.status);

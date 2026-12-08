@@ -471,13 +471,15 @@ export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
     jsonSchema: {
       type: "object",
       properties: {
-        anchorQuote: { type: "string", description: "原文章节中被替换的精确锚点片段" },
-        replacementText: { type: "string", description: "建议替换后的新文本" },
-        reason: { type: "string", description: "修改理由" },
+        paragraphIndex: { type: "number", description: "可选：原文章节中的 1-based 段落编号（对应正文标注的 [P1]、[P2]…），填写后可 100% 精准定位该段" },
+        anchorQuote: { type: "string", description: "原文章节中被替换的精确锚点片段（纯正文原文，不要包含 [P1] 编号）" },
+        replacementText: { type: "string", description: "建议替换后的纯小说正文（严禁夹杂 Markdown 标题、项目符号或修改说明）" },
+        reason: { type: "string", description: "简短修改理由" },
       },
       required: ["anchorQuote", "replacementText", "reason"],
     },
     inputSchema: z.object({
+      paragraphIndex: z.number().int().min(1).max(2000).optional(),
       anchorQuote: z.string().min(1).max(2000),
       replacementText: z.string().min(1).max(8000),
       reason: z.string().min(1).max(300),
@@ -495,6 +497,7 @@ export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
       }
       const proposal: TextPatchProposal = {
         chapterId: ctx.chapterId,
+        ...(typeof args.paragraphIndex === "number" ? { paragraphIndex: args.paragraphIndex } : {}),
         anchorQuote: args.anchorQuote,
         replacementText: args.replacementText,
         reason: args.reason,

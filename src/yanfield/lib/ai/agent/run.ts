@@ -18,6 +18,7 @@ import { displayAgentReply } from "./reply"
 import { getRun, propose, saveRun } from "./store"
 import { editProse, writerPlainText } from "./prose-edit"
 import { proseHtml } from "./schema"
+import { splitBlocks } from "@/lib/diff/blocks"
 import type { TextPatchProposal } from "./v2/types"
 import type { AgentRequest, AgentRun, AgentStep, Fields } from "./types"
 import { openWorkspace } from "./workspace"
@@ -30,6 +31,7 @@ import {
   resolveProfileForRole,
   streamUnifiedCompletion,
 } from "@/lib/ai/providers/router"
+import { getAiProfilesState } from "@/lib/ai/providers/store"
 import { runAgentV2Loop } from "./v2/loop"
 import { getAgentSkill } from "./v2/skills"
 import { buildDeterministicMemoryContext, buildLocalRewriteMemoryContext } from "@/lib/memory/context-builder"
@@ -48,6 +50,8 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
     request = {...request, ...retry.requestContext, chapterId:retry.chapterId}
   }
   if(request.chapterId && repo.getChapter(request.chapterId)?.novelId!==novel.id) throw new ApiError("章节不属于该作品",400)
+  // 按诊断修改（audit-apply）：本轮只允许 propose_text_patch 产出补丁，严禁纯文本章末续写兜底
+  const patchOnly = request.patchOnly === true
   const memoryEnabled = hasBookMemoryDb(novel.id)
   const preSelection = request.context?.includeSelection === false ? undefined : request.selection
   const preLocalRewriteMode =
@@ -107,6 +111,15 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
         role: "chat",
       }
     : null
+  if (!gatewayTarget && !legacyTarget) {
+    const enabledGateway = getAiProfilesState().profiles.find((p) => p.enabled)
+    if (enabledGateway) {
+      throw new ApiError(
+        `多平台模型档位「${enabledGateway.name}」缺少有效 API Key（或当前环境无法解密已保存凭据），请到「设置 → 模型服务」重新填入 API Key 并保存。`,
+        400,
+      )
+    }
+  }
   const target = gatewayTarget ?? legacyTarget ?? resolveTarget("chat")
   const config=mergeContextConfig(request.context)
   const selection=config.includeSelection?request.selection:undefined
@@ -189,7 +202,7 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
   const started = Date.now()
   const run: AgentRun = {
     id: uid("agent"), novelId: novel.id, chapterId: request.chapterId ?? null, request: request.message,
-    status: "running", summary: "正在理解任务", error: "", steps: [], changes: [], references: [],
+    status: "running", summary: "正在理解任务", error: "", steps: [], changes: [], references: [], patchOnly,
     usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, latencyMs: 0 },
     model: target.model, provider: target.provider.name, preview: "",
     ragStatus: rag.status, ragWarning: rag.warning,
@@ -207,7 +220,7 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
   run.requestContext = {
     chapterId: run.chapterId, agentId: request.agentId ?? "supervisor", context: config,
     mentions: request.mentions ?? [], selection, selectionReference: selection ? request.selectionReference : undefined,
-    snapshot: request.snapshot, scenePackText: request.scenePackText, memes: request.memes, previousRunId, writingPreset: request.writingPreset, locale: request.locale,
+    snapshot: request.snapshot, scenePackText: request.scenePackText, memes: request.memes, previousRunId, writingPreset: request.writingPreset, locale: request.locale, patchOnly,
   }
   const action = { id: run.id, type: "agent-run" as const, label: "任务与改动", payload: { runId: run.id, requestContext: run.requestContext }, applied: false }
   if(request.sessionId) {
@@ -243,9 +256,23 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
       const v2TextPatches: TextPatchProposal[] = []
       let v2EmittedBeatPlan = false
       const zoneAPrefix = memoryContext?.zones?.A.content?.trim() || undefined
+      // 为可写正文技能直接提供当前章带 [P1]/[P2] 编号的原文，避免模型耗尽步数分段读章，确保 propose_text_patch 100% 精准定位
+      let currentChapterNumberedBlock = ""
+      if (!skillSpec.readOnly && (skillSpec.id === "character_polish" || skillSpec.id === "scene_writer") && request.chapterId) {
+        const chap = repo.getChapter(request.chapterId)
+        if (chap?.content) {
+          const chapBlocks = splitBlocks(chap.content)
+          if (chapBlocks.length > 0) {
+            const numbered = chapBlocks.map((b, i) => `[P${i + 1}] ${b.text}`).join("\n")
+            const clipped = numbered.length > 14000 ? `${numbered.slice(0, 14000)}\n…（后续段落如需查看可调用 read_chapter_slice）` : numbered
+            currentChapterNumberedBlock = `【当前章节带段号原文：${chap.title}（共 ${chapBlocks.length} 段）】\n调用 propose_text_patch 修改已有段落时，请同时填写 paragraphIndex（如 12）与该段原文 anchorQuote，并在 replacementText 中只放修改后的纯小说正文：\n${clipped}`
+          }
+        }
+      }
       const dynamicSystemContext = [
         memoryContext?.systemConstraintBlock,
         memoryContext?.contextBlocksMarkdown,
+        currentChapterNumberedBlock,
         ragText ? `【语义检索参考】\n${ragText}` : "",
         styleAssetsPrompt(repo.getSettings()),
       ]
@@ -269,6 +296,8 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
         povCharacterName: request.povCharacterName,
         maxSteps: request.maxSteps,
         allowMcp: request.allowMcp,
+        patchOnly,
+        maxReadToolCalls: 4,
         zoneAPrefix,
         dynamicSystemContext,
         signal,
@@ -291,6 +320,9 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
           const outTok = ev.outputTokens ?? 0
           run.usage.promptTokens += inTok
           run.usage.completionTokens += outTok
+          if (typeof ev.reasoningTokens === "number" && ev.reasoningTokens > 0) {
+            run.usage.reasoningTokens = (run.usage.reasoningTokens ?? 0) + ev.reasoningTokens
+          }
           if (ev.cacheReadTokens !== undefined) {
             run.usage.cachedInputTokens = (run.usage.cachedInputTokens ?? 0) + ev.cacheReadTokens
             run.usage.cacheReportedInputTokens = (run.usage.cacheReportedInputTokens ?? 0) + inTok
@@ -332,31 +364,88 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
           let workingHtml: string | null = null
 
           if (v2TextPatches.length > 0) {
-            let accHtml = sourceHtml
+            const blocks = splitBlocks(sourceHtml).map((b) => b.text)
+            const normalizeForMatch = (s: string) =>
+              s
+                .replace(/^\[P\d+\]\s*/i, "")
+                .replace(/[\s\u3000“”"‘’'`·—–\-…,.，。！？!?：:；;、（）()【】\[\]]+/g, "")
+            const overlapScore = (a: string, b: string): number => {
+              if (!a || !b) return 0
+              if (a.includes(b) || b.includes(a)) return 1
+              const shorter = a.length <= b.length ? a : b
+              const longer = a.length <= b.length ? b : a
+              if (shorter.length < 4) return 0
+              let hits = 0
+              const total = shorter.length - 1
+              for (let i = 0; i < total; i += 1) {
+                if (longer.includes(shorter.slice(i, i + 2))) hits += 1
+              }
+              return hits / total
+            }
+
             let changed = false
             for (const patch of v2TextPatches) {
-              const orig = patch.anchorQuote.trim()
-              const repl = writerPlainText(patch.replacementText)
-              if (!orig && repl) {
-                accHtml = accHtml + proseHtml(repl)
+              const orig = patch.anchorQuote.replace(/^\[P\d+\]\s*/i, "").trim()
+              const repl = writerPlainText(patch.replacementText).replace(/^\[P\d+\]\s*/i, "").trim()
+              if (!repl) continue
+
+              if (!orig) {
+                blocks.push(repl)
                 changed = true
-              } else if (orig) {
-                try {
-                  accHtml = editProse(accHtml, [{ original: orig, replacement: repl }])
-                  changed = true
-                } catch {
-                  const plain = stripHtml(accHtml)
-                  const idx = plain.indexOf(orig)
-                  if (idx >= 0) {
-                    const nextPlain = plain.slice(0, idx) + repl + plain.slice(idx + orig.length)
-                    accHtml = proseHtml(nextPlain)
-                    changed = true
-                  }
+                continue
+              }
+
+              // 1) 优先按 1-based paragraphIndex 精准定位
+              const pIdx =
+                typeof patch.paragraphIndex === "number" &&
+                Number.isInteger(patch.paragraphIndex) &&
+                patch.paragraphIndex >= 1 &&
+                patch.paragraphIndex <= blocks.length
+                  ? patch.paragraphIndex - 1
+                  : -1
+              if (pIdx >= 0) {
+                const targetText = blocks[pIdx]
+                if (targetText.includes(orig) && orig.length < targetText.length * 0.85) {
+                  blocks[pIdx] = targetText.replace(orig, repl)
+                } else {
+                  blocks[pIdx] = repl
+                }
+                changed = true
+                continue
+              }
+
+              // 2) 精确子串匹配某一段
+              const exactIdx = blocks.findIndex((text) => text.includes(orig))
+              if (exactIdx >= 0) {
+                const targetText = blocks[exactIdx]
+                blocks[exactIdx] =
+                  orig.length < targetText.length * 0.85 ? targetText.replace(orig, repl) : repl
+                changed = true
+                continue
+              }
+
+              // 3) 归一化标点空白 + 双字重叠相似度容错定位，避免模型少打一个逗号导致整条补丁丢失
+              const normOrig = normalizeForMatch(orig)
+              let bestIdx = -1
+              let bestScore = 0
+              for (let i = 0; i < blocks.length; i += 1) {
+                const score = overlapScore(normalizeForMatch(blocks[i]), normOrig)
+                if (score > bestScore) {
+                  bestScore = score
+                  bestIdx = i
                 }
               }
+              if (bestIdx >= 0 && bestScore >= 0.55) {
+                blocks[bestIdx] = repl
+                changed = true
+              }
             }
-            if (changed && accHtml !== sourceHtml) workingHtml = accHtml
-          } else if (run.summary.trim()) {
+
+            if (changed) {
+              const candidateHtml = proseHtml(blocks.join("\n\n"))
+              if (candidateHtml !== sourceHtml) workingHtml = candidateHtml
+            }
+          } else if (!patchOnly && run.summary.trim()) {
             const revised = writerPlainText(run.summary)
             if (revised) {
               if (request.writingPreset === "continue") {
@@ -476,6 +565,9 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
           const outTok = ev.outputTokens ?? 0
           run.usage.promptTokens += inTok
           run.usage.completionTokens += outTok
+          if (typeof ev.reasoningTokens === "number" && ev.reasoningTokens > 0) {
+            run.usage.reasoningTokens = (run.usage.reasoningTokens ?? 0) + ev.reasoningTokens
+          }
           if (ev.cacheReadTokens !== undefined) {
             run.usage.cachedInputTokens = (run.usage.cachedInputTokens ?? 0) + ev.cacheReadTokens
             run.usage.cacheReportedInputTokens = (run.usage.cacheReportedInputTokens ?? 0) + inTok
@@ -616,9 +708,9 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
       run.steps.filter(step=>step.status==="running").forEach(step=>{step.status="error";step.detail=run.error;});
     }
     checkpoint();
-    repo.addAiLog({novelId:novel.id,chapterId:request.chapterId||null,feature:"custom",provider:run.provider,model:run.model,cachedInputTokens:run.usage.cachedInputTokens,cacheReportedInputTokens:run.usage.cacheReportedInputTokens,promptTokens:run.usage.promptTokens,completionTokens:run.usage.completionTokens,latencyMs:run.usage.latencyMs,status:run.status==="aborted"?"aborted":run.status==="error"||run.incomplete?"error":"ok",error:run.error,promptPreview:request.message.slice(0,600),responsePreview:run.summary.slice(0,600)});
+    repo.addAiLog({novelId:novel.id,chapterId:request.chapterId||null,feature:"custom",provider:run.provider,model:run.model,cachedInputTokens:run.usage.cachedInputTokens,cacheReportedInputTokens:run.usage.cacheReportedInputTokens,promptTokens:run.usage.promptTokens,completionTokens:run.usage.completionTokens,latencyMs:run.usage.latencyMs,status:run.status==="aborted"?"aborted":run.status==="error"||run.incomplete?"error":"ok",error:run.error||(run.truncated?`truncated:${run.finishReason||"length"}${run.usage.reasoningTokens?` (reasoningTokens=${run.usage.reasoningTokens})`:""}`:""),promptPreview:request.message.slice(0,600),responsePreview:run.summary.slice(0,600)});
     repo.recordAiTokens(run.usage.totalTokens);
   }
   yield {type:"agent",run};
-  yield {type:"done",usage:run.usage};
+  yield {type:"done",usage:run.usage,...(run.finishReason?{finishReason:run.finishReason}:{}),...(run.truncated?{truncated:true}:{})};
 }

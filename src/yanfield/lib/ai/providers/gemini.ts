@@ -3,7 +3,7 @@
  * - 强制通过 HTTP Header `x-goog-api-key` 传 Key，严禁把 API Key 拼在 URL query 中；
  * - 支持 systemInstruction（Zone A 居首）、assistant -> model 映射、part.thought 思考分轨与 cachedContentTokenCount。
  */
-import { assertSafeProviderUrl, ProviderGatewayError, sanitizeProviderError } from "./security";
+import { assertSafeProviderUrl, formatProviderConnectionError, ProviderGatewayError, sanitizeProviderError } from "./security";
 import type {
   ProviderAdapter,
   ProviderModelInfo,
@@ -233,7 +233,7 @@ export const geminiAdapter: ProviderAdapter = {
         protocol: "gemini",
         model: creds.profile.model,
         detectedCapabilities: {},
-        error: sanitizeProviderError(error instanceof Error ? error.message : String(error), creds.apiKey),
+        error: formatProviderConnectionError(error, creds.apiKey, creds.profile.baseUrl),
       };
     }
   },

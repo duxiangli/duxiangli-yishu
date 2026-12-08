@@ -188,6 +188,85 @@ export function sanitizeProviderError(raw: string, apiKey?: string): string {
 }
 
 /**
+ * 将底层 fetch / undici / TLS / HTTP 异常翻译为带具体原因的中文诊断说明（绝不泄露 API Key）。
+ */
+export function formatProviderConnectionError(error: unknown, apiKey?: string, endpoint?: string): string {
+  if (error instanceof ProviderGatewayError) {
+    const clean = sanitizeProviderError(error.message, apiKey);
+    if (error.status === 401) return `认证失败（401）：API Key 无效、已过期或未正确填写。详情：${clean}`;
+    if (error.status === 403) return `无权访问（403）：当前 API Key 缺少该模型或套餐权限。详情：${clean}`;
+    if (error.status === 404) return `接口或模型不存在（404）：请核对接口地址（Base URL）与模型 ID 是否正确。详情：${clean}`;
+    if (error.status === 429) return `请求受限或额度不足（429）：触发限流或套餐余额不足，请稍后重试。详情：${clean}`;
+    if (error.status >= 500) return `上游模型服务暂时异常（${error.status}）：服务商侧出错，请稍后重试。详情：${clean}`;
+    return clean;
+  }
+
+  const errObj = error instanceof Error ? error : null;
+  const rawMsg = errObj ? errObj.message : String(error ?? "未知错误");
+  const cause = (errObj as (Error & { cause?: unknown }) | null)?.cause;
+  const causeObj = cause && typeof cause === "object" ? (cause as Record<string, unknown>) : null;
+  const code = String(causeObj?.code ?? (errObj as (Error & { code?: string }) | null)?.code ?? "").trim();
+  const causeMsg = typeof causeObj?.message === "string" ? causeObj.message.trim() : "";
+  const host =
+    typeof causeObj?.hostname === "string" && causeObj.hostname.trim()
+      ? causeObj.hostname.trim()
+      : (() => {
+          try {
+            return endpoint ? new URL(endpoint).hostname : "";
+          } catch {
+            return "";
+          }
+        })();
+
+  const upperCode = code.toUpperCase();
+  const lowerCombined = `${rawMsg} ${causeMsg}`.toLowerCase();
+
+  let human = "";
+  if (
+    errObj?.name === "AbortError" ||
+    errObj?.name === "TimeoutError" ||
+    upperCode === "ETIMEDOUT" ||
+    upperCode.includes("TIMEOUT") ||
+    lowerCombined.includes("timed out") ||
+    lowerCombined.includes("timeout")
+  ) {
+    human = `连接超时：未在规定时间内收到上游响应（常见原因：网络波动、系统代理/VPN 阻断或上游响应过慢${code ? `，错误码：${code}` : ""}）。`;
+  } else if (upperCode === "ENOTFOUND" || upperCode === "EAI_AGAIN") {
+    human = `域名解析失败（DNS）：找不到目标主机${host ? `「${host}」` : ""}，请检查接口地址拼写或本机网络/DNS 设置（${code}）。`;
+  } else if (upperCode === "ECONNREFUSED") {
+    human = `连接被拒绝：目标地址端口未监听或本地推理服务尚未启动（${code}）。`;
+  } else if (
+    upperCode === "ECONNRESET" ||
+    upperCode === "UND_ERR_SOCKET" ||
+    upperCode === "EPIPE" ||
+    upperCode === "EHOSTUNREACH" ||
+    upperCode === "ENETUNREACH" ||
+    lowerCombined.includes("socket") ||
+    lowerCombined.includes("econnreset")
+  ) {
+    human = `网络连接中断或不可达：请求中途被断开，常见于系统代理/VPN 异常、防火墙拦截或上游临时抖动（${code || "SOCKET_ERROR"}）。`;
+  } else if (
+    upperCode.includes("CERT") ||
+    upperCode.includes("TLS") ||
+    upperCode.includes("SSL") ||
+    upperCode === "UNABLE_TO_VERIFY_LEAF_SIGNATURE" ||
+    lowerCombined.includes("certificate") ||
+    lowerCombined.includes("tls")
+  ) {
+    human = `HTTPS 证书校验失败：上游证书不受信任或被代理软件拦截（${code || "TLS_ERROR"}）。`;
+  } else if (lowerCombined.includes("redirect")) {
+    human = "接口发生重定向并被安全策略拦截：请确认接口地址为最终 HTTPS 端点（例如是否缺少或多余 /v1）。";
+  } else if (lowerCombined.includes("fetch failed")) {
+    const detail = [code, causeMsg].filter(Boolean).join(" / ");
+    human = `网络请求失败（${detail || "无法建立连接"}）：请检查本机网络、系统代理/VPN 设置或接口地址是否可达。`;
+  } else {
+    human = rawMsg;
+  }
+
+  return sanitizeProviderError(human, apiKey);
+}
+
+/**
  * 剥离部分兼容网关混入正文的 <think>...</think> 推理标签，保障 JSON 提取不被破坏。
  */
 export function stripThinkTags(text: string): string {

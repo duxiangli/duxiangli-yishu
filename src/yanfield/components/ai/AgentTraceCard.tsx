@@ -11,6 +11,7 @@ import {
   Database,
   ShieldAlert,
   Wrench,
+  X,
 } from "lucide-react";
 import { Badge, Button, useToast } from "@/components/ui/kit";
 import { useT } from "@/lib/i18n";
@@ -23,6 +24,7 @@ interface AgentTraceCardProps {
   criticReport?: CriticReport | null;
   textPatches?: TextPatchProposal[];
   onApplyTextPatch?: (patch: TextPatchProposal, index: number) => void;
+  onDismissTextPatches?: () => void;
   appliedPatchIndices?: Set<number>;
   memoryPatches?: MemoryPatchProposal[];
   onAutoRepair?: (report: CriticReport) => void;
@@ -52,6 +54,7 @@ export function AgentTraceCard({
   criticReport,
   textPatches = [],
   onApplyTextPatch,
+  onDismissTextPatches,
   appliedPatchIndices,
   memoryPatches = [],
   onAutoRepair,
@@ -62,6 +65,7 @@ export function AgentTraceCard({
   const tr = useT();
   const { toast } = useToast();
   const [expanded, setExpanded] = React.useState(false);
+  const [patchesCollapsed, setPatchesCollapsed] = React.useState(false);
 
   if (traces.length === 0 && !criticReport && textPatches.length === 0 && memoryPatches.length === 0) return null;
 
@@ -211,8 +215,42 @@ export function AgentTraceCard({
           className="space-y-1.5 rounded-lg border border-accent/40 bg-surface-2/60 p-2.5 text-[11px]"
         >
           <div className="flex items-center justify-between gap-2 font-medium text-ink">
-            <span>{tr("正文修订提案（共 {count} 条）", { count: textPatches.length })}</span>
+            <button
+              type="button"
+              onClick={() => setPatchesCollapsed((v) => !v)}
+              className="flex min-w-0 items-center gap-1 text-left hover:text-accent"
+            >
+              {patchesCollapsed ? (
+                <ChevronRight className="size-3.5 shrink-0 text-ink-3" />
+              ) : (
+                <ChevronDown className="size-3.5 shrink-0 text-ink-3" />
+              )}
+              <span className="truncate">{tr("正文修订提案（共 {count} 条）", { count: textPatches.length })}</span>
+            </button>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setPatchesCollapsed((v) => !v)}
+                className="rounded px-1.5 py-0.5 text-[10px] text-ink-3 transition-colors hover:bg-surface hover:text-ink"
+              >
+                {patchesCollapsed ? tr("展开") : tr("收起")}
+              </button>
+              {onDismissTextPatches ? (
+                <button
+                  type="button"
+                  onClick={onDismissTextPatches}
+                  aria-label={tr("退出提案面板")}
+                  title={tr("退出提案面板")}
+                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-ink-3 transition-colors hover:bg-surface hover:text-danger"
+                >
+                  <X className="size-3" />
+                  <span>{tr("退出")}</span>
+                </button>
+              ) : null}
+            </div>
           </div>
+          {!patchesCollapsed ? (
+          <div className="scroll-thin max-h-[min(42vh,340px)] space-y-1.5 overflow-y-auto pr-1">
           {textPatches.map((patch, idx) => {
             const isApplied = appliedPatchIndices?.has(idx) === true;
             return (
@@ -257,6 +295,8 @@ export function AgentTraceCard({
               </div>
             );
           })}
+          </div>
+          ) : null}
         </div>
       ) : null}
 

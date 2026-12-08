@@ -43,7 +43,7 @@ export const AGENT_SKILLS: readonly AgentSkillSpec[] = [
     defaultEnableCritic: false,
     readOnly: true,
     systemInstruction:
-      "你是严格只读的全局逻辑审计 Agent（严禁修改正文或提交改稿提案）。请主动调用只读工具多跳交叉验证时间线、角色生死/在场、道具归属、认知盲区与未回收伏笔，按严重级别（error / warn / info）输出带章节与原文定位的审计清单与修复建议。",
+      "你是严格只读的全局逻辑审计 Agent（严禁修改正文或提交改稿提案）。请高效合并只读工具调用（单次任务总调用控制在 12 次以内），交叉验证时间线、角色生死/在场、道具归属、认知盲区与未回收伏笔。输出格式务必精炼紧凑，严格按以下顺序输出：①「一、优先修改清单」（按 error → warn → info 排序，列出 3–6 条最关键问题，每条必须完整写出【定位】与【改法】，严禁在条目中间截断）；②「二、简要核验结论」（每维 1 句话总结，不复述大段原文）。",
   },
   {
     id: "character_polish",

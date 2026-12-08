@@ -98,6 +98,7 @@ export function readAgentRequestContext(message: UIMessage): AgentRequestContext
     selection: typeof value.selection === "string" ? value.selection : undefined,
     scenePackText: typeof value.scenePackText === "string" ? value.scenePackText : undefined,
     memes: readMemeInjection(value.memes),
+    patchOnly: value.patchOnly === true ? true : undefined,
     snapshot,
   };
 }

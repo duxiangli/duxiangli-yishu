@@ -4,7 +4,7 @@
  * - 合并相邻同角色消息，确保满足 user/assistant 严格交替约束；
  * - 解析 content_block_delta (text_delta / thinking_delta) 与 cache_read/creation_input_tokens。
  */
-import { assertSafeProviderUrl, ProviderGatewayError, sanitizeProviderError } from "./security";
+import { assertSafeProviderUrl, formatProviderConnectionError, ProviderGatewayError, sanitizeProviderError } from "./security";
 import type {
   ProviderAdapter,
   ProviderModelInfo,
@@ -180,6 +180,7 @@ export const anthropicAdapter: ProviderAdapter = {
     let buffer = "";
     let inputTokens: number | undefined;
     let outputTokens: number | undefined;
+    let reasoningTokens: number | undefined;
     let cacheReadTokens: number | undefined;
     let cacheWriteTokens: number | undefined;
     let finishReason: string | undefined;
@@ -254,6 +255,8 @@ export const anthropicAdapter: ProviderAdapter = {
             if (typeof delta?.stop_reason === "string") finishReason = delta.stop_reason;
             const u = parsed.usage as Record<string, unknown> | undefined;
             if (u && typeof u.output_tokens === "number") outputTokens = u.output_tokens;
+            if (u && typeof u.thinking_tokens === "number") reasoningTokens = u.thinking_tokens;
+            else if (u && typeof u.reasoning_tokens === "number") reasoningTokens = u.reasoning_tokens;
           }
         }
       }
@@ -271,6 +274,7 @@ export const anthropicAdapter: ProviderAdapter = {
         type: "usage",
         inputTokens,
         outputTokens,
+        ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
         cacheReadTokens,
         cacheWriteTokens,
       };
@@ -318,7 +322,7 @@ export const anthropicAdapter: ProviderAdapter = {
         protocol: "anthropic",
         model: creds.profile.model,
         detectedCapabilities: {},
-        error: sanitizeProviderError(error instanceof Error ? error.message : String(error), creds.apiKey),
+        error: formatProviderConnectionError(error, creds.apiKey, creds.profile.baseUrl),
       };
     }
   },

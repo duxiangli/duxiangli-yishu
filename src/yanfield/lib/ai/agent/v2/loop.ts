@@ -13,7 +13,11 @@ import type { UnifiedMessage, UnifiedToolCall } from "@/lib/ai/providers/types";
 import * as repo from "@/lib/repo";
 import { runBeatByBeatComposer } from "./beat-composer";
 import { registerBuiltinWritingTools } from "./builtin-tools";
-import { compactOlderToolMessages } from "./context-compactor";
+import {
+  compactOlderToolMessages,
+  MAX_SINGLE_TOOL_RESULT_CHARS,
+  truncateToolMessageForContext,
+} from "./context-compactor";
 import { runHybridCritic } from "./critic";
 import { cleanupAuthorizedMcpSessions, registerAuthorizedMcpTools } from "./mcp-bridge";
 import { appendPlaybookToZoneA, readBookAgentPlaybook } from "./playbook";
@@ -29,6 +33,42 @@ import type {
 } from "./types";
 
 const MAX_PARALLEL_READ_TOOLS = 4;
+export const DEFAULT_MAX_TOTAL_TOOL_CALLS = 12;
+
+function isReasoningCapableProfile(profile?: { model: string; capabilities?: { reasoning?: boolean } } | null): boolean {
+  if (!profile) return false;
+  if (profile.capabilities?.reasoning) return true;
+  return /(?:reasoner|r1\b|thinking|\bo[134](?:-|$))/i.test(profile.model);
+}
+
+function knownModelOutputHardCap(model: string): number | undefined {
+  if (/^deepseek-chat(?:-|$)/i.test(model)) return 8192;
+  if (/^deepseek-reasoner(?:-|$)/i.test(model)) return 65536;
+  return undefined;
+}
+
+export function computeAgentMaxOutputTokens(
+  skill: { readOnly: boolean; id: AgentSkillId },
+  profile?: { model: string; maxOutputTokens: number; contextWindow: number; capabilities?: { reasoning?: boolean } } | null,
+): number | undefined {
+  if (!profile) {
+    return skill.readOnly || skill.id === "plot_architect" ? 8192 : undefined;
+  }
+  const hasExplicitProfileCap = typeof profile.maxOutputTokens === "number" && profile.maxOutputTokens > 0;
+  const knownCap = knownModelOutputHardCap(profile.model);
+  const windowHalf = profile.contextWindow > 0 ? Math.max(4096, Math.floor(profile.contextWindow * 0.5)) : Number.POSITIVE_INFINITY;
+
+  if (!skill.readOnly && skill.id !== "plot_architect") {
+    if (!hasExplicitProfileCap) return undefined;
+    return Math.min(profile.maxOutputTokens, knownCap ?? Number.POSITIVE_INFINITY, windowHalf);
+  }
+
+  const reasoning = isReasoningCapableProfile(profile);
+  const hardCeiling = reasoning ? 32768 : 16384;
+  // 若用户在档位里显式配置了 maxOutputTokens，严格尊重其上限（绝不反向抬高触发上游 400）；仅未配置时按推理/普通模型给默认充足预算
+  const desired = hasExplicitProfileCap ? profile.maxOutputTokens : (reasoning ? 16384 : 8192);
+  return Math.min(desired, knownCap ?? hardCeiling, hardCeiling, windowHalf);
+}
 
 export interface RunAgentV2Input {
   novelId: string;
@@ -46,6 +86,14 @@ export interface RunAgentV2Input {
   enableSemanticCritic?: boolean;
   povCharacterName?: string;
   maxSteps?: number;
+  /** 单次运行允许的总工具调用硬预算（默认 12，防止多轮并发累计 20+ 次撑爆上下文） */
+  maxTotalToolCalls?: number;
+  /** 单条工具返回写入对话上下文的硬字符上限（默认只读技能 2400，写作技能 3200） */
+  maxSingleToolResultChars?: number;
+  /** 仅允许通过 propose_text_patch 产出正文补丁（按诊断修改模式）：只读查证受独立上限约束，绝不因读操作挤占补丁配额 */
+  patchOnly?: boolean;
+  /** patchOnly 模式下的只读工具调用上限（默认 4；补丁类工具始终保留独立配额） */
+  maxReadToolCalls?: number;
   allowMcp?: boolean;
   zoneAPrefix?: string;
   dynamicSystemContext?: string;
@@ -197,6 +245,11 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
     const toolDefs = registry.toUnifiedDefinitions(skill, allowMcp);
     const readOnlyToolNames = registry.listReadOnlyToolNames();
     const beatModeActive = enableBeatPlan && (!input.approvedBeats || input.approvedBeats.length === 0);
+    // patchOnly（按诊断修改）模式：只读查证与补丁提案各自独立配额，读操作绝不挤占 propose_text_patch
+    const patchOnly = input.patchOnly === true;
+    const maxReadToolCalls = patchOnly
+      ? Math.max(0, Math.min(12, Math.round(input.maxReadToolCalls ?? 4)))
+      : Number.POSITIVE_INFINITY;
 
     // 动态系统后缀（绝不污染 Zone A systemStaticPrefix！）
     const dynamicParts: string[] = [
@@ -216,6 +269,11 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
         `【作者已确认场次节拍】请严格按照以下节拍与禁泄密护栏生成正文：\n${JSON.stringify(input.approvedBeats)}`,
       );
     }
+    if (patchOnly) {
+      dynamicParts.push(
+        `【按诊断修改模式】本轮只允许通过 propose_text_patch 提交正文补丁：只读查证最多 ${maxReadToolCalls} 次且不得重复查库；请优先直接使用【当前章节带段号原文】定位目标段落，定位后立刻逐条调用 propose_text_patch（可同轮提交多条）。严禁输出 Markdown 修改清单或整段修订正文（那会被当成续写追加到章末）。`,
+      );
+    }
     const systemDynamicSuffix = dynamicParts.filter(Boolean).join("\n\n");
 
     const messages: UnifiedMessage[] = [];
@@ -232,36 +290,89 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
 
     let lastToolSignature = "";
     let totalSteps = 0;
+    let totalToolCallsExecuted = 0;
+    let readToolCallsExecuted = 0;
+    let proposeToolCallsExecuted = 0;
+    let readToolsClosedNotified = false;
+    const isCallBlocked = (name: string): boolean => {
+      if (!patchOnly) return totalToolCallsExecuted >= maxTotalToolCalls;
+      return registry.isReadOnlyTool(name)
+        ? readToolCallsExecuted >= maxReadToolCalls
+        : proposeToolCallsExecuted >= maxTotalToolCalls;
+    };
+    const budgetExceededMessage = (name: string): string =>
+      patchOnly && registry.isReadOnlyTool(name)
+        ? `只读查证已达上限（${maxReadToolCalls} 次），跳过本次调用 (${name})。请立即使用 propose_text_patch 提交补丁。`
+        : `已达到单次任务工具调用预算上限（${maxTotalToolCalls} 次），跳过本次调用 (${name})。请立即基于已有结果输出完整最终报告。`;
     let finalDraftText = "";
     let finalFinishReason = "stop";
     let emittedBeatPlan: BeatPlanPayload | null = null;
     const proposedPatches: TextPatchProposal[] = [];
 
-    // 诊断/审计/规划类只读长报告提高输出 Token 下限（至少 8192，避免含推理 Token 时在条目中间被 max_tokens 截断）
+    const maxTotalToolCalls = Math.max(1, Math.min(24, Math.round(input.maxTotalToolCalls ?? DEFAULT_MAX_TOTAL_TOOL_CALLS)));
+    const maxSingleToolChars = Math.max(
+      400,
+      Math.round(input.maxSingleToolResultChars ?? (skill.readOnly ? MAX_SINGLE_TOOL_RESULT_CHARS : 3200)),
+    );
+
+    // 诊断/审计/规划类只读长报告抬高输出 Token 预算（推理模型单独预留思考额度且不超过模型上限）
     const resolvedProfile = resolveProfileForRole(skill.role, input.profileId);
-    const reportMaxOutputTokens =
-      skill.readOnly || skill.id === "plot_architect"
-        ? Math.max(resolvedProfile?.profile.maxOutputTokens ?? 8192, 8192)
-        : resolvedProfile?.profile.maxOutputTokens;
+    const reportMaxOutputTokens = computeAgentMaxOutputTokens(skill, resolvedProfile?.profile);
 
     for (let step = 1; step <= maxSteps; step += 1) {
       input.signal?.throwIfAborted();
       totalSteps = step;
       yield { type: "agent_step_start", step, maxSteps, skill: skill.id };
 
-      // A-3 跨轮历史只读工具输出压缩（仅修改 messages，绝不改动 stableZoneAPrefix）
-      compactOlderToolMessages(messages, step, readOnlyToolNames);
+      const toolBudgetExhausted = totalToolCallsExecuted >= maxTotalToolCalls;
+      const readBudgetExhausted = patchOnly && readToolCallsExecuted >= maxReadToolCalls;
+      const proposeBudgetExhausted = patchOnly && proposeToolCallsExecuted >= maxTotalToolCalls;
+      // patchOnly：读额度耗尽绝不关闭补丁工具，只有读与补丁配额都耗尽（或步数到顶）才允许收口
+      const isFinalWrapUp =
+        step >= maxSteps || (patchOnly ? readBudgetExhausted && proposeBudgetExhausted : toolBudgetExhausted);
+      // patchOnly 且只读额度已满：仅保留补丁类工具，读工具不再暴露给模型
+      const stepToolDefs =
+        patchOnly && readBudgetExhausted
+          ? toolDefs.filter((def) => !readOnlyToolNames.has(def.name))
+          : toolDefs;
 
-      const isFinalWrapUp = step >= maxSteps;
+      // A-3 跨轮历史只读工具输出压缩（进入终稿收口前仅保留最近 1 轮完整输出，其余全部压缩，绝不改动 stableZoneAPrefix）
+      compactOlderToolMessages(messages, step, readOnlyToolNames, {
+        keepRecentTurns: isFinalWrapUp ? 1 : 2,
+      });
+
       const stepToolCalls: UnifiedToolCall[] = [];
       let stepText = "";
       let stepFinishReason: string | undefined;
 
-      if (isFinalWrapUp && step > 1) {
+      if (
+        !isFinalWrapUp &&
+        step === maxSteps - 1 &&
+        step > 1 &&
+        (patchOnly || skill.id === "character_polish") &&
+        proposedPatches.length === 0
+      ) {
         messages.push({
           role: "user",
           content:
-            "【系统收口指令】本轮工具查证步数已达上限，工具已关闭。请立刻停止继续查证，不要再输出“继续读取/继续核对/继续查证”等过程性语句，直接基于以上已查证到的全部资料，完整输出用户要求的最终结果；每条建议必须完整写出【定位】与【改法】，不得在条目中间截断。",
+            "【系统提醒】下一轮将关闭工具调用。请立即在本步调用 propose_text_patch 逐处提交修改提案（可同轮并行提交多条，每条传入准确的 paragraphIndex、anchorQuote 与修改后的纯小说正文 replacementText），不要只写文字建议。",
+        });
+      }
+
+      if (patchOnly && readBudgetExhausted && !readToolsClosedNotified && !isFinalWrapUp) {
+        readToolsClosedNotified = true;
+        messages.push({
+          role: "user",
+          content: `【系统提醒】只读查证已达上限（${readToolCallsExecuted}/${maxReadToolCalls} 次），只读工具已关闭，仅保留 propose_text_patch。请立即基于【当前章节带段号原文】逐条提交补丁，不要再输出文字清单。`,
+        });
+      }
+
+      if (isFinalWrapUp && step > 1) {
+        messages.push({
+          role: "user",
+          content: toolBudgetExhausted
+            ? `【系统收口指令】本轮工具查证已达到总预算上限（${totalToolCallsExecuted}/${maxTotalToolCalls} 次），工具已关闭。请立刻停止继续查证，不要复述大段原文，优先完整输出「一、优先修改清单」（每条必须包含完整的【定位】与【改法】），再输出精炼结论，严禁在条目中间截断。`
+            : "【系统收口指令】本轮工具查证步数已达上限，工具已关闭。请立刻停止继续查证，不要再输出“继续读取/继续核对/继续查证”等过程性语句，直接基于以上已查证到的全部资料，完整输出用户要求的最终结果；每条建议必须完整写出【定位】与【改法】，不得在条目中间截断。",
         });
       }
 
@@ -271,7 +382,7 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
           systemStaticPrefix: stableZoneAPrefix,
           systemDynamicSuffix,
           messages,
-          tools: isFinalWrapUp ? undefined : toolDefs,
+          tools: isFinalWrapUp ? undefined : stepToolDefs,
           toolChoice: isFinalWrapUp ? "none" : "auto",
           maxOutputTokens: reportMaxOutputTokens,
           temperature: skill.readOnly ? 0.2 : 0.6,
@@ -364,8 +475,17 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
           continue;
         }
 
+        // 并发路径仅含只读工具：patchOnly 下按只读额度切片，绝不占用补丁配额
+        const remainingBudget = patchOnly
+          ? Math.max(0, maxReadToolCalls - readToolCallsExecuted)
+          : Math.max(0, maxTotalToolCalls - totalToolCallsExecuted);
+        const allowedCalls = stepToolCalls.slice(0, remainingBudget);
+        const skippedCalls = stepToolCalls.slice(remainingBudget);
+        totalToolCallsExecuted += allowedCalls.length;
+        if (patchOnly) readToolCallsExecuted += allowedCalls.length;
+
         const settled = await runWithConcurrencyLimit(
-          stepToolCalls,
+          allowedCalls,
           MAX_PARALLEL_READ_TOOLS,
           async (tc) =>
             registry.invoke(tc.name, tc.arguments, skill, allowMcp, {
@@ -377,8 +497,8 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
         );
 
         // 严格按原始 tool_call 顺序发射事件与写回消息历史
-        for (let idx = 0; idx < stepToolCalls.length; idx += 1) {
-          const tc = stepToolCalls[idx];
+        for (let idx = 0; idx < allowedCalls.length; idx += 1) {
+          const tc = allowedCalls[idx];
           const res = settled[idx];
           const outcome: ToolInvokeOutcome =
             res.status === "fulfilled"
@@ -407,7 +527,27 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
             role: "tool",
             toolCallId: tc.id,
             toolName: tc.name,
-            content: outcome.outputText,
+            content: truncateToolMessageForContext(outcome.outputText, maxSingleToolChars),
+          });
+        }
+        for (const tc of skippedCalls) {
+          const budgetMsg = budgetExceededMessage(tc.name);
+          yield {
+            type: "tool_call_result",
+            id: tc.id,
+            step,
+            name: tc.name,
+            ok: false,
+            summary: "工具预算已满：转入终稿收口",
+            durationMs: 0,
+            errorCode: "TOOL_BUDGET_EXCEEDED",
+            parallelGroupId,
+          };
+          messages.push({
+            role: "tool",
+            toolCallId: tc.id,
+            toolName: tc.name,
+            content: JSON.stringify({ error: budgetMsg }),
           });
         }
         continue;
@@ -439,6 +579,31 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
             content: JSON.stringify({ error: breakerMsg }),
           });
           continue;
+        }
+        if (isCallBlocked(tc.name)) {
+          const budgetMsg = budgetExceededMessage(tc.name);
+          yield {
+            type: "tool_call_result",
+            id: tc.id,
+            step,
+            name: tc.name,
+            ok: false,
+            summary: "工具预算已满：转入终稿收口",
+            durationMs: 0,
+            errorCode: "TOOL_BUDGET_EXCEEDED",
+          };
+          messages.push({
+            role: "tool",
+            toolCallId: tc.id,
+            toolName: tc.name,
+            content: JSON.stringify({ error: budgetMsg }),
+          });
+          continue;
+        }
+        totalToolCallsExecuted += 1;
+        if (patchOnly) {
+          if (registry.isReadOnlyTool(tc.name)) readToolCallsExecuted += 1;
+          else proposeToolCallsExecuted += 1;
         }
         lastToolSignature = signature;
 
@@ -488,7 +653,7 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
           role: "tool",
           toolCallId: tc.id,
           toolName: tc.name,
-          content: outcome.outputText,
+          content: truncateToolMessageForContext(outcome.outputText, maxSingleToolChars),
         });
       }
 

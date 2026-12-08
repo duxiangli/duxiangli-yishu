@@ -1,6 +1,6 @@
 "use client";
 import * as React from "react";
-import { BookOpen, User, MapPin, MapPinned, Bookmark, FolderOpen, Check, ChevronDown, CircleAlert, Loader2, RotateCcw, SplitSquareVertical } from "lucide-react";
+import { BookOpen, User, MapPin, MapPinned, Bookmark, FolderOpen, Check, ChevronDown, CircleAlert, Loader2, RotateCcw, SplitSquareVertical, Wand2 } from "lucide-react";
 import { DiffReview } from "@/components/diff/DiffReview";
 import { copyText } from "@/lib/ui/clipboard";
 import { entityTone } from "@/lib/ui/entity-tone";
@@ -11,6 +11,7 @@ import { MaterialPreview } from "@/components/cards/MaterialPreview";
 import { Button, ConfirmDialog, Markdown, Sheet, useToast } from "@/components/ui/kit";
 import { apiGet, apiPatch, notifyDataChanged, useDataChanged } from "@/lib/client/api";
 import { textToInsertHtml, useEditorBridge } from "@/lib/editor/bridge";
+import { handToAssistant } from "@/lib/editor/hand-off";
 import { countWords, stripHtml } from "@/lib/ui/cn";
 import { diffBlocks, diffInline, splitBlocks } from "@/lib/diff/blocks";
 import { chapterReviewSections } from "@/lib/editor/agent-review";
@@ -66,7 +67,7 @@ export function FieldChange({before,after,format=display,wholeValue=false}:{befo
     <div className="whitespace-pre-wrap break-words rounded-md border-l-2 border-jade/35 bg-jade/[0.035] px-2.5 py-2 text-ink-2"><span className="mr-2 text-[10px] text-jade">{tr("改")}</span>{segments.filter(x=>x.type!=="del").map((s,i)=><span key={i} className={s.type==="add"?"bg-jade/15 text-jade":""}>{s.text}</span>)}</div>
   </div>;
 }
-export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,disabled=false,onContinue}:{runId:string;novelId:string;initial?:AgentRun;thought?:AgentThought;liveReply?:string;streaming?:boolean;disabled?:boolean;onContinue?:(text:string, runId:string)=>void}) {
+export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,disabled=false,onContinue}:{runId:string;novelId:string;initial?:AgentRun;thought?:AgentThought;liveReply?:string;streaming?:boolean;disabled?:boolean;onContinue?:(text:string, runId:string, options?:{patchOnly?:boolean})=>void}) {
   const [run,setRun]=React.useState<AgentRun|undefined>(initial);
   const [error,setError]=React.useState("");
   const [expanded,setExpanded]=React.useState<string|null>(null);
@@ -440,6 +441,31 @@ export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,
         ) : null}
       </div>
     ) : null}
+    {settled && run.patchOnly && !run.changes.some((change) => change.kind === "chapter") ? (
+      <div
+        role="status"
+        className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-line/60 bg-surface-2/60 px-2.5 py-2 text-[11.5px] leading-relaxed text-ink-2"
+      >
+        <CircleAlert className="size-3.5 shrink-0 text-ink-3" aria-hidden />
+        <span className="min-w-0 flex-1">{tr("未生成可应用的正文补丁，可点击重试。")}</span>
+        {onContinue ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy || disabled}
+            onClick={() =>
+              onContinue(
+                tr("上一轮没有提交任何 propose_text_patch 补丁。请重新按诊断报告逐条调用 propose_text_patch 提交补丁（填写 paragraphIndex、anchorQuote、replacementText 与 reason），不要输出文字清单或整段修订正文。"),
+                runId,
+                { patchOnly: true },
+              )
+            }
+          >
+            {tr("重试")}
+          </Button>
+        ) : null}
+      </div>
+    ) : null}
     {settled && discussion && reply.trim().length > 0 ? (() => {
       const nonProseSkill =
         Boolean(run.readOnlySkill) ||
@@ -464,6 +490,38 @@ export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,
             >
               {tr("复制报告")}
             </Button>
+            {run.skillId === "continuity_auditor" ? (
+              <Button
+                size="sm"
+                variant={run.truncated ? "ghost" : "secondary"}
+                icon={<Wand2 className="size-3.5" />}
+                title={run.truncated ? tr("报告已被截断，建议先点「继续补全」再修改；现在只会按已输出的条目修改。") : undefined}
+                disabled={disabled || busy}
+                onClick={() => {
+                  const report = displayAgentReply(run.summary ?? "").trim();
+                  if (!report) return;
+                  handToAssistant({
+                    reference: run.chapterId ? { type: "chapter", id: run.chapterId, label: tr("诊断章节") } : null,
+                    taskId: `audit-apply:${run.id}`,
+                    taskLabel: run.truncated ? tr("按已输出修改") : tr("按诊断修改正文"),
+                    skillId: "scene_writer",
+                    patchOnly: true,
+                    prompt: `请严格按照下面这份诊断报告逐条修改当前章节正文。要求：
+1) 每条建议都只通过 propose_text_patch 提交补丁；不要在回复里直接输出修订后的正文（那会被当成续写追加到章节末尾）。
+2) anchorQuote 必填：填该段原文中要替换的精确片段，纯正文原文，不要带 [P1] 编号；replacementText 只放修改后的纯小说正文，不要夹杂 Markdown 或修改说明；reason 填一句简短理由。
+3) 尽量同时填写 paragraphIndex（对应正文 [P1]、[P2] 编号，从 1 开始），并保证 anchorQuote 确实出自该段。
+4) 不要整章重写，不要改动报告未提到的事实与锁金句；确实无法定位的条目直接跳过并在回复中说明，不要硬改。
+
+【诊断报告】
+${report}`,
+                    autoSend: true,
+                  });
+                  toast({ title: tr("已按诊断发起修改"), tone: "success" });
+                }}
+              >
+                {run.truncated ? tr("按已输出修改") : tr("按诊断修改正文")}
+              </Button>
+            ) : null}
             <span className="text-[11px] text-ink-4">
               {tr("当前为只读诊断 / 规划报告，不会覆盖正文")}
             </span>
@@ -488,9 +546,23 @@ export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,
                     afterHtml: textToInsertHtml(reply),
                   });
                 } else {
+                  const chapterHtml = bridge.getHtml();
+                  const chapterWords = countWords(stripHtml(chapterHtml));
+                  const replyWords = countWords(reply);
+                  if (chapterWords >= 200 && replyWords < chapterWords * 0.55) {
+                    toast({
+                      title: tr("请先在正文中选中要替换的段落"),
+                      description: tr(
+                        "当前回复仅 {replyWords} 字，远少于整章正文（{chapterWords} 字）；直接整章对照会把未改段落标为删除。请先选中目标段落再对照，或点「插入光标处」。",
+                        { replyWords, chapterWords },
+                      ),
+                      tone: "default",
+                    });
+                    return;
+                  }
                   setCompareReview({
                     scope: "chapter",
-                    beforeHtml: bridge.getHtml(),
+                    beforeHtml: chapterHtml,
                     afterHtml: textToInsertHtml(reply),
                   });
                 }

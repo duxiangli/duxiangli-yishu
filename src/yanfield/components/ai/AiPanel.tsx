@@ -316,7 +316,7 @@ export function AiPanel({
   }, [compareStreaming, statsApi.refresh]);
 
   const agentRunIdRef = React.useRef(0);
-  const continuation = React.useRef<{ tab: string; runId: string; prefix: string } | null>(null);
+  const continuation = React.useRef<{ tab: string; runId: string; prefix: string; patchOnly?: boolean } | null>(null);
   const agentRunTabKeyRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
@@ -366,6 +366,7 @@ export function AiPanel({
       snapshot: retryMessage ? savedRequest?.snapshot : undefined,
       scenePackText: retryMessage ? savedRequest?.scenePackText : panel.task?.scenePackText,
       memes: retryMessage ? savedRequest?.memes : panel.task?.memes,
+      patchOnly: retryMessage ? savedRequest?.patchOnly : panel.task?.patchOnly,
     };
     const selection = requestContext.selection;
     const writingPreset = retryMessage ? undefined : /^shortcut-(continue|expand|polish|deai)$/.exec(panel.task?.id ?? "")?.[1] as AgentRequest["writingPreset"];
@@ -468,6 +469,7 @@ export function AiPanel({
         excludedTagIds: panel.excludedTagIds.length > 0 ? panel.excludedTagIds : undefined,
         castEntityIds: panel.task?.castEntityIds?.length ? panel.task.castEntityIds : undefined,
         mode: panel.task?.mode,
+        patchOnly: retryMessage ? savedRequest?.patchOnly : (panel.task?.patchOnly ?? chosen?.patchOnly),
         writingPreset,
       }, {
         signal: controller.signal,
@@ -647,8 +649,8 @@ export function AiPanel({
     chat.closeSession(sessionId);
   }, [chat.closeSession, chat.tabs]);
 
-  const handleContinue = React.useCallback((text: string, runId: string) => {
-    continuation.current = { tab: activeTabKeyRef.current, runId, prefix: text };
+  const handleContinue = React.useCallback((text: string, runId: string, options?: { patchOnly?: boolean }) => {
+    continuation.current = { tab: activeTabKeyRef.current, runId, prefix: text, patchOnly: options?.patchOnly };
     panel.setDrafts((prev) => ({ ...prev, [activeTabKeyRef.current]: text }));
     panel.setFocusSignal((value) => value + 1);
   }, [panel.setDrafts, panel.setFocusSignal]);
@@ -907,6 +909,10 @@ export function AiPanel({
               traces={v2Traces}
               criticReport={v2CriticReport}
               textPatches={v2TextPatches}
+              onDismissTextPatches={() => {
+                setV2TextPatches([]);
+                setV2AppliedPatchIndices(new Set());
+              }}
               appliedPatchIndices={v2AppliedPatchIndices}
               onApplyTextPatch={(patch, idx) => {
                 if (patch.lockConflict) return;

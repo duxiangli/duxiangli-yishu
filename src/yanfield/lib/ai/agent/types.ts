@@ -79,7 +79,7 @@ export interface AgentDiagnostic {
 export interface AgentRun {
   id: string; novelId: string; chapterId: string | null; request: string;
   sessionId?:string; messageId?:string;
-  requestContext?: Pick<AgentRequest, "chapterId" | "agentId" | "context" | "mentions" | "selection" | "selectionReference" | "scenePackText" | "memes" | "snapshot" | "previousRunId" | "writingPreset" | "locale">;
+  requestContext?: Pick<AgentRequest, "chapterId" | "agentId" | "context" | "mentions" | "selection" | "selectionReference" | "scenePackText" | "memes" | "snapshot" | "previousRunId" | "writingPreset" | "locale" | "patchOnly">;
   status: "running" | "ready" | "complete" | "aborted" | "error";
   errorCode?:string; diagnostics?:AgentDiagnostic[]; reconciledAt?:string;
   ragStatus?:RagStatus; ragWarning?:RagWarning;
@@ -96,6 +96,8 @@ export interface AgentRun {
   skillId?: string;
   /** 是否为只读技能（审计/考据等，禁止直接覆盖正文） */
   readOnlySkill?: boolean;
+  /** 本轮仅允许通过 propose_text_patch 产出补丁（按诊断修改）：严禁纯文本章末续写兜底 */
+  patchOnly?: boolean;
   /** 输出是否因达到长度上限（length / max_tokens）被截断 */
   truncated?: boolean;
   /** 上游流式结束原因（如 stop / length / max_tokens） */
@@ -131,6 +133,8 @@ export interface AgentRequest {
   profileId?: string;
   /** A-2 / A-3 写作 Agent 2.0 & 3.0 技能、节拍规划、一致性终审、逐拍编排与工具循环参数（全可选，向后兼容）。 */
   skill?: import("./v2/types").AgentSkillId;
+  /** 仅允许通过 propose_text_patch 产出正文补丁（按诊断修改）：严禁纯文本章末续写兜底 */
+  patchOnly?: boolean;
   enableBeatPlan?: boolean;
   approvedBeats?: import("./v2/types").BeatPlanItem[];
   composeMode?: "whole_chapter" | "beat_by_beat";

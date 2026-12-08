@@ -27,6 +27,7 @@ export interface HandOffTaskState {
   selection?: string;
   scenePackText?: string;
   memes?: MemeInjection;
+  patchOnly?: boolean;
   targetChapterId?: string;
 }
 
@@ -186,6 +187,7 @@ export function useAiPanelState({
           selection: detail.selection,
           scenePackText: detail.scenePackText,
           memes: detail.memes,
+          patchOnly: detail.patchOnly,
           targetChapterId: detail.reference?.type === "chapter" ? detail.reference.id : undefined,
         });
       }
