@@ -248,6 +248,13 @@ export function evaluatePrecondition(
         reason: ok ? "" : `前置条件不满足：期望 ${label} 不存在，实际为 ${JSON.stringify(actual)}`,
       };
     }
+    default: {
+      return {
+        ok: false,
+        actualValue: actual,
+        reason: `未知前置条件运算符：${String((cond as { op?: unknown }).op)}`,
+      };
+    }
   }
 }
 

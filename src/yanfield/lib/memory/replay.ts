@@ -22,11 +22,16 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+const FORBIDDEN_OP_FIELDS = new Set(["__proto__", "constructor", "prototype"]);
+
 function deepClone<T>(value: T): T {
   if (Array.isArray(value)) return value.map((item) => deepClone(item)) as unknown as T;
   if (isPlainObject(value)) {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) out[k] = deepClone(v);
+    for (const [k, v] of Object.entries(value)) {
+      if (FORBIDDEN_OP_FIELDS.has(k)) continue;
+      out[k] = deepClone(v);
+    }
     return out as T;
   }
   return value;
@@ -53,6 +58,7 @@ export function applyEntityOps(
 ): void {
   for (let opIndex = 0; opIndex < ops.length; opIndex += 1) {
     const op = ops[opIndex];
+    if (FORBIDDEN_OP_FIELDS.has(op.field)) continue;
     if (op.requires && op.requires.length > 0) {
       const check = evaluatePreconditions(entityStates, op.requires);
       if (!check.ok && check.failed) {
@@ -315,7 +321,6 @@ export function queryCharacterEpistemic(
                 ELSE ke2.until_seq_order
               END
             )
-            AND COALESCE(sc2.seq_order, ke2.seq_order, 0) >= COALESCE(sc.seq_order, ke.seq_order, 0)
         )
       ORDER BY live_since_seq ASC, ke.created_at ASC
     `)

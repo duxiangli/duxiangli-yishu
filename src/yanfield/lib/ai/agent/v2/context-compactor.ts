@@ -16,9 +16,12 @@ export function truncateToolMessageForContext(
   content: string,
   maxChars = MAX_SINGLE_TOOL_RESULT_CHARS,
 ): string {
-  if (content.length <= maxChars) return content;
-  const budget = Math.max(120, maxChars - 40);
-  return `${content.slice(0, budget)}\n...[工具返回已裁剪，原长 ${content.length} 字符]`;
+  const limit = Math.max(0, Math.floor(maxChars));
+  if (content.length <= limit) return content;
+  const suffix = `\n...[工具返回已裁剪，原长 ${content.length} 字符]`;
+  if (limit <= suffix.length) return content.slice(0, limit);
+  const budget = limit - suffix.length;
+  return `${content.slice(0, budget)}${suffix}`;
 }
 
 function extractKeyHints(raw: string): string {

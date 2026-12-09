@@ -88,6 +88,10 @@ function isBlockedIp(rawIp: string, allowLoopback: boolean): boolean {
     }
     if (ip === "::1") return !allowLoopback;
     if (ip === "::") return true;
+    // 拦截 IPv4-compatible (::/96)、NAT64 (64:ff9b::/96, 64:ff9b:1::/48)、6to4 (2002::/16) 与丢弃段 (100::/64) 绕过
+    if (/^::[0-9a-f]{1,4}:[0-9a-f]{1,4}$/i.test(ip) || /^::\d+\.\d+\.\d+\.\d+$/.test(ip)) return true;
+    if (/^64:ff9b(?::1)?:/i.test(ip)) return true;
+    if (/^2002:/i.test(ip) || /^100::/i.test(ip)) return true;
     if (ip.startsWith("fc") || ip.startsWith("fd")) return true; // ULA fc00::/7
     if (/^fe[89ab]/i.test(ip)) return true; // link-local fe80::/10
     if (ip.startsWith("ff")) return true; // multicast

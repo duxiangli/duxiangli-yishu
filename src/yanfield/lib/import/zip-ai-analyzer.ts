@@ -498,8 +498,17 @@ function escapeControlCharsInJsonStrings(input: string): string {
         out += "\\r";
       } else if (ch === "\t") {
         out += "\\t";
+      } else if (ch === "\b") {
+        out += "\\b";
+      } else if (ch === "\f") {
+        out += "\\f";
       } else {
-        out += ch;
+        const code = ch.charCodeAt(0);
+        if (code < 0x20) {
+          out += `\\u${code.toString(16).padStart(4, "0")}`;
+        } else {
+          out += ch;
+        }
       }
     } else {
       if (ch === '"') inString = true;
@@ -509,20 +518,67 @@ function escapeControlCharsInJsonStrings(input: string): string {
   return out;
 }
 
-function cleanJsonText(raw: string): string {
-  let cleaned = raw
+function extractBalancedJsonObjects(input: string): string[] {
+  const candidates: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === "}" && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        candidates.push(input.slice(start, i + 1));
+        start = -1;
+      }
+    }
+  }
+  return candidates;
+}
+
+export function cleanJsonText(raw: string): string {
+  const cleaned = raw
     .replace(/<think>[\s\S]*?<\/think>/gi, "")
     .replace(/<think>[\s\S]*$/gi, "")
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/i, "")
     .trim();
-  const firstBrace = cleaned.indexOf("{");
-  const lastBrace = cleaned.lastIndexOf("}");
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    cleaned = cleaned.slice(firstBrace, lastBrace + 1);
+
+  // 优先按平衡大括号提取可解析的顶层 JSON 对象，避免前后自然语言中的 `{...}` 破坏 JSON.parse
+  for (const candidate of extractBalancedJsonObjects(cleaned)) {
+    const escaped = escapeControlCharsInJsonStrings(candidate);
+    try {
+      JSON.parse(escaped);
+      return escaped;
+    } catch {
+      /* try next balanced object */
+    }
   }
-  return escapeControlCharsInJsonStrings(cleaned);
+
+  let fallback = cleaned;
+  const firstBrace = fallback.indexOf("{");
+  const lastBrace = fallback.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    fallback = fallback.slice(firstBrace, lastBrace + 1);
+  }
+  return escapeControlCharsInJsonStrings(fallback);
 }
 
 async function refineWithAi(

@@ -102,33 +102,25 @@ export function syncEntityAliasesFromEntities(db: DatabaseSync): number {
     ORDER BY id ASC
   `).all() as Array<Record<string, unknown>>;
 
-  const insertStmt = db.prepare(`
-    INSERT OR IGNORE INTO entity_aliases (
-      id, entity_type, entity_id, alias_text, char_len,
-      is_primary, is_generic, is_stopword, require_cooccurrence, min_trigger_len, weight, created_at
-    )
-    VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?)
-  `);
+  // 先一次性加载已有 (entity_id, alias_text)，避免稳态下对数百条别名重复执行写路径 INSERT OR IGNORE
+  const existingRows = db.prepare("SELECT entity_id, alias_text FROM entity_aliases").all() as Array<{
+    entity_id: string;
+    alias_text: string;
+  }>;
+  const existingPairs = new Set<string>();
+  for (const row of existingRows) {
+    existingPairs.add(`${row.entity_id}\0${row.alias_text}`);
+  }
 
-  let inserted = 0;
+  const pending: Array<[string, string, string, number, number, number, number, string]> = [];
   for (const ent of entities) {
     const entityId = String(ent.id);
     const entityType = String(ent.type);
     const name = String(ent.name ?? "").trim();
     const createdAt = String(ent.created_at ?? memoryNowIso());
-    if (name.length > 0) {
-      const res = insertStmt.run(
-        uid("alias"),
-        entityType,
-        entityId,
-        name,
-        name.length,
-        1,
-        Math.min(2, name.length),
-        1.0,
-        createdAt,
-      );
-      if (Number(res.changes) > 0) inserted += 1;
+    if (name.length > 0 && !existingPairs.has(`${entityId}\0${name}`)) {
+      existingPairs.add(`${entityId}\0${name}`);
+      pending.push([entityType, entityId, name, name.length, 1, Math.min(2, name.length), 1.0, createdAt]);
     }
 
     let aliases: string[] = [];
@@ -145,22 +137,29 @@ export function syncEntityAliasesFromEntities(db: DatabaseSync): number {
     }
 
     for (const aliasText of aliases) {
-      const res = insertStmt.run(
-        uid("alias"),
-        entityType,
-        entityId,
-        aliasText,
-        aliasText.length,
-        0,
-        Math.min(2, aliasText.length),
-        0.85,
-        createdAt,
-      );
-      if (Number(res.changes) > 0) inserted += 1;
+      if (existingPairs.has(`${entityId}\0${aliasText}`)) continue;
+      existingPairs.add(`${entityId}\0${aliasText}`);
+      pending.push([entityType, entityId, aliasText, aliasText.length, 0, Math.min(2, aliasText.length), 0.85, createdAt]);
     }
   }
 
-  return inserted;
+  if (pending.length === 0) return 0;
+
+  return memoryTx(db, () => {
+    const insertStmt = db.prepare(`
+      INSERT OR IGNORE INTO entity_aliases (
+        id, entity_type, entity_id, alias_text, char_len,
+        is_primary, is_generic, is_stopword, require_cooccurrence, min_trigger_len, weight, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?)
+    `);
+    let inserted = 0;
+    for (const row of pending) {
+      const res = insertStmt.run(uid("alias"), row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7]);
+      if (Number(res.changes) > 0) inserted += 1;
+    }
+    return inserted;
+  });
 }
 
 export function listEntityAliasesFromDb(
@@ -378,13 +377,34 @@ export function deleteEntityAlias(novelId: string, id: string): boolean {
   return true;
 }
 
+function buildKnownSubstrings2To4(knownAliasTexts: ReadonlySet<string>): Set<string> {
+  const subs = new Set<string>();
+  for (const known of knownAliasTexts) {
+    const n = known.length;
+    for (let len = 2; len <= 4 && len <= n; len += 1) {
+      for (let i = 0; i + len <= n; i += 1) {
+        subs.add(known.slice(i, i + len));
+      }
+    }
+  }
+  return subs;
+}
+
+const QUOTED_TERM_RE = /[「『《“"【]([\u4e00-\u9fa5]{2,4})[」』》”"】]/g;
+const SPLIT_TERM_RE = /[^\u4e00-\u9fa5]+|[的了着过是在和与及把将被给向往从到把对为之而不也都有又还再已正要会能可让使说问答笑看听见来去上下前后左右大小男女老少这那哪谁什么怎么]+/g;
+
 /**
  * 启发式检测未登记专有名词：
  * 从目标文本的多个自然段中提取未命中任何已知别名的 2–4 字中文候选词，
  * 仅保留在 >=2 个不同自然段重复出现且不在通用停用词表中的候选（上限 10 条）。
  */
-export function detectUnregisteredTerms(text: string, knownAliasTexts: ReadonlySet<string>): string[] {
-  const paragraphs = text
+export function detectUnregisteredTerms(
+  text: string,
+  knownAliasTexts: ReadonlySet<string>,
+  precomputedSubstrings?: ReadonlySet<string>,
+  precomputedParagraphs?: readonly string[],
+): string[] {
+  const paragraphs = precomputedParagraphs ?? text
     .split(/\r?\n+/)
     .map((p) => p.trim())
     .filter((p) => p.length > 0);
@@ -392,18 +412,18 @@ export function detectUnregisteredTerms(text: string, knownAliasTexts: ReadonlyS
 
   // 优先检测带书名号/引号的专名，或被标点/虚词切分后的 2–4 字高频 CJK 词团
   const paraFreq = new Map<string, number>();
-  const quotedRe = /[「『《“"【]([\u4e00-\u9fa5]{2,4})[」』》”"】]/g;
-  const splitRe = /[^\u4e00-\u9fa5]+|[的了着过是在和与及把将被给向往从到把对为之而不也都有又还再已正要会能可让使说问答笑看听见来去上下前后左右大小男女老少这那哪谁什么怎么]+/g;
 
   for (const para of paragraphs) {
     const seenInPara = new Set<string>();
-    for (const m of para.matchAll(quotedRe)) {
+    QUOTED_TERM_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = QUOTED_TERM_RE.exec(para)) !== null) {
       const term = m[1];
       if (term && !knownAliasTexts.has(term) && !COMMON_CJK_STOPWORDS.has(term)) {
         seenInPara.add(term);
       }
     }
-    const chunks = para.split(splitRe);
+    const chunks = para.split(SPLIT_TERM_RE);
     for (const chunk of chunks) {
       if (chunk.length >= 2 && chunk.length <= 4) {
         if (!knownAliasTexts.has(chunk) && !COMMON_CJK_STOPWORDS.has(chunk)) {
@@ -416,18 +436,131 @@ export function detectUnregisteredTerms(text: string, knownAliasTexts: ReadonlyS
     }
   }
 
+  const knownSubstrings = precomputedSubstrings ?? buildKnownSubstrings2To4(knownAliasTexts);
+
   return [...paraFreq.entries()]
-    .filter(([term, count]) => {
-      if (count < 2) return false;
-      // 若该词被更长的已知别名包含，也不误报
-      for (const known of knownAliasTexts) {
-        if (known.length >= term.length && known.includes(term)) return false;
-      }
-      return true;
-    })
+    .filter(([term, count]) => count >= 2 && !knownSubstrings.has(term))
     .sort((a, b) => (b[1] !== a[1] ? b[1] - a[1] : a[0].localeCompare(b[0])))
     .slice(0, 10)
     .map(([term]) => term);
+}
+
+interface AliasTrieNode {
+  children: Map<number, AliasTrieNode>;
+  aliasIndices?: number[];
+}
+
+interface AliasDbSnapshot {
+  versionKey: string;
+  entityNameById: Map<string, { name: string; type: MemoryAliasEntityType }>;
+  allActiveAliases: MemoryAliasRecord[];
+  trie: AliasTrieNode;
+  knownAliasTexts: Set<string>;
+  knownSubstrings2To4: Set<string>;
+}
+
+const aliasSnapshotCache = new WeakMap<DatabaseSync, AliasDbSnapshot>();
+
+function getDbVersionKey(db: DatabaseSync): string {
+  const tc = (db.prepare("SELECT total_changes() AS tc").get() as { tc?: number } | undefined)?.tc ?? 0;
+  const dv = (db.prepare("PRAGMA data_version").get() as { data_version?: number } | undefined)?.data_version ?? 0;
+  return `${dv}:${tc}`;
+}
+
+function buildAliasTrie(aliases: readonly MemoryAliasRecord[]): AliasTrieNode {
+  const root: AliasTrieNode = { children: new Map() };
+  for (let idx = 0; idx < aliases.length; idx += 1) {
+    const text = aliases[idx].aliasText;
+    if (!text) continue;
+    let node = root;
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      let next = node.children.get(code);
+      if (!next) {
+        next = { children: new Map() };
+        node.children.set(code, next);
+      }
+      node = next;
+    }
+    if (!node.aliasIndices) node.aliasIndices = [idx];
+    else node.aliasIndices.push(idx);
+  }
+  return root;
+}
+
+function scanTextWithAliasTrie(text: string, trie: AliasTrieNode): number[] {
+  const hitSet = new Set<number>();
+  const rootChildren = trie.children;
+  const len = text.length;
+  for (let i = 0; i < len; i += 1) {
+    let node = rootChildren.get(text.charCodeAt(i));
+    if (!node) continue;
+    let j = i;
+    while (node) {
+      if (node.aliasIndices) {
+        for (let k = 0; k < node.aliasIndices.length; k += 1) {
+          hitSet.add(node.aliasIndices[k]);
+        }
+      }
+      j += 1;
+      if (j >= len) break;
+      node = node.children.get(text.charCodeAt(j));
+    }
+  }
+  if (hitSet.size <= 1) return [...hitSet];
+  return [...hitSet].sort((a, b) => a - b);
+}
+
+function getAliasDbSnapshot(db: DatabaseSync): AliasDbSnapshot {
+  const beforeKey = getDbVersionKey(db);
+  const cached = aliasSnapshotCache.get(db);
+  if (cached && cached.versionKey === beforeKey) {
+    return cached;
+  }
+
+  syncEntityAliasesFromEntities(db);
+
+  const entityNameById = new Map<string, { name: string; type: MemoryAliasEntityType }>();
+  const entRows = db.prepare("SELECT id, type, name FROM entities WHERE is_archived = 0").all() as Array<Record<string, unknown>>;
+  for (const row of entRows) {
+    entityNameById.set(String(row.id), {
+      name: String(row.name),
+      type: row.type as MemoryAliasEntityType,
+    });
+  }
+
+  const shortRows = db.prepare(`
+    SELECT * FROM entity_aliases
+    WHERE char_len <= 2 AND is_stopword = 0
+    ORDER BY weight DESC, alias_text ASC
+  `).all() as Array<Record<string, unknown>>;
+  const longRows = db.prepare(`
+    SELECT * FROM entity_aliases
+    WHERE char_len >= 3 AND is_stopword = 0
+    ORDER BY weight DESC, alias_text ASC
+  `).all() as Array<Record<string, unknown>>;
+
+  const shortAliases = shortRows.map(rowToAliasRecord);
+  const longAliases = longRows.map(rowToAliasRecord);
+  const allActiveAliases = [...longAliases, ...shortAliases].filter(
+    (alias) => !alias.isStopword && alias.charLen >= alias.minTriggerLen,
+  );
+
+  const allKnownRows = db.prepare("SELECT alias_text FROM entity_aliases").all() as Array<Record<string, unknown>>;
+  const knownAliasTexts = new Set(allKnownRows.map((r) => String(r.alias_text)));
+  const knownSubstrings2To4 = buildKnownSubstrings2To4(knownAliasTexts);
+  const trie = buildAliasTrie(allActiveAliases);
+
+  const snapshot: AliasDbSnapshot = {
+    versionKey: getDbVersionKey(db),
+    entityNameById,
+    allActiveAliases,
+    trie,
+    knownAliasTexts,
+    knownSubstrings2To4,
+  };
+  aliasSnapshotCache.set(db, snapshot);
+  return snapshot;
 }
 
 export interface AliasMatchResult {
@@ -445,42 +578,18 @@ export function matchAliasesInText(
   text: string,
   explicitEntityIds: readonly string[] = [],
 ): AliasMatchResult {
-  syncEntityAliasesFromEntities(db);
+  const { entityNameById, allActiveAliases, trie, knownAliasTexts, knownSubstrings2To4 } = getAliasDbSnapshot(db);
 
-  // 加载实体名称映射
-  const entityNameById = new Map<string, { name: string; type: MemoryAliasEntityType }>();
-  const entRows = db.prepare("SELECT id, type, name FROM entities WHERE is_archived = 0").all() as Array<Record<string, unknown>>;
-  for (const row of entRows) {
-    entityNameById.set(String(row.id), {
-      name: String(row.name),
-      type: row.type as MemoryAliasEntityType,
-    });
-  }
+  // 先用前缀 Trie 单趟扫描整段文本，筛选出实际出现过的别名（严格保持原排序），
+  // 避免段落数 × 全书别名数的 O(P * A * L) 二次扫描
+  const presentIndices = allActiveAliases.length > 0 && text.length > 0 ? scanTextWithAliasTrie(text, trie) : [];
+  const presentAliases = presentIndices.map((idx) => allActiveAliases[idx]);
 
-  // 分别查询短词（利用 idx_alias_short 部分索引）与长词
-  const shortRows = db.prepare(`
-    SELECT * FROM entity_aliases
-    WHERE char_len <= 2 AND is_stopword = 0
-    ORDER BY weight DESC, alias_text ASC
-  `).all() as Array<Record<string, unknown>>;
-  const longRows = db.prepare(`
-    SELECT * FROM entity_aliases
-    WHERE char_len >= 3 AND is_stopword = 0
-    ORDER BY weight DESC, alias_text ASC
-  `).all() as Array<Record<string, unknown>>;
-
-  const shortAliases = shortRows.map(rowToAliasRecord);
-  const longAliases = longRows.map(rowToAliasRecord);
-  const allActiveAliases = [...longAliases, ...shortAliases];
-
-  // 所有已登记文本（含停用词），用于 detectUnregisteredTerms 排重
-  const allKnownRows = db.prepare("SELECT alias_text FROM entity_aliases").all() as Array<Record<string, unknown>>;
-  const knownAliasTexts = new Set(allKnownRows.map((r) => String(r.alias_text)));
-
-  const paragraphs = text
+  const allParagraphs = text
     .split(/\r?\n+/)
     .map((p) => p.trim())
     .filter((p) => p.length > 0);
+  const paragraphs = presentAliases.length > 0 ? allParagraphs : [];
 
   const bestTraceByEntity = new Map<string, MemoryRetrievalTraceEntry>();
 
@@ -489,9 +598,7 @@ export function matchAliasesInText(
     const nonGenericHits: Array<{ alias: MemoryAliasRecord; matchedBy: "alias" | "short_alias_fallback" }> = [];
     const genericOrCooccurCandidates: Array<{ alias: MemoryAliasRecord; matchedBy: "alias" | "short_alias_fallback" }> = [];
 
-    for (const alias of allActiveAliases) {
-      if (alias.isStopword) continue;
-      if (alias.charLen < alias.minTriggerLen) continue;
+    for (const alias of presentAliases) {
       if (!para.includes(alias.aliasText)) continue;
       const matchedBy: "alias" | "short_alias_fallback" = alias.charLen <= 2 ? "short_alias_fallback" : "alias";
       if (alias.isGeneric || alias.requireCooccurrence) {
@@ -578,7 +685,7 @@ export function matchAliasesInText(
     scoreByEntityId.set(entry.entityId, entry.score);
   }
   const matchedEntityIds = trace.map((t) => t.entityId);
-  const unregisteredTerms = detectUnregisteredTerms(text, knownAliasTexts);
+  const unregisteredTerms = detectUnregisteredTerms(text, knownAliasTexts, knownSubstrings2To4, allParagraphs);
 
   return {
     matchedEntityIds,

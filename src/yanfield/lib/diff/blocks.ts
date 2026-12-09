@@ -208,22 +208,82 @@ export function diffBlocks(beforeHtml: string, afterHtml: string): BlockDiff {
   while (n - tail > start && m - tail > start && eq(n - tail - 1, m - tail - 1)) tail++;
   const an = n - tail - start;
   const bm = m - tail - start;
-  // Bound memory/work on unusually long chapters. A huge unmatched middle is
-  // conservatively offered as replacements, preserving exact accept/reject behavior.
-  if (an > 0 && bm > 0 && (an + 1) * (bm + 1) <= 1_000_000) {
-    const dp = Array.from({ length: an + 1 }, () => new Uint32Array(bm + 1));
-    for (let i = an - 1; i >= 0; i--) {
-      for (let j = bm - 1; j >= 0; j--) {
-        dp[i][j] = eq(start + i, start + j) ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  // Fast path: Myers O((N+M)*D) shortest-edit-script for typical chapter edits (D <= 256).
+  // Falls back to bounded O(N*M) DP only for massively rewritten chapters, keeping memory bounded.
+  if (an > 0 && bm > 0) {
+    const maxD = Math.min(an + bm, 256);
+    const offset = maxD;
+    const v = new Int32Array(2 * maxD + 1);
+    const trace: Int32Array[] = [];
+    let foundD = -1;
+
+    for (let d = 0; d <= maxD; d++) {
+      for (let k = -d; k <= d; k += 2) {
+        let x: number;
+        if (d === 0) {
+          x = 0;
+        } else if (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) {
+          x = v[offset + k + 1];
+        } else {
+          x = v[offset + k - 1] + 1;
+        }
+        let y = x - k;
+        while (x < an && y < bm && eq(start + x, start + y)) {
+          x++;
+          y++;
+        }
+        v[offset + k] = x;
+        if (x >= an && y >= bm) {
+          foundD = d;
+          break;
+        }
       }
+      if (foundD >= 0) break;
+      trace.push(v.slice(offset - d, offset + d + 1));
     }
-    let i = 0, j = 0;
-    while (i < an && j < bm) {
-      if (eq(start + i, start + j)) {
-        samePairs.push({ i: start + i, j: start + j });
-        i++; j++;
-      } else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
-      else j++;
+
+    if (foundD >= 0) {
+      const matched: Pair[] = [];
+      let x = an;
+      let y = bm;
+      for (let step = foundD; step > 0; step--) {
+        const prev = trace[step - 1];
+        const k = x - y;
+        const down = k === -step || (k !== step && prev[k - 1 + (step - 1)] < prev[k + 1 + (step - 1)]);
+        const prevK = down ? k + 1 : k - 1;
+        const prevX = prev[prevK + (step - 1)];
+        const prevY = prevX - prevK;
+        const xStart = down ? prevX : prevX + 1;
+        const yStart = down ? prevY + 1 : prevY;
+        while (x > xStart && y > yStart) {
+          x--;
+          y--;
+          matched.push({ i: start + x, j: start + y });
+        }
+        x = prevX;
+        y = prevY;
+      }
+      while (x > 0 && y > 0) {
+        x--;
+        y--;
+        matched.push({ i: start + x, j: start + y });
+      }
+      for (let idx = matched.length - 1; idx >= 0; idx--) samePairs.push(matched[idx]);
+    } else if ((an + 1) * (bm + 1) <= 1_000_000) {
+      const dp = Array.from({ length: an + 1 }, () => new Uint32Array(bm + 1));
+      for (let i = an - 1; i >= 0; i--) {
+        for (let j = bm - 1; j >= 0; j--) {
+          dp[i][j] = eq(start + i, start + j) ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+        }
+      }
+      let i = 0, j = 0;
+      while (i < an && j < bm) {
+        if (eq(start + i, start + j)) {
+          samePairs.push({ i: start + i, j: start + j });
+          i++; j++;
+        } else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
+        else j++;
+      }
     }
   }
   for (let k = tail; k > 0; k--) samePairs.push({ i: n - k, j: m - k });
@@ -299,36 +359,4 @@ export function applyBlockDiff(beforeHtml: string, diff: BlockDiff, acceptedIds:
     for (const html of additions.get(block.id) ?? []) out.push(html);
   }
   return out.filter(Boolean).join("");
-}
-
-/** 逐行 diff（文本文件/大纲用） */
-export function diffTextLines(before: string, after: string): { type: DiffLineType; text: string }[] {
-  const a = before.split("\n");
-  const b = after.split("\n");
-  const n = a.length;
-  const m = b.length;
-  const dp: Uint16Array[] = [];
-  for (let i = 0; i <= n; i++) dp.push(new Uint16Array(m + 1));
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-    }
-  }
-  const out: { type: DiffLineType; text: string }[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < n && j < m) {
-    if (a[i] === b[j]) {
-      out.push({ type: "same", text: a[i] });
-      i++;
-      j++;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      out.push({ type: "del", text: a[i++] });
-    } else {
-      out.push({ type: "add", text: b[j++] });
-    }
-  }
-  while (i < n) out.push({ type: "del", text: a[i++] });
-  while (j < m) out.push({ type: "add", text: b[j++] });
-  return out;
 }

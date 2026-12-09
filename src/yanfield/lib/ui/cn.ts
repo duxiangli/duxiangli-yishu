@@ -106,53 +106,6 @@ export function stripHtml(html: string): string {
     .trim();
 }
 
-/** 轻量逐段 diff（LCS），返回行级 diff 片段，供 editor 审阅使用 */
-export type DiffSegment = { type: "same" | "add" | "del"; text: string };
-
-export function diffLines(oldText: string, newText: string): DiffSegment[] {
-  const a = oldText.split(/\r?\n/);
-  const b = newText.split(/\r?\n/);
-  const n = a.length;
-  const m = b.length;
-  // 大文本退化为整体替换，避免 O(n*m) 爆炸
-  if (n * m > 400_000) {
-    return [
-      ...a.map((text) => ({ type: "del" as const, text })),
-      ...b.map((text) => ({ type: "add" as const, text })),
-    ];
-  }
-  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-    }
-  }
-  const out: DiffSegment[] = [];
-  let i = 0;
-  let j = 0;
-  const push = (type: DiffSegment["type"], text: string) => {
-    const last = out[out.length - 1];
-    if (last && last.type === type) last.text += `\n${text}`;
-    else out.push({ type, text });
-  };
-  while (i < n && j < m) {
-    if (a[i] === b[j]) {
-      push("same", a[i]);
-      i++;
-      j++;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      push("del", a[i]);
-      i++;
-    } else {
-      push("add", b[j]);
-      j++;
-    }
-  }
-  while (i < n) push("del", a[i++]);
-  while (j < m) push("add", b[j++]);
-  return out;
-}
-
 /** 估算 token：中文按 1.5 字/token，英文按 4 字符/token 混合近似 */
 export function estimateTokens(text: string): number {
   if (!text) return 0;

@@ -50,29 +50,105 @@ function ensureDir(): void {
   fs.mkdirSync(dictDir(), { recursive: true });
 }
 
-/** 读取某源缓存；不存在或损坏时返回 null（不抛错）。 */
-export function readSource(sourceId: string): DictSourceFile | null {
+interface IndexedDictSource {
+  filePath: string;
+  mtimeMs: number;
+  size: number;
+  source: DictSourceFile;
+  haystacks: string[];
+  bigramIndex: Map<string, number[]>;
+}
+
+const sourceCache = new Map<string, IndexedDictSource>();
+const DIR_STAT_TTL_MS = 500;
+let dirCache: { dir: string; mtimeMs: number; checkedAt: number; jsonFiles: string[]; entries: IndexedDictSource[] } | null = null;
+
+function buildIndexedSource(filePath: string, mtimeMs: number, size: number, source: DictSourceFile): IndexedDictSource {
+  const n = source.items.length;
+  const haystacks = new Array<string>(n);
+  const bigramIndex = new Map<string, number[]>();
+  for (let i = 0; i < n; i++) {
+    const item = source.items[i];
+    const hay = `${item.phrase} ${item.meaning} ${item.origin ?? ""} ${(item.tags ?? []).join(" ")}`.toLowerCase();
+    haystacks[i] = hay;
+    // 为长度 >= 2 的子串检索建立去重 2-gram 倒排索引，将扫描复杂度从 O(N) 降到 O(命中候选集)
+    const seen = new Set<string>();
+    for (let j = 0; j + 1 < hay.length; j++) {
+      const bg = hay.slice(j, j + 2);
+      if (seen.has(bg)) continue;
+      seen.add(bg);
+      let list = bigramIndex.get(bg);
+      if (!list) {
+        list = [];
+        bigramIndex.set(bg, list);
+      }
+      list.push(i);
+    }
+  }
+  return { filePath, mtimeMs, size, source, haystacks, bigramIndex };
+}
+
+function readIndexedSource(sourceId: string): IndexedDictSource | null {
   const file = fileOf(sourceId);
-  if (!fs.existsSync(file)) return null;
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(file);
+  } catch {
+    sourceCache.delete(file);
+    return null;
+  }
+  const cached = sourceCache.get(file);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached;
+  }
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as DictSourceFile;
-    if (!parsed || !Array.isArray(parsed.items)) return null;
-    return parsed;
+    if (!parsed || !Array.isArray(parsed.items)) {
+      sourceCache.delete(file);
+      return null;
+    }
+    const indexed = buildIndexedSource(file, stat.mtimeMs, stat.size, parsed);
+    sourceCache.set(file, indexed);
+    return indexed;
   } catch {
+    sourceCache.delete(file);
     return null;
   }
 }
 
-export function listSources(): DictSourceFile[] {
+function listIndexedSources(): IndexedDictSource[] {
   const dir = dictDir();
-  if (!fs.existsSync(dir)) return [];
-  const out: DictSourceFile[] = [];
-  for (const name of fs.readdirSync(dir)) {
-    if (!name.endsWith(".json")) continue;
-    const parsed = readSource(name.replace(/\.json$/, ""));
-    if (parsed) out.push(parsed);
+  const now = Date.now();
+  if (dirCache && dirCache.dir === dir && now - dirCache.checkedAt < DIR_STAT_TTL_MS) {
+    return dirCache.entries;
   }
+  let dirStat: fs.Stats;
+  try {
+    dirStat = fs.statSync(dir);
+  } catch {
+    dirCache = null;
+    return [];
+  }
+  const jsonFiles =
+    dirCache && dirCache.dir === dir && dirCache.mtimeMs === dirStat.mtimeMs
+      ? dirCache.jsonFiles
+      : fs.readdirSync(dir).filter((name) => name.endsWith(".json"));
+  const out: IndexedDictSource[] = [];
+  for (const name of jsonFiles) {
+    const indexed = readIndexedSource(name.replace(/\.json$/, ""));
+    if (indexed) out.push(indexed);
+  }
+  dirCache = { dir, mtimeMs: dirStat.mtimeMs, checkedAt: now, jsonFiles, entries: out };
   return out;
+}
+
+/** 读取某源缓存；不存在或损坏时返回 null（不抛错）。 */
+export function readSource(sourceId: string): DictSourceFile | null {
+  return readIndexedSource(sourceId)?.source ?? null;
+}
+
+export function listSources(): DictSourceFile[] {
+  return listIndexedSources().map((entry) => entry.source);
 }
 
 /**
@@ -126,7 +202,15 @@ export function mergeSource(
     meta: options.meta,
     items,
   };
-  fs.writeFileSync(fileOf(sourceId), JSON.stringify(payload), "utf8");
+  const targetFile = fileOf(sourceId);
+  fs.writeFileSync(targetFile, JSON.stringify(payload), "utf8");
+  try {
+    const st = fs.statSync(targetFile);
+    sourceCache.set(targetFile, buildIndexedSource(targetFile, st.mtimeMs, st.size, payload));
+  } catch {
+    sourceCache.delete(targetFile);
+  }
+  dirCache = null;
   return { added, updated, total: items.length };
 }
 
@@ -135,6 +219,8 @@ export function clearSource(sourceId: string): number {
   const existing = readSource(sourceId);
   const file = fileOf(sourceId);
   if (fs.existsSync(file)) fs.rmSync(file);
+  sourceCache.delete(file);
+  dirCache = null;
   return existing?.items.length ?? 0;
 }
 
@@ -147,36 +233,78 @@ export function searchLocal(input: {
   page?: number;
   pageSize?: number;
 }): { items: DictEntry[]; total: number; bySource: Record<string, number>; sources: Array<{ sourceId: string; sourceName: string; count: number; updatedAt: string }> } {
-  const sources = listSources();
+  const indexedSources = listIndexedSources();
   const bySource: Record<string, number> = {};
-  for (const source of sources) bySource[source.sourceId] = source.items.length;
+  for (const entry of indexedSources) bySource[entry.source.sourceId] = entry.source.items.length;
 
   const keyword = (input.q ?? "").trim().toLowerCase();
-  const merged: DictEntry[] = [];
-  for (const source of sources) {
+  const page = Math.max(1, input.page ?? 1);
+  const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 20));
+  const offset = (page - 1) * pageSize;
+  const pageItems: DictEntry[] = [];
+  let total = 0;
+
+  for (const entry of indexedSources) {
+    const source = entry.source;
     if (input.sourceId && source.sourceId !== input.sourceId) continue;
-    for (const item of source.items) {
-      if (input.hideSensitive && (item.profanity === true || item.offense === true)) continue;
-      if (input.category && item.category !== input.category) continue;
-      if (keyword) {
-        const hay = `${item.phrase} ${item.meaning} ${item.origin ?? ""} ${(item.tags ?? []).join(" ")}`.toLowerCase();
-        if (!hay.includes(keyword)) continue;
+    const items = source.items;
+
+    // 长度 >= 2 的关键字先用最稀疏的 2-gram 倒排列表缩小候选集，再做精确子串复核
+    let candidateIndices: number[] | null = null;
+    if (keyword.length >= 2) {
+      let shortest: number[] | undefined;
+      for (let j = 0; j + 1 < keyword.length; j++) {
+        const list = entry.bigramIndex.get(keyword.slice(j, j + 2));
+        if (!list) {
+          shortest = [];
+          break;
+        }
+        if (!shortest || list.length < shortest.length) shortest = list;
       }
-      merged.push(item);
+      candidateIndices = shortest ?? [];
+    }
+
+    if (candidateIndices !== null) {
+      for (let k = 0; k < candidateIndices.length; k++) {
+        const idx = candidateIndices[k];
+        const item = items[idx];
+        if (input.hideSensitive && (item.profanity === true || item.offense === true)) continue;
+        if (input.category && item.category !== input.category) continue;
+        if (keyword.length > 2 && !entry.haystacks[idx].includes(keyword)) continue;
+        if (total >= offset && pageItems.length < pageSize) pageItems.push(item);
+        total += 1;
+      }
+    } else if (!keyword && !input.hideSensitive && !input.category) {
+      // 无过滤条件时 O(1) 跳段切片
+      if (pageItems.length < pageSize && offset < total + items.length) {
+        const localStart = Math.max(0, offset - total);
+        const need = pageSize - pageItems.length;
+        for (let i = localStart; i < items.length && pageItems.length < pageSize && i < localStart + need; i++) {
+          pageItems.push(items[i]);
+        }
+      }
+      total += items.length;
+    } else {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (input.hideSensitive && (item.profanity === true || item.offense === true)) continue;
+        if (input.category && item.category !== input.category) continue;
+        if (keyword && !entry.haystacks[i].includes(keyword)) continue;
+        if (total >= offset && pageItems.length < pageSize) pageItems.push(item);
+        total += 1;
+      }
     }
   }
 
-  const page = Math.max(1, input.page ?? 1);
-  const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 20));
   return {
-    items: merged.slice((page - 1) * pageSize, page * pageSize),
-    total: merged.length,
+    items: pageItems,
+    total,
     bySource,
-    sources: sources.map((source) => ({
-      sourceId: source.sourceId,
-      sourceName: source.sourceName,
-      count: source.items.length,
-      updatedAt: source.updatedAt,
+    sources: indexedSources.map((entry) => ({
+      sourceId: entry.source.sourceId,
+      sourceName: entry.source.sourceName,
+      count: entry.source.items.length,
+      updatedAt: entry.source.updatedAt,
     })),
   };
 }

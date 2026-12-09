@@ -116,16 +116,7 @@ export const library: Record<string, TranslateValue> = {
   "定稿": "Final",
 
   // 首页
-  "开始写吧": "Start writing",
-  "稿子就在这台电脑上。打开书架，接着上次的章节写。": "Your drafts live on this computer. Open your library and pick up where you left off.",
   "开始写作": "Start writing",
-  "使用帮助": "How it works",
-  "打开一本书": "Open a book",
-  "进书架后打开已有的作品，或新建一本。示例《潮信》可以直接写。": "Open an existing book in your library, or start a new one. The sample \"Tidewrack\" is ready to write in.",
-  "在章节里写": "Write in a chapter",
-  "左边查设定，右边让 AI 帮忙。它给出的改动，要点了才会写进正文。": "Check your notes on the left and ask the AI on the right. Its suggestions only reach the manuscript after you accept them.",
-  "需要时再填模型": "Connect a model when you need one",
-  "左下角齿轮里可以填 API Key。不填也能用演示模型把流程走一遍。": "Add an API key under the gear icon at bottom left. Without one, the demo model still lets you try the whole flow.",
   "字": { one: "word", other: "words" },
   "章": { one: "chapter", other: "chapters" },
   "卷": { one: "volume", other: "volumes" },

@@ -120,7 +120,6 @@ const FORBIDDEN_BROWSER_FILES = new Set([
   path.join(yanfieldRoot, "lib", "memory", "ledger.ts"),
   path.join(yanfieldRoot, "lib", "memory", "reconcile.ts"),
   path.join(yanfieldRoot, "lib", "memes", "adapters.ts"),
-  path.join(yanfieldRoot, "lib", "memes", "history.ts"),
   path.join(yanfieldRoot, "lib", "memes", "live-sync.ts"),
   path.join(yanfieldRoot, "lib", "secrets", "store.ts"),
   path.join(yanfieldRoot, "lib", "mcp", "manager.ts"),
