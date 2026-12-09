@@ -17,6 +17,7 @@ import { diffBlocks, diffInline, splitBlocks } from "@/lib/diff/blocks";
 import { chapterReviewSections } from "@/lib/editor/agent-review";
 import { AGENT_COMMIT_CHANGED, AGENT_UPDATED,broadcastRun,commitAgent,isAgentCommitting,openAgentReview } from "@/lib/ai/agent/client";
 import { displayAgentReply } from "@/lib/ai/agent/reply";
+import { diagnoseAiError } from "@/lib/ai/error-diagnosis";
 import { agentLinkField, agentLinkKey } from "@/lib/ai/agent/links";
 import { ENTITY_LABEL, FIELD_LABEL, isChapterOperation, type AgentChange, type AgentRun, type AgentReference, type AgentThought } from "@/lib/ai/agent/types";
 import { t, useT } from "@/lib/i18n";
@@ -401,7 +402,25 @@ export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,
         </li>)}</ol> : <div className="flex flex-wrap gap-1.5">{run.references.map(chip)}</div>}
       </div>
     </Sheet>:null}
-    {error||run.error?<p role="alert" className="mx-3 mb-3 rounded bg-danger/5 p-2 text-[11px] leading-relaxed text-danger"><CircleAlert className="mr-1 inline size-3"/>{tr(error||run.error)}</p>:null}
+    {error||run.error?((): React.ReactNode=>{
+      // 统一中文诊断：主红框只放可操作的中文说明，原始英文 JSON / request id 收进默认折叠区
+      const rawError = error || run.error || "";
+      const diagnosis = diagnoseAiError(rawError);
+      return (
+        <div role="alert" className="mx-3 mb-3 overflow-x-hidden rounded bg-danger/5 p-2 text-[11px] leading-relaxed text-danger">
+          <p className="break-all whitespace-pre-wrap">
+            <CircleAlert className="mr-1 inline size-3"/>
+            {tr(diagnosis.title)}
+          </p>
+          <p className="mt-1 break-all whitespace-pre-wrap text-ink-2">{tr(diagnosis.detail)}</p>
+          <p className="mt-1 break-all whitespace-pre-wrap text-ink-3">{tr(diagnosis.action)}</p>
+          <details className="mt-1.5">
+            <summary className="cursor-pointer text-ink-4">{tr("查看原始技术详情")}</summary>
+            <pre className="mt-1 max-h-48 overflow-auto overflow-x-hidden whitespace-pre-wrap break-all rounded bg-surface-2 p-2 text-ink-3">{diagnosis.raw}</pre>
+          </details>
+        </div>
+      );
+    })():null}
     {run.errorCode?<details className="mx-3 mb-3 rounded-md border border-line p-2 text-[11px] text-ink-3">
       <summary className="cursor-pointer">{tr("调试详情 · {detail}",{detail:run.errorCode||(run.diagnostics?.length?tr("已自动修复的协议错误"):tr("旧任务未记录错误码"))})}</summary>
       <p className="mt-2 break-all">{tr("任务 ID：{id}",{id:run.id})}</p>
@@ -518,7 +537,9 @@ export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,
 3) 尽量同时填写 paragraphIndex（对应正文 [P1]、[P2] 编号，从 1 开始），并保证 anchorQuote 确实出自该段。
 4) 不要整章重写，不要改动报告未提到的事实与锁金句；确实无法定位的条目直接跳过并在回复中说明，不要硬改。
 5) 【因果反推自检】每次调用 propose_text_patch 修改人物对白、反应或推论前，必须反推：仅凭该角色当下目击与已知信息（不开上帝视角），正常人能否自然得出该结论？若推不出，禁止提交该补丁。
-6) 【禁止套壳硬拗，允许主动跳过】严禁为了迁就局部数字或硬保原句骨架，编造违背生活常识的强行圆场；若某条诊断的局部改写必然导致因果断裂，或存在互斥多方案且作者未指定取舍，必须跳过该条，并在最终总结中简要列出未改条目与需作者拍板的前提。`,
+6) 【禁止套壳硬拗，允许主动跳过】严禁为了迁就局部数字或硬保原句骨架，编造违背生活常识的强行圆场；若某条诊断的局部改写必然导致因果断裂，或存在互斥多方案且作者未指定取舍，必须跳过该条，并在最终总结中简要列出未改条目与需作者拍板的前提。
+7) 【紧邻前章禁复述 / 禁补丁腔】严禁在当前章用长段旁白复述紧邻上一章（N-1 章）已经正面演出的情节；严禁出现「早在……之时就」「众人/满船亲眼瞧见」「其实先前早已……」这类替读者背不在场证明的解释性补丁腔，也禁止用破折号硬塞注脚。若确需承接前章人物或场景，只允许用极短定语或自然动作一笔带过（如「王疤脸留下的那两个表亲」），且必须严格沿用前章已用器物、称谓与术语（前章用「搭板」则严禁擅改为「跳板」）。拿不准前章是否已演出时，先读上一章最新正文确认，不得凭旧摘要或旧记忆档案下判断。
+8) 【行文减法与去 AI 强调】减法优先，把事写平：只改错漏的事实、数字或因果，不得借机润色加戏或凭空拉长句子，改完先做减法删冗余修饰。禁加重副词与全称叠词（约束旁白与动作描写）：动词、数量词和转折前避免替读者使劲的加重词（生生/硬生生/活生生/死死/狠狠/重重/硬是/彻底/足足/整整/竟然/居然/竟/堪堪/早已/立刻）与全称叠词（句句/字字/寸寸/一寸寸/步步/声声）；自检标准是遮掉该词后动作、数字或事实没有缺损就删，人物对白里合乎身份的自然口语不强删。禁凹造型微动作与假狠话：禁用「缩了半寸/顿了半拍/指节发白/喉结滚动/扯了扯嘴角」类镜头微表情充数，禁造工整对仗的警句狠话、禁句中解释性破折号插播背景、禁段尾点题升华句。`,
                     prompt: tr("按附带的诊断报告修改正文："),
                     autoSend: false,
                   });

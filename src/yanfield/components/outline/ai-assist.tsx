@@ -21,6 +21,7 @@ import {
 import type { AiFeature, AiStreamEvent, AiUsage, AppSettings, ID } from "@/lib/types";
 import { AI_FEATURE_LABEL } from "@/lib/types";
 import { describeAiSpend } from "@/components/ai/AiSpendLine";
+import { diagnoseAiError } from "@/lib/ai/error-diagnosis";
 import { useT, type Translate } from "@/lib/i18n";
 
 export type AiAssistMode = AssistMode;
@@ -52,6 +53,8 @@ export interface AiAssistSheetProps {
   onAdopt: (text: string, target: string) => void;
   /** 采纳后的 toast 补充说明 */
   adoptHint?: string;
+  /** 发生失败时把原始错误上抛，供调用方在面板顶部渲染中文报错条（禁止静默失败） */
+  onError?: (raw: string) => void;
 }
 
 const MODE_LABEL: Record<AiAssistMode, string> = {
@@ -62,18 +65,13 @@ const MODE_LABEL: Record<AiAssistMode, string> = {
 
 const FIELD_ASSIST_MODES: AiAssistMode[] = ["write", "continue", "polish"];
 
-/** 把网络 / 鉴权 / 限流等底层错误翻译成可执行的中文提示 */
+/** 把网络 / 鉴权 / 限流等底层错误翻译成可执行的中文提示（统一走公共诊断器，保留原始详情供折叠展示）。 */
 function friendlyAiError(raw: string, tr: Translate): string {
   const text = (raw || "").trim();
   if (!text) return tr("生成失败，请稍后重试。");
-  if (/fetch failed|failed to fetch|networkerror|load failed|network request failed/i.test(text))
-    return tr("网络请求失败：没能连上 AI 服务。请确认服务在运行，或点「重新生成」重试。");
   if (/aborterror|aborted/i.test(text)) return tr("已停止本次生成。");
-  if (/timeout|timed out|ETIMEDOUT/i.test(text)) return tr("请求超时：模型响应较慢，请重试或换用更快的模型。");
-  if (/401|unauthorized|api key|apikey/i.test(text)) return tr("鉴权失败：请到「设置 → AI 服务」检查 API Key 是否有效。");
-  if (/429|rate limit|quota/i.test(text)) return tr("请求过于频繁或额度不足：请稍后重试，或检查模型额度。");
-  if (/5\d\d|internal server error/i.test(text)) return tr("AI 服务异常（服务端错误）：请稍后重试。");
-  return text;
+  const diagnosis = diagnoseAiError(text);
+  return [tr(diagnosis.title), tr(diagnosis.detail), tr(diagnosis.action)].filter(Boolean).join("\n");
 }
 
 function modeIcon(mode: AiAssistMode): React.ReactNode {
@@ -123,6 +121,7 @@ export function AiAssistSheet({
   defaultTarget,
   onAdopt,
   adoptHint,
+  onError,
 }: AiAssistSheetProps) {
   const tr = useT();
   const { toast } = useToast();
@@ -132,6 +131,7 @@ export function AiAssistSheet({
   const [running, setRunning] = React.useState(false);
   const [hasRun, setHasRun] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [errorRaw, setErrorRaw] = React.useState<string>("");
   const [runUsage, setRunUsage] = React.useState<AiUsage | null>(null);
   const [idea, setIdea] = React.useState("");
   const [mode, setMode] = React.useState<AiAssistMode>(defaultMode);
@@ -194,6 +194,8 @@ export function AiAssistSheet({
           else if (event.type === "delta") setText((prev) => prev + event.text);
           else if (event.type === "error") {
             setError(friendlyAiError(event.message, tr));
+            setErrorRaw(event.message ?? "");
+            onError?.(event.message ?? "");
             runningRef.current = false;
             setRunning(false);
           }           else if (event.type === "done") {
@@ -207,7 +209,10 @@ export function AiAssistSheet({
       .catch((err: unknown) => {
         if (seq !== seqRef.current) return;
         if (controller.signal.aborted) return;
-        setError(friendlyAiError(err instanceof Error ? err.message : "", tr));
+        const raw = err instanceof Error ? err.message : "";
+        setError(friendlyAiError(raw, tr));
+        setErrorRaw(raw);
+        onError?.(raw);
         runningRef.current = false;
         setRunning(false);
       })
@@ -377,9 +382,22 @@ export function AiAssistSheet({
         ) : null}
 
         {error ? (
-          <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] leading-relaxed text-danger">
-            <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-            <span className="flex-1">{error}</span>
+          <div className="overflow-x-hidden rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] leading-relaxed text-danger">
+            <div className="flex items-start gap-2">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+              <span className="min-w-0 flex-1 break-all whitespace-pre-wrap">{error}</span>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <Button variant="ghost" size="sm" icon={<RefreshCw className="size-3.5" />} onClick={() => start()}>
+                {tr("重试")}
+              </Button>
+              {errorRaw ? (
+                <details className="min-w-0 flex-1">
+                  <summary className="cursor-pointer text-[11px] text-ink-4">{tr("查看原始技术详情")}</summary>
+                  <pre className="mt-1 max-h-40 overflow-auto overflow-x-hidden whitespace-pre-wrap break-all rounded bg-surface-2 p-2 text-[11px] text-ink-3">{errorRaw}</pre>
+                </details>
+              ) : null}
+            </div>
           </div>
         ) : null}
 

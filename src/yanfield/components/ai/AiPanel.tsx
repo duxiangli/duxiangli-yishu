@@ -16,7 +16,7 @@ import { apiGet, apiPatch, apiPost, apiUrl, notifyDataChanged, streamAiAgent, us
 import { textToInsertHtml, useEditorBridge } from "@/lib/editor/bridge";
 import { useT } from "@/lib/i18n";
 import type { AgentId, AiAction, AppSettings, ChatSession, DashboardStats, ProviderConfig } from "@/lib/types";
-import type { AiProfilesStatePublic } from "@/lib/ai/providers/types";
+import { parseRoleAssignment, type AiProfilesStatePublic } from "@/lib/ai/providers/types";
 import { AGENT_SKILLS, getAgentSkill } from "@/lib/ai/agent/v2/skills";
 import type {
   AgentSkillId,
@@ -125,8 +125,13 @@ export function AiPanel({
   );
   const [selectedProfileId, setSelectedProfileId] = React.useState<string>("");
   const activeGatewayProfile = React.useMemo(() => {
-    const id = selectedProfileId || gatewayApi.data?.roleAssignments?.writing || gatewayApi.data?.defaultProfileId || "";
-    return enabledProfiles.find((p) => p.id === id) ?? enabledProfiles[0] ?? null;
+    // roleAssignments 可能存为 { profileId, model } 对象，必须走统一解析，绝不能当字符串直接比对
+    const assigned = parseRoleAssignment(gatewayApi.data?.roleAssignments?.writing);
+    const id = selectedProfileId || assigned?.profileId || gatewayApi.data?.defaultProfileId || "";
+    const base = enabledProfiles.find((p) => p.id === id) ?? enabledProfiles[0] ?? null;
+    // 命中按任务分流指定的具体模型时，覆盖显示与请求用的模型名
+    if (base && assigned?.model && assigned.profileId === base.id) return { ...base, model: assigned.model };
+    return base;
   }, [enabledProfiles, gatewayApi.data?.defaultProfileId, gatewayApi.data?.roleAssignments?.writing, selectedProfileId]);
 
   const target = React.useMemo(() => {

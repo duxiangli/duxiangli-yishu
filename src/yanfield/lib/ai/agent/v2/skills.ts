@@ -13,6 +13,14 @@ export const MEME_DIAGNOSTIC_TOOL = "query_meme_diagnostics";
 export const MEME_REVIEW_INSTRUCTION =
   "【梗库诊断】作品已启用梗库模块：请调用 query_meme_diagnostics 获取角色越界用词、百科全书式注释、现代词皮出戏、机械复读与土著梗回调机会诊断，并把梗库条目并入「一、优先修改清单」（每条仍须写【定位】与【改法】）。";
 
+/** 总纲与世界硬规则纪律：仅在上下文确实注入总纲约束块时由服务端追加。 */
+export const OUTLINE_DISCIPLINE_INSTRUCTION =
+  "【世界硬规则】上下文中的总纲与世界硬规则具有最高优先级：凡情节、对白或设定违背世界硬规则，必须判为硬伤并写明【定位】与【改法】；改稿补丁不得为了顺应当前段落而破坏硬规则。";
+
+/** 正文生成 / 润色 / 去 AI 味类技能共享的行文减法纪律（减法优先 + 禁加重副词与全称叠词 + 禁微动作 AI 腔）。 */
+export const PROSE_RESTRAINT_RULE =
+  "【行文减法与去 AI 强调】①减法优先，把事写平：只改错漏的事实、数字或因果，不得借机润色加戏或凭空拉长句子，改完先做减法删冗余修饰；②禁加重副词与全称叠词（约束旁白与动作描写）：动词、数量词和转折前避免替读者使劲的加重词（生生/硬生生/活生生/死死/狠狠/重重/硬是/彻底/足足/整整/竟然/居然/竟/堪堪/早已/立刻）与全称叠词（句句/字字/寸寸/一寸寸/步步/声声），自检标准是遮掉该词后动作、数字或事实没有缺损就删，人物对白里合乎身份的自然口语不强删；③禁凹造型微动作与假狠话：禁用「缩了半寸/顿了半拍/指节发白/喉结滚动/扯了扯嘴角」类镜头微表情充数，禁造工整对仗的警句狠话、禁句中解释性破折号插播背景、禁段尾点题升华句；④去 AI 味时优先删副词、删解释性破折号和心理总结，不靠换华丽词或堆微动作替代。";
+
 const READ_TOOLS = [
   "search_manuscript",
   "get_entity_state",
@@ -40,21 +48,22 @@ export const AGENT_SKILLS: readonly AgentSkillSpec[] = [
     defaultEnableCritic: true,
     readOnly: false,
     systemInstruction:
-      "你是专精场景续写的小说主笔 Agent。动笔前优先使用只读工具核查人物状态、认知盲区（严禁泄露 blindSpots）与未回收伏笔；若需修改正文，只通过 propose_text_patch 提交提案，绝不破坏锁金句。",
+      "你是专精场景续写的小说主笔 Agent。动笔前优先使用只读工具核查人物状态、认知盲区（严禁泄露 blindSpots）与未回收伏笔；若需修改正文，只通过 propose_text_patch 提交提案，绝不破坏锁金句。" +
+      PROSE_RESTRAINT_RULE,
   },
   {
     id: "continuity_auditor",
     label: "逻辑审计",
     shortLabel: "审计",
     description: "严格只读多跳核查时间线、实体在场、道具流转、认知盲区与伏笔遗漏。",
-    role: "utility",
+    role: "audit",
     allowedTools: [...READ_TOOLS],
     allowMcpByDefault: false,
     defaultEnableBeatPlan: false,
     defaultEnableCritic: false,
     readOnly: true,
     systemInstruction:
-      "你是严格只读的全局逻辑审计 Agent（严禁修改正文或提交改稿提案）。请高效合并只读工具调用（单次任务总调用控制在 12 次以内），交叉验证时间线、角色生死/在场、道具归属、认知盲区与未回收伏笔。输出格式务必精炼紧凑，严格按以下顺序输出：①「一、优先修改清单」（按 error → warn → info 排序，列出 3–6 条最关键问题，每条必须完整写出【定位】与【改法】，严禁在条目中间截断）；②「二、简要核验结论」（每维 1 句话总结，不复述大段原文）。【药方自洽性要求】给出多套方案（方案①/方案②）时，必须用一句话标出每套方案的「叙事/因果代价」；若某套改法改变了物理事实或前提，导致后续人物推论、围观惊叹失去依据，必须明确写明「采用此方案须同步删去或按新目击物重写后续反应」；严禁提出「改掉前提同时强行保留原钩子」这类既要又要的互斥要求。",
+      "你是严格只读的全局逻辑审计 Agent（严禁修改正文或提交改稿提案）。请高效合并只读工具调用（单次任务总调用控制在 12 次以内），交叉验证时间线、角色生死/在场、道具归属、认知盲区与未回收伏笔。输出格式务必精炼紧凑，严格按以下顺序输出：①「一、优先修改清单」（按 error → warn → info 排序，列出 3–6 条最关键问题，每条必须完整写出【定位】与【改法】，严禁在条目中间截断）；②「二、简要核验结论」（每维 1 句话总结，不复述大段原文）。【药方自洽性要求】给出多套方案（方案①/方案②）时，必须用一句话标出每套方案的「叙事/因果代价」；若某套改法改变了物理事实或前提，导致后续人物推论、围观惊叹失去依据，必须明确写明「采用此方案须同步删去或按新目击物重写后续反应」；严禁提出「改掉前提同时强行保留原钩子」这类既要又要的互斥要求。【相邻章节禁复述】凡是紧邻上一章（N-1 章）已经正面演出的动作、离场或交代过的事实，严禁在当前章要求或插入长段旁白复述或自证；更禁止出现「众人亲眼瞧见」「早在……之时就……」「满船水手都看见」这类解释性补丁腔。若确需承接，只允许用极短定语或自然动作一笔带过（如「留下的那两个表亲」），且必须严格复用前章已用名词（前章用「搭板」则不得擅改为「跳板」）。【前章核对口径】怀疑当前章与上一章存在衔接或人物去向缺口时，必须以 read_chapter_slice 读到的上一章最新正文为准；不得仅凭可能滞后的旧摘要或旧记忆档案，要求在当前章重复交代前章已演出的内容。",
   },
   {
     id: "character_polish",
@@ -68,7 +77,8 @@ export const AGENT_SKILLS: readonly AgentSkillSpec[] = [
     defaultEnableCritic: true,
     readOnly: false,
     systemInstruction:
-      "你是专精人物口吻与认知视角精修的编辑 Agent。先调用 get_entity_state 与 get_character_knowledge 确认角色身份、状态与认知盲区（blindSpots / misinformed），严禁让角色说出其不知情的秘密，最后输出贴合口吻的局部精修稿或 propose_text_patch。",
+      "你是专精人物口吻与认知视角精修的编辑 Agent。先调用 get_entity_state 与 get_character_knowledge 确认角色身份、状态与认知盲区（blindSpots / misinformed），严禁让角色说出其不知情的秘密，最后输出贴合口吻的局部精修稿或 propose_text_patch。" +
+      PROSE_RESTRAINT_RULE,
   },
   {
     id: "plot_architect",

@@ -429,6 +429,10 @@ export * as agentRunMod from "${path.join(root, "src/yanfield/lib/ai/agent/run.t
 export * as reviewMod from "${path.join(root, "src/yanfield/lib/editor/agent-review.ts").replace(/\\/g, "/")}";
 export * as blocksMod from "${path.join(root, "src/yanfield/lib/diff/blocks.ts").replace(/\\/g, "/")}";
 export * as patchOnlyRequestMod from "${path.join(root, "src/yanfield/lib/ai/agent/patch-only-request.ts").replace(/\\/g, "/")}";
+export * as outlineConstraints from "${path.join(root, "src/yanfield/lib/ai/outline-constraints.ts").replace(/\\/g, "/")}";
+export * as characterArcs from "${path.join(root, "src/yanfield/lib/outline/character-arcs.ts").replace(/\\/g, "/")}";
+export * as reverseOutline from "${path.join(root, "src/yanfield/lib/outline/reverse-outline.ts").replace(/\\/g, "/")}";
+export * as errorDiagnosis from "${path.join(root, "src/yanfield/lib/ai/error-diagnosis.ts").replace(/\\/g, "/")}";
 `,
   "utf8",
 );
@@ -1226,6 +1230,53 @@ try {
       "改变前提的方案必须明示同步删去或重写后续反应",
     );
     assert.ok(auditorInstruction.includes("严禁"), "必须明令禁止互斥药方");
+    assert.ok(auditorInstruction.includes("相邻章节禁复述"), "审计纪律必须含相邻章节禁复述");
+    assert.ok(auditorInstruction.includes("众人亲眼瞧见"), "必须点名禁止解释性补丁腔");
+    assert.ok(auditorInstruction.includes("搭板"), "必须要求严格复用前章已用名词");
+    assert.ok(auditorInstruction.includes("read_chapter_slice"), "前章核对必须以 read_chapter_slice 最新正文为准");
+    assert.ok(
+      auditorInstruction.includes("不得仅凭可能滞后的旧摘要"),
+      "不得凭可能滞后的旧摘要或旧记忆档案要求重复交代",
+    );
+    // 交接纪律（AgentRunCard 的「按诊断修改正文」scenePackText）必须同样带禁复述护栏
+    const runCardSource = fs.readFileSync(path.join(root, "src/yanfield/components/ai/AgentRunCard.tsx"), "utf8");
+    assert.ok(runCardSource.includes("紧邻前章禁复述 / 禁补丁腔"), "交接纪律必须含紧邻前章禁复述");
+    assert.ok(runCardSource.includes("早在……之时就"), "交接纪律必须点名禁止「早在……之时就」补丁腔");
+    assert.ok(runCardSource.includes("众人/满船亲眼瞧见"), "交接纪律必须点名禁止「众人/满船亲眼瞧见」");
+    assert.ok(runCardSource.includes("其实先前早已"), "交接纪律必须点名禁止「其实先前早已」");
+    assert.ok(runCardSource.includes("王疤脸留下的那两个表亲"), "交接纪律必须给出极短定语承接示例");
+    assert.ok(runCardSource.includes("严禁擅改为「跳板」"), "交接纪律必须要求沿用前章已用术语");
+
+    // 正文生成 / 润色 / 去 AI 味类技能必须对齐写入行文减法纪律
+    // 注：前端「去 AI 味」快捷入口以 writingPreset="deai" 传入且不带 skill，agent 路径默认落到 scene_writer
+    for (const skillId of ["scene_writer", "character_polish"]) {
+      const instruction = mod.skillsMod.getAgentSkill(skillId).systemInstruction;
+      assert.ok(instruction.includes("行文减法与去 AI 强调"), `${skillId} 必须含行文减法纪律`);
+      assert.ok(instruction.includes("减法优先"), `${skillId} 必须含减法优先`);
+      assert.ok(instruction.includes("硬生生"), `${skillId} 必须点名禁加重副词`);
+      assert.ok(instruction.includes("彻底"), `${skillId} 必须点名禁加重词「彻底」`);
+      assert.ok(instruction.includes("一寸寸"), `${skillId} 必须点名禁全称叠词`);
+      assert.ok(instruction.includes("指节发白"), `${skillId} 必须点名禁凹造型微动作`);
+      assert.ok(instruction.includes("解释性破折号"), `${skillId} 必须禁句中解释性破折号`);
+      assert.ok(instruction.includes("段尾点题升华句"), `${skillId} 必须禁段尾点题升华句`);
+      assert.ok(
+        instruction.includes("人物对白里合乎身份的自然口语不强删"),
+        `${skillId} 必须保留对白豁免规则`,
+      );
+      assert.ok(
+        instruction.includes("优先删副词、删解释性破折号和心理总结"),
+        `${skillId} 必须明确去 AI 味优先做减法而非换华丽词`,
+      );
+    }
+    assert.ok(runCardSource.includes("行文减法与去 AI 强调"), "交接纪律必须含行文减法纪律");
+    assert.ok(runCardSource.includes("硬生生"), "交接纪律必须点名禁加重副词");
+    assert.ok(runCardSource.includes("彻底"), "交接纪律必须点名禁加重词「彻底」");
+    assert.ok(runCardSource.includes("一寸寸"), "交接纪律必须点名禁全称叠词");
+    assert.ok(runCardSource.includes("指节发白"), "交接纪律必须点名禁凹造型微动作");
+    assert.ok(
+      runCardSource.includes("人物对白里合乎身份的自然口语不强删"),
+      "交接纪律必须保留对白豁免规则",
+    );
 
     // 2) 合并与清空规则（纯函数）
     const resolve = mod.patchOnlyRequestMod.resolvePatchOnlyRequest;
@@ -1326,6 +1377,27 @@ try {
       "patchOnly 下不得再标注「只读，不得当作改写指令」，避免与用户指令和改稿纪律互相冲突",
     );
     assert.ok(sysText.includes("吃水"), "报告原文必须真的送到模型");
+    assert.ok(sysText.includes("相邻章节禁复述 / 禁补丁腔"), "patchOnly 必须注入相邻章节禁复述纪律");
+    assert.ok(sysText.includes("众人亲眼瞧见"), "patchOnly 必须点名禁止解释性补丁腔");
+    assert.ok(sysText.includes("read_chapter_slice"), "patchOnly 必须要求先读上一章最新正文确认");
+    assert.ok(
+      sysText.includes("禁硬拗与禁复述规则"),
+      "patchOnly 附带报告标注必须同时点名禁硬拗与禁复述纪律",
+    );
+    assert.ok(
+      !sysText.includes("禁止硬拗规则"),
+      "旧标注「禁止硬拗规则」必须已被替换，避免漏掉禁复述纪律",
+    );
+    assert.ok(sysText.includes("行文减法与去 AI 强调"), "patchOnly 必须注入行文减法纪律");
+    assert.ok(sysText.includes("硬生生"), "patchOnly 必须点名禁加重副词");
+    assert.ok(sysText.includes("彻底"), "patchOnly 必须点名禁加重词「彻底」");
+    assert.ok(sysText.includes("一寸寸"), "patchOnly 必须点名禁全称叠词");
+    assert.ok(sysText.includes("指节发白"), "patchOnly 必须点名禁凹造型微动作");
+    assert.ok(sysText.includes("解释性破折号"), "patchOnly 必须禁句中解释性破折号");
+    assert.ok(
+      sysText.includes("人物对白里合乎身份的自然口语不强删"),
+      "patchOnly 必须保留对白豁免规则",
+    );
     assert.ok(userText.includes("诊断 1 跳过"), "作者批注必须进入模型请求");
     assert.equal(guardRun.requestContext.patchOnly, true, "requestContext 必须保留 patchOnly 供重试复用");
     assert.ok(String(guardRun.requestContext.scenePackText || "").includes("吃水"), "requestContext 必须保留附带报告供重试复用");
@@ -1453,8 +1525,152 @@ try {
     console.log("[ai-agent-v3] Group 12 passed (inter-block whitespace & block structure preserved + inline fallback keeps leading whitespace + review units == real patch count, no ghost cards)");
   }
 
-  console.log("[ai-agent-v3] ALL 15 GROUPS PASSED (Group 1-12 + 3b/5b/7b)");
-} finally {
+  // ========================================================================
+  // Group 13: 总纲四项缺口（人物弧光 AI 补充 / 正文反推 / 中文诊断 / 世界硬规则注入）
+  // ========================================================================
+  {
+    // 1) 人物弧光结构化解析 + 按角色名去重追加，绝不覆盖作者手写
+    const parsed = mod.characterArcs.parseCharacterArcs(
+      "1. 陆沉：从只信账册变成敢押上自己\n2. 徐温：从审案者变成被审者\n王疤脸→从看场子变成弃船登岸",
+    );
+    assert.equal(parsed.length, 3, "必须解析出 3 条「角色 + 变化弧光」");
+    assert.deepEqual(parsed[0], { character: "陆沉", arc: "从只信账册变成敢押上自己" });
+    assert.deepEqual(parsed[2], { character: "王疤脸", arc: "从看场子变成弃船登岸" });
+
+    const merged = mod.characterArcs.mergeCharacterArcs(
+      [
+        { character: "陆沉", arc: "作者手写的弧光" },
+        { character: "徐温", arc: "" },
+      ],
+      parsed,
+    );
+    assert.equal(merged.arcs[0].arc, "作者手写的弧光", "同名且已写定弧光时绝不覆盖");
+    assert.equal(merged.arcs[1].arc, "从审案者变成被审者", "同名但弧光为空时补全");
+    assert.equal(merged.arcs.length, 3, "新角色必须追加");
+    assert.equal(merged.arcs[2].character, "王疤脸");
+    assert.equal(merged.added, 1);
+    assert.equal(merged.filled, 1);
+    assert.equal(merged.skipped, 1);
+
+    // 2) 已有章节与记忆档案注入反推上下文
+    const source = {
+      title: "漕主",
+      synopsis: "漕运暗账",
+      chapterSummaries: [{ title: "第一章", summary: "王疤脸撤搭板上岸" }],
+      openingExcerpt: "青城渡口夜雨初歇。",
+      latestExcerpt: "陆沉翻完最后一页账册。",
+      characters: [{ name: "陆沉", identity: "码头账房", role: "protagonist" }],
+      locations: ["青城渡口"],
+      foreshadows: ["密账下落"],
+      worldRules: ["潮信必须在涨潮前送达"],
+      existingOutline: { premise: "已有手写一句话", theme: "", tone: "" },
+    };
+    assert.equal(mod.reverseOutline.hasReverseSource(source), true, "有正文/记忆时必须判定可反推");
+    assert.equal(mod.reverseOutline.hasReverseSource({}), false, "无材料时不得展示反推入口");
+    const reverseContext = mod.reverseOutline.buildReverseOutlineContext(source);
+    assert.ok(reverseContext.includes("王疤脸撤搭板上岸"), "章节摘要必须注入");
+    assert.ok(reverseContext.includes("青城渡口夜雨初歇"), "开篇片段必须注入");
+    assert.ok(reverseContext.includes("陆沉翻完最后一页账册"), "最新章节片段必须注入");
+    assert.ok(reverseContext.includes("码头账房"), "人物档案必须注入");
+    assert.ok(reverseContext.includes("潮信必须在涨潮前送达"), "既有世界规则必须注入");
+    assert.ok(reverseContext.includes("不得脱离已写内容白纸瞎编"), "必须明令基于已写内容反推");
+
+    const draft = mod.reverseOutline.parseReverseOutline(
+      [
+        "一句话故事：账房查漕粮暗账",
+        "主题：账与命",
+        "基调：冷硬",
+        "主线：追查密账",
+        "结局方向：沉船封账",
+        "支线：守夜人旧案",
+        "人物弧光：陆沉：从只信账册变成敢押上自己",
+        "世界硬规则：潮信必须在涨潮前送达",
+      ].join("\n"),
+    );
+    assert.equal(draft.premise, "账房查漕粮暗账");
+    assert.equal(draft.ending, "沉船封账");
+    assert.deepEqual(draft.subplots, ["守夜人旧案"]);
+    assert.deepEqual(draft.worldRules, ["潮信必须在涨潮前送达"]);
+    assert.deepEqual(draft.characterArcs, [{ character: "陆沉", arc: "从只信账册变成敢押上自己" }]);
+
+    const onlyFill = mod.reverseOutline.mergeReverseOutline(
+      { premise: "作者手写", theme: "", tone: "" },
+      draft,
+    );
+    assert.equal(onlyFill.draft.premise, "作者手写", "已有手写设定绝不覆盖");
+    assert.equal(onlyFill.draft.theme, "账与命", "空栏才补");
+    assert.ok(onlyFill.skipped.includes("一句话故事"));
+
+    // 3) 总纲调用失败必须返回中文诊断（禁止静默失败）
+    const diagnosis = mod.errorDiagnosis.diagnoseAiError("上游返回 429: {\"error\":{\"message\":\"Rate limit reached\"}}");
+    assert.ok(diagnosis.title.includes("限流"), `必须给出中文诊断，实际 ${diagnosis.title}`);
+    assert.ok(diagnosis.action.length > 0, "必须给出可操作建议");
+    assert.ok(diagnosis.raw.includes("Rate limit"), "原始详情必须保留供折叠展示");
+
+    // 4) 世界硬规则必须同时进入 continuity_auditor 与 patchOnly 的模型请求上下文
+    mod.repo.saveNovelOutline(novel.id, {
+      premise: "漕运暗账",
+      theme: "账与命",
+      tone: "冷硬",
+      mainPlot: "追查密账",
+      ending: "沉船封账",
+      subplots: ["守夜人旧案"],
+      characterArcs: [{ character: "陆沉", arc: "从只信账册变成敢押上自己" }],
+      worldRules: ["潮信必须在涨潮前送达", "搭板不得写成跳板"],
+      hooks: [],
+    });
+    const constraint = mod.outlineConstraints.buildOutlineConstraintBlock(
+      mod.outlineConstraints.toOutlineConstraintInput(mod.repo.getNovelOutline(novel.id)),
+    );
+    assert.ok(constraint.includes("潮信必须在涨潮前送达"), "世界硬规则必须进入约束块");
+    assert.ok(constraint.includes("搭板不得写成跳板"), "全部硬规则必须进入约束块");
+    assert.ok(constraint.includes("硬伤"), "必须要求把违背硬规则判为硬伤");
+
+    const chOutline = mod.repo.createChapter(novel.id, { title: "第十章 硬规则验收", volumeId: vol.id, content: "<p>陆沉盯着吃水线。</p>" });
+    scenario.mode = "patch_only_single_patch";
+    scenario.step = 0;
+    scenario.requests = [];
+    scenario.multiPatches = [
+      { paragraphIndex: 1, anchorQuote: "陆沉盯着吃水线", replacementText: "陆沉俯身看吃水线", reason: "诊断：补足动作" },
+    ];
+    for await (const ev of mod.agentRunMod.runAgent({
+      novelId: novel.id,
+      chapterId: chOutline.id,
+      message: "按诊断修改正文",
+      skill: "scene_writer",
+      patchOnly: true,
+      enableCritic: false,
+      maxSteps: 3,
+      profileId,
+    })) {
+      void ev;
+    }
+    const patchOnlySys = (scenario.requests[0].messages || []).filter((m) => m.role === "system").map((m) => String(m.content)).join("\n");
+    assert.ok(patchOnlySys.includes("潮信必须在涨潮前送达"), "patchOnly 请求必须包含世界硬规则");
+    assert.ok(patchOnlySys.includes("世界硬规则"), "patchOnly 请求必须包含硬规则约束块");
+    assert.ok(patchOnlySys.includes("不得违背"), "patchOnly 必须被要求不得违背硬规则");
+
+    scenario.mode = "parallel_and_compact";
+    scenario.step = 0;
+    scenario.requests = [];
+    for await (const ev of mod.agentRunMod.runAgent({
+      novelId: novel.id,
+      chapterId: chOutline.id,
+      message: "请审计本章连续性",
+      skill: "continuity_auditor",
+      enableCritic: false,
+      maxSteps: 2,
+      profileId,
+    })) {
+      void ev;
+    }
+    const auditorSys = (scenario.requests[0].messages || []).filter((m) => m.role === "system").map((m) => String(m.content)).join("\n");
+    assert.ok(auditorSys.includes("潮信必须在涨潮前送达"), "continuity_auditor 请求必须包含世界硬规则");
+    assert.ok(auditorSys.includes("硬伤"), "审计必须被要求把违背硬规则判为硬伤");
+    console.log("[ai-agent-v3] Group 13 passed (character arc AI fill-in + reverse outline context + Chinese diagnosis + world rules in auditor & patchOnly)");
+  }
+
+  console.log("[ai-agent-v3] ALL 16 GROUPS PASSED (Group 1-13 + 3b/5b/7b)");} finally {
   mockServer.close();
   try {
     mod.memDb.closeAllBookMemoryDbs();

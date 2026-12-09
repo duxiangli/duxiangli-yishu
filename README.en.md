@@ -108,7 +108,7 @@ Pick a model in Yanfield's Model services or in the writing assistant. Models ar
 - Save frequently used instructions as prompt presets. The toolbar's continuation, expansion, polishing, and AI-tone cleanup shortcuts use the corresponding presets
 - **Story sandbox / writers' room / style arena**: compare temporary plot branches or two styles, then explicitly save or send them to review; nothing edits the manuscript automatically
 - **MCP read-only references**: connect explicitly trusted local stdio tools. External content remains untrusted reference data, and stdio is not a security sandbox
-- **Meme library (off by default)**: 4D coordinates, in-world fermentation tracking, and a non-blocking guardrail self-check. When enabled it injects a few dense summaries based on the factions present and the fermentation stage, and adds shell-strip translation plus read-only review diagnostics
+- **Meme library (off by default)**: book library and general technique library views, 4D coordinates, in-world fermentation tracking, and a non-blocking guardrail self-check. News and trending scraping is permanently retired, and existing noise can be previewed and soft-deleted in one click. When enabled it injects a few dense summaries based on the factions present and the fermentation stage, and adds shell-strip translation, read-only review diagnostics, and a selection closed loop
 
 
 ## AI and cost

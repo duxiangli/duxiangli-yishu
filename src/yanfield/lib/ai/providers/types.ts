@@ -9,7 +9,7 @@ export type ModelProtocol =
   | "gemini"
   | "ollama";
 
-export type ModelTaskRole = "writing" | "extraction" | "rewrite" | "utility";
+export type ModelTaskRole = "writing" | "extraction" | "rewrite" | "utility" | "audit";
 
 export type ReasoningEffort = "off" | "low" | "medium" | "high";
 
@@ -51,7 +51,34 @@ export interface ModelProfile {
   legacyProviderId?: string;
 }
 
-export type RoleAssignments = Partial<Record<ModelTaskRole, string | null>>;
+/**
+ * 路由目标：既兼容只绑服务商档位的旧配置（纯字符串 profileId），
+ * 也支持额外指定该档位下的具体模型（同一服务商卡片可为不同任务指派不同套餐模型）。
+ */
+export interface RoleAssignmentTarget {
+  profileId: string;
+  /** 该套餐下的具体模型；缺省 = 使用档位当前生效模型。 */
+  model?: string | null;
+}
+
+export type RoleAssignmentValue = string | RoleAssignmentTarget | null;
+
+export type RoleAssignments = Partial<Record<ModelTaskRole, RoleAssignmentValue>>;
+
+/**
+ * 解析路由赋值：兼容旧版纯 profileId 字符串与新版 { profileId, model? } 对象。
+ * 放在前后端共享的类型模块里，保证服务端与组件都走同一套解析，绝不把对象当字符串直接比对。
+ */
+export function parseRoleAssignment(
+  value: RoleAssignmentValue | undefined,
+): { profileId: string; model?: string } | null {
+  if (!value) return null;
+  if (typeof value === "string") return value ? { profileId: value } : null;
+  if (typeof value === "object" && typeof value.profileId === "string" && value.profileId) {
+    return { profileId: value.profileId, model: typeof value.model === "string" && value.model ? value.model : undefined };
+  }
+  return null;
+}
 
 export interface AiProfilesStatePublic {
   profiles: ModelProfile[];

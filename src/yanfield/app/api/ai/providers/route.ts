@@ -48,12 +48,21 @@ const createBodySchema = z.object({
   setAsDefault: z.boolean().optional(),
 });
 
+const roleTargetSchema = z.union([
+  z.string().trim().min(1),
+  z.object({
+    profileId: z.string().trim().min(1),
+    model: z.string().trim().min(1).nullable().optional(),
+  }),
+]);
+
 const roleAssignmentsSchema = z
   .object({
-    writing: z.string().trim().min(1).nullable().optional(),
-    extraction: z.string().trim().min(1).nullable().optional(),
-    rewrite: z.string().trim().min(1).nullable().optional(),
-    utility: z.string().trim().min(1).nullable().optional(),
+    writing: roleTargetSchema.nullable().optional(),
+    extraction: roleTargetSchema.nullable().optional(),
+    rewrite: roleTargetSchema.nullable().optional(),
+    utility: roleTargetSchema.nullable().optional(),
+    audit: roleTargetSchema.nullable().optional(),
   })
   .optional();
 

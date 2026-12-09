@@ -357,14 +357,25 @@ export async function patchAiProfiles(input: PatchProfilesInput): Promise<AiProf
   }
 
   if (input.roleAssignments !== undefined) {
-    const roles: ModelTaskRole[] = ["writing", "extraction", "rewrite", "utility"];
+    const roles: ModelTaskRole[] = ["writing", "extraction", "rewrite", "utility", "audit"];
     for (const role of roles) {
       if (!(role in input.roleAssignments)) continue;
       const val = input.roleAssignments[role];
-      if (val && !state.profiles.some((p) => p.id === val)) {
-        throw new ProviderGatewayError("PROFILE_NOT_FOUND", `任务 ${role} 指定的档位 ${val} 不存在`, 404);
+      if (val === null || val === undefined || val === "") {
+        state.roleAssignments[role] = null;
+        continue;
       }
-      state.roleAssignments[role] = val || null;
+      // 兼容旧版纯 profileId 字符串与新版 { profileId, model? } 对象
+      const profileId = typeof val === "string" ? val : val.profileId;
+      const model = typeof val === "string" ? null : (val.model ?? null);
+      const profile = state.profiles.find((p) => p.id === profileId);
+      if (!profile) {
+        throw new ProviderGatewayError("PROFILE_NOT_FOUND", `任务 ${role} 指定的档位 ${profileId} 不存在`, 404);
+      }
+      if (model && !(profile.models ?? []).includes(model) && profile.model !== model) {
+        throw new ProviderGatewayError("MODEL_NOT_FOUND", `档位 ${profileId} 下不存在模型 ${model}`, 404);
+      }
+      state.roleAssignments[role] = model ? { profileId, model } : profileId;
     }
   }
 
@@ -388,7 +399,9 @@ export function deleteAiProfile(profileId: string): AiProfilesStatePublic {
     state.defaultProfileId = state.profiles.find((p) => p.enabled)?.id ?? state.profiles[0]?.id ?? null;
   }
   for (const role of Object.keys(state.roleAssignments) as ModelTaskRole[]) {
-    if (state.roleAssignments[role] === profileId) {
+    const assigned = state.roleAssignments[role];
+    const assignedProfileId = typeof assigned === "string" ? assigned : assigned?.profileId;
+    if (assignedProfileId === profileId) {
       state.roleAssignments[role] = null;
     }
   }

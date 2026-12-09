@@ -933,4 +933,7 @@ export const ai: Record<string, TranslateValue> = {
   "当前回复仅 {replyWords} 字，远少于整章正文（{chapterWords} 字）；直接整章对照会把未改段落标为删除。请先选中目标段落再对照，或点「插入光标处」。": "This reply ({replyWords} words) is much shorter than the full chapter ({chapterWords} words). Select the target passage in the editor before comparing, or use \"Insert at cursor\".",
   "退出提案面板": "Close proposals panel",
   "退出": "Close",
+  "查看原始技术详情": "View raw technical details",
+  "任务失败，详见下方错误说明": "Task failed; see the error details below",
+  "连接中断，详见下方错误说明": "Connection interrupted; see the error details below",
 }

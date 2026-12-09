@@ -15,6 +15,7 @@ import type {
   ProviderPreset,
   ProviderTestResult,
   ReasoningEffort,
+  RoleAssignmentValue,
 } from "@/lib/ai/providers/types";
 import { cn } from "@/lib/ui/cn";
 import { Button, Card, useToast } from "@/components/ui/kit";
@@ -35,8 +36,28 @@ const TASK_ROLES: Array<{ role: ModelTaskRole; label: string }> = [
   { role: "writing", label: "正文写作" },
   { role: "extraction", label: "记忆提取 / Arc 归档" },
   { role: "rewrite", label: "局部改写" },
+  { role: "audit", label: "逻辑审计 / 诊断" },
   { role: "utility", label: "热梗提炼" },
 ];
+
+/** 下拉框取值编码：`profileId`（跟随档位当前模型）或 `profileId::model`（指定该套餐下的具体模型）。 */
+function encodeRoleValue(profileId: string, model?: string | null): string {
+  return model ? `${profileId}::${model}` : profileId;
+}
+
+function decodeRoleValue(value: string): string | { profileId: string; model: string } | null {
+  if (!value) return null;
+  const index = value.indexOf("::");
+  if (index < 0) return value;
+  return { profileId: value.slice(0, index), model: value.slice(index + 2) };
+}
+
+/** 旧配置只存 profileId 字符串；新版可存 { profileId, model }。 */
+function currentRoleValue(assigned: RoleAssignmentValue | undefined): string {
+  if (!assigned) return "";
+  if (typeof assigned === "string") return assigned;
+  return encodeRoleValue(assigned.profileId, assigned.model);
+}
 
 /**
  * A-1 多平台协议网关与任务分流管理卡片（收敛于设置 → 模型服务，零自动外网探测）
@@ -395,7 +416,7 @@ export function MultiProviderGatewayCard() {
   const handleAssignRole = async (role: ModelTaskRole, value: string) => {
     try {
       const next = await apiPatch<GatewayApiResponse>("/api/ai/providers", {
-        roleAssignments: { [role]: value || null },
+        roleAssignments: { [role]: decodeRoleValue(value) },
       });
       setState(next);
       notifyDataChanged("providers");
@@ -985,7 +1006,7 @@ export function MultiProviderGatewayCard() {
               <label key={role} className="flex items-center justify-between gap-2 text-[11px]">
                 <span className="shrink-0 text-ink-3">{tr(label)}</span>
                 <select
-                  value={state?.roleAssignments?.[role] ?? ""}
+                  value={currentRoleValue(state?.roleAssignments?.[role])}
                   onChange={(e) => void handleAssignRole(role, e.target.value)}
                   className="min-w-0 flex-1 rounded border border-line bg-surface px-2 py-1 text-[11px] text-ink"
                 >
@@ -993,14 +1014,26 @@ export function MultiProviderGatewayCard() {
                   {profiles
                     .filter((p) => p.enabled)
                     .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({p.model})
-                      </option>
+                      <optgroup key={p.id} label={p.name}>
+                        <option value={p.id}>
+                          {p.name} / {p.model}
+                        </option>
+                        {(p.models ?? [])
+                          .filter((m) => m !== p.model)
+                          .map((m) => (
+                            <option key={`${p.id}::${m}`} value={encodeRoleValue(p.id, m)}>
+                              {p.name} / {m}
+                            </option>
+                          ))}
+                      </optgroup>
                     ))}
                 </select>
               </label>
             ))}
           </div>
+          <p className="text-[10.5px] text-ink-4">
+            {tr("可给同一服务商下的不同套餐模型分别指派任务；写作助手底部手动选择的模型优先于分流路由。")}
+          </p>
         </div>
       ) : null}
     </Card>

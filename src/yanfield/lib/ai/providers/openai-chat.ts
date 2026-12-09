@@ -91,6 +91,39 @@ async function* readSseJson(
   }
 }
 
+/** 上游是否在抱怨 reasoning_effort 取值不在允许枚举内。 */
+export function isReasoningEffortEnumError(text: string): boolean {
+  return /reasoning_effort/i.test(text) && /must be one of|is not one of|invalid.*value|unsupported/i.test(text);
+}
+
+/** 从上游报错里提取允许的枚举值，例如 `must be one of: 'low', 'high', 'max'`。 */
+export function extractAllowedReasoningEfforts(text: string): string[] {
+  const match = text.match(/must be one of\s*:?\s*((?:['"`][a-z0-9_.-]+['"`]\s*,?\s*)+)/i);
+  if (!match) return [];
+  const values = [...match[1].matchAll(/['"`]([a-z0-9_.-]+)['"`]/gi)].map((m) => m[1].toLowerCase());
+  return [...new Set(values)];
+}
+
+/**
+ * 把当前档位的 effort 映射到上游允许值：优先保守降级（向低找最近值），
+ * 没有更低值时再向上找；allowed 为空或无法映射时返回 null（调用方省略该参数兜底）。
+ */
+export function mapReasoningEffort(current: string, allowed: readonly string[]): string | null {
+  if (!allowed.length) return null;
+  const normalized = current.toLowerCase();
+  if (allowed.includes(normalized)) return normalized;
+  const order = ["off", "minimal", "low", "medium", "high", "max"];
+  const currentIndex = order.indexOf(normalized);
+  if (currentIndex < 0) return allowed[0] ?? null;
+  for (let index = currentIndex - 1; index >= 0; index -= 1) {
+    if (allowed.includes(order[index])) return order[index];
+  }
+  for (let index = currentIndex + 1; index < order.length; index += 1) {
+    if (allowed.includes(order[index])) return order[index];
+  }
+  return allowed[0] ?? null;
+}
+
 export const openAiChatAdapter: ProviderAdapter = {
   protocol: "openai_chat",
 
@@ -111,70 +144,89 @@ export const openAiChatAdapter: ProviderAdapter = {
     };
     if (creds.apiKey.trim()) headers.Authorization = `Bearer ${creds.apiKey.trim()}`;
 
-    const body: Record<string, unknown> = {
-      model: creds.profile.model,
-      messages: buildMessages(request),
-      stream: true,
-      stream_options: { include_usage: true },
-      max_tokens: request.maxOutputTokens ?? creds.profile.maxOutputTokens,
-    };
-    const temp = request.temperature ?? creds.profile.temperature;
-    if (typeof temp === "number" && Number.isFinite(temp)) body.temperature = temp;
+    const baseEffort = request.reasoningEffort ?? creds.profile.reasoningEffort;
+    const effortCapable = Boolean(baseEffort && baseEffort !== "off" && creds.profile.capabilities.reasoning);
+    // undefined = 用档位默认值；string = 覆盖为映射后的合法值；null = 省略该参数兜底
+    let effortOverride: string | null | undefined = undefined;
+    let res!: Response;
+    let errText = "";
 
-    const effort = request.reasoningEffort ?? creds.profile.reasoningEffort;
-    if (effort && effort !== "off" && creds.profile.capabilities.reasoning) {
-      body.reasoning_effort = effort;
-    }
-
-    if (request.responseFormat?.type === "json_schema" && request.responseFormat.jsonSchema) {
-      body.response_format = {
-        type: "json_schema",
-        json_schema: {
-          name: request.responseFormat.schemaName || "structured_output",
-          strict: true,
-          schema: request.responseFormat.jsonSchema,
-        },
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const body: Record<string, unknown> = {
+        model: creds.profile.model,
+        messages: buildMessages(request),
+        stream: true,
+        stream_options: { include_usage: true },
+        max_tokens: request.maxOutputTokens ?? creds.profile.maxOutputTokens,
       };
-    } else if (request.responseFormat?.type === "json_object") {
-      body.response_format = { type: "json_object" };
-    }
+      const temp = request.temperature ?? creds.profile.temperature;
+      if (typeof temp === "number" && Number.isFinite(temp)) body.temperature = temp;
 
-    if (request.tools?.length && request.toolChoice !== "none") {
-      body.tools = request.tools.map((t) => ({
-        type: "function",
-        function: {
-          name: t.name,
-          description: t.description,
-          parameters: t.parameters,
-        },
-      }));
-      if (request.toolChoice && typeof request.toolChoice === "object") {
-        body.tool_choice = { type: "function", function: { name: request.toolChoice.name } };
-      } else {
-        body.tool_choice = request.toolChoice ?? "auto";
+      if (effortCapable) {
+        const effort = effortOverride === undefined ? baseEffort : effortOverride;
+        if (effort && effort !== "off") body.reasoning_effort = effort;
       }
-    }
 
-    let res: Response;
-    try {
-      res = await fetch(endpoint, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(body),
-        signal: request.signal,
-        redirect: "error",
-      });
-    } catch (error) {
-      throw new ProviderGatewayError(
-        "UPSTREAM_NETWORK_ERROR",
-        formatProviderConnectionError(error, creds.apiKey, endpoint),
-        502,
-        { retryable: true },
-      );
-    }
+      if (request.responseFormat?.type === "json_schema" && request.responseFormat.jsonSchema) {
+        body.response_format = {
+          type: "json_schema",
+          json_schema: {
+            name: request.responseFormat.schemaName || "structured_output",
+            strict: true,
+            schema: request.responseFormat.jsonSchema,
+          },
+        };
+      } else if (request.responseFormat?.type === "json_object") {
+        body.response_format = { type: "json_object" };
+      }
 
-    if (!res.ok) {
-      const errText = sanitizeProviderError(await res.text().catch(() => ""), creds.apiKey);
+      if (request.tools?.length && request.toolChoice !== "none") {
+        body.tools = request.tools.map((t) => ({
+          type: "function",
+          function: {
+            name: t.name,
+            description: t.description,
+            parameters: t.parameters,
+          },
+        }));
+        if (request.toolChoice && typeof request.toolChoice === "object") {
+          body.tool_choice = { type: "function", function: { name: request.toolChoice.name } };
+        } else {
+          body.tool_choice = request.toolChoice ?? "auto";
+        }
+      }
+
+      try {
+        res = await fetch(endpoint, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+          signal: request.signal,
+          redirect: "error",
+        });
+      } catch (error) {
+        throw new ProviderGatewayError(
+          "UPSTREAM_NETWORK_ERROR",
+          formatProviderConnectionError(error, creds.apiKey, endpoint),
+          502,
+          { retryable: true },
+        );
+      }
+
+      if (res.ok) break;
+
+      errText = sanitizeProviderError(await res.text().catch(() => ""), creds.apiKey);
+      const sentEffort = body.reasoning_effort;
+      // 上游拒绝 reasoning_effort 枚举：先按报错里的允许值映射重发一次，仍被拒则省略该参数兜底
+      if (res.status === 400 && typeof sentEffort === "string" && isReasoningEffortEnumError(errText)) {
+        if (attempt === 0) {
+          effortOverride = mapReasoningEffort(sentEffort, extractAllowedReasoningEfforts(errText));
+          continue;
+        }
+        effortOverride = null;
+        continue;
+      }
+
       throw new ProviderGatewayError(
         res.status === 400 ? "UPSTREAM_BAD_REQUEST" : `UPSTREAM_HTTP_${res.status}`,
         `OpenAI Chat 上游返回 ${res.status}: ${errText || res.statusText}`,

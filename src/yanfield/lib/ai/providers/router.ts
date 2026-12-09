@@ -9,6 +9,7 @@ import { openAiResponsesAdapter } from "./openai-responses";
 import { ProviderGatewayError, stripThinkTags } from "./security";
 import { getAiProfilesState, getProfileCredentials } from "./store";
 import { streamWithToolFallback } from "./tool-fallback";
+import { parseRoleAssignment, type RoleAssignmentValue } from "./types";
 import type {
   ModelProfile,
   ModelProtocol,
@@ -44,9 +45,21 @@ function isUsableCredentials(creds: ResolvedProfileCredentials | null): creds is
   return creds.apiKey.trim().length > 0;
 }
 
+/** 角色级回退链：audit(逻辑审计/诊断) -> utility -> extraction；rewrite(局部改写/润色) -> writing。 */
+const ROLE_FALLBACK_CHAIN: Partial<Record<ModelTaskRole, ModelTaskRole[]>> = {
+  audit: ["utility", "extraction"],
+  utility: ["extraction"],
+  rewrite: ["writing"],
+};
+
+/** 解析路由赋值：兼容旧版纯 profileId 字符串与新版 { profileId, model? } 对象（实现见 types.ts，前后端共享）。 */
+export { parseRoleAssignment } from "./types";
+
 /**
  * 按任务角色解析目标模型档位：
- * explicitProfileId -> roleAssignments[role] -> defaultProfileId -> 首个可用启用档位。
+ * explicitProfileId（手动选择，优先级最高且不带 model 覆盖）-> roleAssignments[role] -> 角色回退链
+ * -> defaultProfileId -> 首个可用启用档位。
+ * 路由赋值若带 model，则在命中档位上覆盖具体模型（同一服务商下按功能分流不同套餐模型）。
  * 若无可用档位（例如未配置任何 Key 且未配 Ollama），返回 null 供调用方回退离线 Demo。
  */
 export function resolveProfileForRole(
@@ -54,27 +67,26 @@ export function resolveProfileForRole(
   explicitProfileId?: string | null,
 ): ResolvedProfileCredentials | null {
   const state = getAiProfilesState();
-  const candidates: string[] = [];
-  if (explicitProfileId) candidates.push(explicitProfileId);
-  const roleAssigned = state.roleAssignments[role];
-  if (roleAssigned) candidates.push(roleAssigned);
-  // 角色级回退链：utility(卷归档/辅助) -> extraction；rewrite(局部改写/润色) -> writing
-  if (role === "utility" && state.roleAssignments.extraction) {
-    candidates.push(state.roleAssignments.extraction);
-  } else if (role === "rewrite" && state.roleAssignments.writing) {
-    candidates.push(state.roleAssignments.writing);
+  const candidates: Array<{ id: string; model?: string }> = [];
+  if (explicitProfileId) candidates.push({ id: explicitProfileId });
+  for (const target of [role, ...(ROLE_FALLBACK_CHAIN[role] ?? [])]) {
+    const assigned = parseRoleAssignment(state.roleAssignments[target]);
+    if (assigned) candidates.push({ id: assigned.profileId, model: assigned.model });
   }
-  if (state.defaultProfileId) candidates.push(state.defaultProfileId);
+  if (state.defaultProfileId) candidates.push({ id: state.defaultProfileId });
   for (const p of state.profiles) {
-    if (p.enabled) candidates.push(p.id);
+    if (p.enabled) candidates.push({ id: p.id });
   }
 
   const seen = new Set<string>();
-  for (const id of candidates) {
-    if (seen.has(id)) continue;
-    seen.add(id);
-    const creds = getProfileCredentials(id);
-    if (isUsableCredentials(creds)) return creds;
+  for (const candidate of candidates) {
+    const key = `${candidate.id}::${candidate.model ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const creds = getProfileCredentials(candidate.id);
+    if (!isUsableCredentials(creds)) continue;
+    if (!candidate.model || candidate.model === creds.profile.model) return creds;
+    return { ...creds, profile: { ...creds.profile, model: candidate.model } };
   }
   return null;
 }

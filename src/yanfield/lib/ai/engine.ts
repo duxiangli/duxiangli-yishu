@@ -55,6 +55,8 @@ import {
   type ArchivePayload,
 } from "@/lib/ai/archive-extract";
 import { ApiError } from "@/lib/api-utils";
+import { resolveProfileForRole } from "@/lib/ai/providers/router";
+import { getAiProfilesState } from "@/lib/ai/providers/store";
 import { hasBookMemoryDb } from "@/lib/memory/db";
 import { estimateTokens, uid } from "@/lib/ui/cn";
 import { appendTaskConstraint, resolveTaskAuthorText } from "@/lib/ai/assist-brief";
@@ -88,10 +90,74 @@ export interface ResolvedTarget {
   thinkingLevel?: ThinkingLevel;
 }
 
+type BridgeOutcome =
+  | { target: ResolvedTarget }
+  | { reason: "no-profile" }
+  | { reason: "no-credentials"; profileName: string }
+  | { reason: "unsupported-protocol"; profileName: string; protocol: string };
+
+/**
+ * 旧 Provider 列表为空时，桥接「设置 → 模型服务」的新档位体系（含按任务分流的 model 覆盖）。
+ * 旧抽象只支持 OpenAI 兼容接口，因此仅桥接 openai_chat / openai_responses；
+ * 其余情况返回明确原因，由调用方给出准确提示，不再一律误报「还没有可用的 AI 模型」。
+ */
+function bridgeTargetFromProfiles(role: "chat" | "prose"): BridgeOutcome {
+  const state = getAiProfilesState();
+  const enabledProfiles = state.profiles.filter((profile) => profile.enabled);
+  if (!enabledProfiles.length) return { reason: "no-profile" };
+
+  let creds: ReturnType<typeof resolveProfileForRole> = null;
+  try {
+    creds = resolveProfileForRole("writing");
+  } catch {
+    return { reason: "no-credentials", profileName: enabledProfiles[0].name };
+  }
+  if (!creds) return { reason: "no-credentials", profileName: enabledProfiles[0].name };
+
+  const profile = creds.profile;
+  if (profile.protocol !== "openai_chat" && profile.protocol !== "openai_responses") {
+    return { reason: "unsupported-protocol", profileName: profile.name, protocol: profile.protocol };
+  }
+  const modelIds = [...new Set([profile.model, ...(profile.models ?? [])].filter(Boolean))];
+  if (!modelIds.length) return { reason: "no-credentials", profileName: profile.name };
+  const now = new Date().toISOString();
+  const provider: ProviderConfig = {
+    id: profile.id,
+    name: profile.name,
+    kind: "deepseek",
+    baseUrl: profile.baseUrl,
+    apiKey: creds.apiKey,
+    models: modelIds.map((id) => ({
+      id,
+      label: id,
+      contextWindow: profile.contextWindow,
+      maxOutputTokens: profile.maxOutputTokens,
+    })),
+    enabled: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+  return { target: { provider, model: profile.model, role } };
+}
+
 export function resolveTarget(role: "chat" | "prose"): ResolvedTarget {
   const settings = getSettings();
   const enabled = listProviders().filter((provider) => provider.enabled);
   if (enabled.length === 0) {
+    const bridged = bridgeTargetFromProfiles(role);
+    if ("target" in bridged) return bridged.target;
+    if (bridged.reason === "unsupported-protocol") {
+      throw new ApiError(
+        `模型档位「${bridged.profileName}」使用 ${bridged.protocol} 协议，旧版定点任务通道（大纲 / 续写 / 润色等）暂不支持该协议；请为这些任务改用 OpenAI 兼容接口的档位，或在写作助手中使用该档位。`,
+        400,
+      );
+    }
+    if (bridged.reason === "no-credentials") {
+      throw new ApiError(
+        `模型档位「${bridged.profileName}」已启用，但没有可用的 API Key（或当前无法解密已保存凭据）；请到「设置 → 模型服务」重新填入并保存。`,
+        400,
+      );
+    }
     throw new ApiError("还没有可用的 AI 模型：请到「设置 → 模型服务」添加并启用模型档位，或启用离线演示模式。", 400);
   }
   // 对话和写作共用一个默认模型，存在 chat；prose 只是同一份拷贝。

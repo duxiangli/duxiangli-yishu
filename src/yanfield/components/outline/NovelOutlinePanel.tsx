@@ -7,8 +7,18 @@
 import * as React from "react";
 import { ArrowDown, ArrowUp, BookOpen, GitBranch, Plus, Sparkles, Trash2 } from "lucide-react";
 import { Badge, Button, IconButton, Input, useToast } from "@/components/ui/kit";
-import { apiPatch, notifyDataChanged } from "@/lib/client/api";
+import { apiPatch, notifyDataChanged, useApi } from "@/lib/client/api";
 import type { NovelOutline } from "@/lib/types";
+import { diagnoseAiError } from "@/lib/ai/error-diagnosis";
+import { mergeCharacterArcs, parseCharacterArcs } from "@/lib/outline/character-arcs";
+import {
+  buildReverseOutlineContext,
+  hasExistingOutlineContent,
+  hasReverseSource,
+  mergeReverseOutline,
+  parseReverseOutline,
+  type ReverseOutlineSource,
+} from "@/lib/outline/reverse-outline";
 import { AiAssistSheet } from "./ai-assist";
 import {
   AiTextField,
@@ -80,7 +90,32 @@ export function NovelOutlinePanel({
   const [draft, setDraft] = React.useState<OutlineDraft | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [aiOpen, setAiOpen] = React.useState(false);
+  const [arcAiOpen, setArcAiOpen] = React.useState(false);
+  const [reverseAiOpen, setReverseAiOpen] = React.useState(false);
+  const [aiErrorRaw, setAiErrorRaw] = React.useState("");
   const dirtyRef = React.useRef(false);
+
+  // 反推材料：只在面板打开时拉取，用于判断是否展示「从已有正文反推总纲」入口
+  const reverseApi = useApi<ReverseOutlineSource & { hasSource?: boolean }>(
+    `/api/outlines/novel/${novelId}/reverse-source`,
+  );
+  const reverseSource = reverseApi.data ?? null;
+  const canReverse = Boolean(reverseSource && (reverseSource.hasSource ?? hasReverseSource(reverseSource)));
+  const hasExisting = hasExistingOutlineContent({
+    existingOutline: draft
+      ? {
+          premise: draft.premise,
+          theme: draft.theme,
+          tone: draft.tone,
+          mainPlot: draft.mainPlot,
+          ending: draft.ending,
+          subplots: draft.subplots,
+          characterArcs: draft.characterArcs,
+          worldRules: draft.worldRules,
+        }
+      : null,
+  });
+  const aiDiagnosis = aiErrorRaw ? diagnoseAiError(aiErrorRaw) : null;
 
   const baseline = React.useMemo(() => (outline ? toDraft(outline) : null), [outline]);
 
@@ -127,26 +162,114 @@ export function NovelOutlinePanel({
     if (TEXT_KEYS.includes(target as OutlineTextKey)) update(target as OutlineTextKey, text);
   };
 
+  /** 人物弧光 AI 补充：结构化解析 + 按角色名去重合并，绝不覆盖作者已写的非空弧光。 */
+  const handleArcAdopt = (text: string) => {
+    if (!draft) return;
+    const incoming = parseCharacterArcs(text);
+    if (!incoming.length) {
+      toast({ title: tr("未解析出「角色 + 变化弧光」条目"), description: tr("请让模型按「角色：变化」每行一条输出。"), tone: "error" });
+      return;
+    }
+    const merged = mergeCharacterArcs(draft.characterArcs, incoming);
+    update("characterArcs", merged.arcs);
+    toast({
+      title: tr("已补充人物弧光"),
+      description: tr("新增 {added} 条，补全 {filled} 条，已保留手写 {skipped} 条", {
+        added: merged.added,
+        filled: merged.filled,
+        skipped: merged.skipped,
+      }),
+      tone: "success",
+    });
+  };
+
+  /** 从已有正文反推总纲：仅补空栏，已有手写设定一律保留。 */
+  const handleReverseAdopt = (text: string) => {
+    if (!draft) return;
+    const parsed = parseReverseOutline(text);
+    const merged = mergeReverseOutline(
+      {
+        premise: draft.premise,
+        theme: draft.theme,
+        tone: draft.tone,
+        mainPlot: draft.mainPlot,
+        ending: draft.ending,
+        subplots: draft.subplots,
+        characterArcs: draft.characterArcs,
+        worldRules: draft.worldRules,
+      },
+      parsed,
+    );
+    const next = merged.draft;
+    update("premise", next.premise ?? draft.premise);
+    update("theme", next.theme ?? draft.theme);
+    update("tone", next.tone ?? draft.tone);
+    update("mainPlot", next.mainPlot ?? draft.mainPlot);
+    update("ending", next.ending ?? draft.ending);
+    update("subplots", next.subplots ?? draft.subplots);
+    update("characterArcs", next.characterArcs ?? draft.characterArcs);
+    update("worldRules", next.worldRules ?? draft.worldRules);
+    toast({
+      title: tr("已按已有正文反推总纲"),
+      description: merged.filled.length
+        ? tr("已补 {count} 栏；已保留手写 {kept} 栏", { count: merged.filled.length, kept: merged.skipped.length })
+        : tr("模型未返回可补的空栏内容"),
+      tone: merged.filled.length ? "success" : "error",
+    });
+  };
+
   return (
     <PanelCard
       title={tr("总纲")}
       icon={<BookOpen className="size-4" />}
       description={tr("小说级：一句话、主线、主题与结局方向")}
       actions={
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-7 px-2 text-[12px] text-accent hover:bg-accent-soft"
-          icon={<Sparkles className="size-3.5" />}
-          disabled={!draft}
-          onClick={() => setAiOpen(true)}
-        >
-          {tr("AI 生成")}
-        </Button>
+        <div className="flex items-center gap-1">
+          {canReverse ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-[12px] text-accent hover:bg-accent-soft"
+              icon={<Sparkles className="size-3.5" />}
+              disabled={!draft}
+              onClick={() => setReverseAiOpen(true)}
+            >
+              {tr("从已有正文反推总纲")}
+            </Button>
+          ) : null}
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-[12px] text-accent hover:bg-accent-soft"
+            icon={<Sparkles className="size-3.5" />}
+            disabled={!draft}
+            onClick={() => setAiOpen(true)}
+          >
+            {tr("AI 生成")}
+          </Button>
+        </div>
       }
-      footer={draft ? <SaveBar dirty={dirty} saving={saving} onSave={save} hint={tr("AI 写作会读取总纲")} /> : null}
+      footer={draft ? <SaveBar dirty={dirty} saving={saving} onSave={save} hint={tr("AI 写作、诊断与改稿均会读取总纲")} /> : null}
     >
       {error && !outline ? <InlineError message={error} onRetry={onRetry} /> : null}
+
+      {aiDiagnosis ? (
+        <div role="alert" className="mb-3 overflow-x-hidden rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] leading-relaxed text-danger">
+          <p className="break-all whitespace-pre-wrap font-medium">{tr(aiDiagnosis.title)}</p>
+          <p className="mt-1 break-all whitespace-pre-wrap text-ink-2">{tr(aiDiagnosis.detail)}</p>
+          <p className="mt-1 break-all whitespace-pre-wrap text-ink-3">{tr(aiDiagnosis.action)}</p>
+          <details className="mt-1.5">
+            <summary className="cursor-pointer text-[11px] text-ink-4">{tr("查看原始技术详情")}</summary>
+            <pre className="mt-1 max-h-40 overflow-auto overflow-x-hidden whitespace-pre-wrap break-all rounded bg-surface-2 p-2 text-[11px] text-ink-3">{aiDiagnosis.raw}</pre>
+          </details>
+        </div>
+      ) : null}
+
+      {canReverse && hasExisting ? (
+        <p className="mb-3 rounded-md border border-gold/30 bg-gold-soft/40 px-3 py-1.5 text-[11.5px] text-ink-2">
+          {tr("总纲已有内容：反推只会补空栏，不会覆盖你手写的设定。")}
+        </p>
+      ) : null}
 
       {!draft ? (
         loading ? (
@@ -308,6 +431,15 @@ export function NovelOutlinePanel({
               >
                 {tr("添加人物弧光")}
               </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-accent hover:bg-accent-soft"
+                icon={<Sparkles className="size-3.5" />}
+                onClick={() => setArcAiOpen(true)}
+              >
+                {tr("AI 补充")}
+              </Button>
             </div>
           </div>
 
@@ -339,6 +471,44 @@ export function NovelOutlinePanel({
         instruction="请根据本书已有信息（标题、类型、简介、角色与设定），为下面选中的总纲字段写一段可直接使用的成稿，约 120–200 字；具体、克制、避免空话套话。"
         targets={AI_TARGETS.map((item) => ({ ...item, label: tr(item.label) }))}
         onAdopt={handleAiAdopt}
+        onError={(raw) => setAiErrorRaw(raw)}
+      />
+
+      <AiAssistSheet
+        open={arcAiOpen}
+        onClose={() => setArcAiOpen(false)}
+        title={tr("AI 补充 · {field}", { field: tr("人物弧光") })}
+        feature="outline-novel"
+        novelId={novelId}
+        instruction="请读取本书已有角色档案、章节摘要与总纲已有内容，为「人物弧光」补充若干条「角色：变化弧光」。每行一条，格式为「角色名：从…变成…」，不要编号，不要解释，不要重复已有角色。"
+        targets={[{ value: "append", label: tr("人物弧光") }]}
+        onAdopt={(text) => handleArcAdopt(text)}
+        onError={(raw) => setAiErrorRaw(raw)}
+      />
+
+      <AiAssistSheet
+        open={reverseAiOpen}
+        onClose={() => setReverseAiOpen(false)}
+        title={tr("从已有正文反推总纲")}
+        feature="outline-novel"
+        novelId={novelId}
+        instruction={[
+          "请严格基于下方已写出的真实材料，归纳反推本书总纲，严禁脱离已写内容白纸瞎编。",
+          "必须完整输出以下 9 栏，每栏一行标题加内容，不要解释：",
+          "一句话故事：…",
+          "主题：…",
+          "基调：…",
+          "主线：…",
+          "结局方向：…",
+          "支线：每行一条",
+          "人物弧光：每行一条，格式「角色：从…变成…」",
+          "世界硬规则：每行一条",
+          "",
+          buildReverseOutlineContext(reverseSource),
+        ].join("\n")}
+        targets={[{ value: "all", label: tr("全部 9 栏（仅补空栏）") }]}
+        onAdopt={(text) => handleReverseAdopt(text)}
+        onError={(raw) => setAiErrorRaw(raw)}
       />
     </PanelCard>
   );
