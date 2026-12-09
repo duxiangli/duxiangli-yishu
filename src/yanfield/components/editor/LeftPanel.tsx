@@ -10,11 +10,11 @@ import { ChapterTree, type ChapterMemoryStateMap } from "./ChapterTree";
 import { CodexPanel } from "./CodexPanel";
 import { OutlineInlinePanel } from "./OutlineInlinePanel";
 import { NarrativeWorkbenchPanel } from "@/components/narrative/NarrativeWorkbenchPanel";
-import { MemePanel } from "./MemePanel";
+import { MemeLibraryPanel } from "./MemeLibraryPanel";
 import { useT } from "@/lib/i18n";
 import type { AppSettings } from "@/lib/types";
 
-/** 左栏页签：目录 / 章纲 / 设定 / 档案 / 叙事；热梗模块开启时追加「热梗」。 */
+/** 左栏页签：目录 / 章纲 / 设定 / 档案 / 叙事；梗库模块开启时追加「梗库」。 */
 export type EditorLeftTab = EditorTab | "codex" | "relations" | "memes";
 
 function isEditorLeftTab(value: unknown): value is EditorLeftTab {
@@ -70,7 +70,7 @@ export const LeftPanel = React.memo(function LeftPanel({
     { value: "codex", label: tr("设定"), icon: <BookOpen className="size-3.5" /> },
     { value: "archives", label: tr("档案"), icon: <Archive className="size-3.5" /> },
     { value: "relations", label: tr("叙事"), icon: <Network className="size-3.5" /> },
-    ...(memeEnabled ? [{ value: "memes", label: tr("热梗"), icon: <Sparkles className="size-3.5" /> }] : []),
+    ...(memeEnabled ? [{ value: "memes", label: tr("梗库"), icon: <Sparkles className="size-3.5" /> }] : []),
   ];
 
   return (
@@ -143,7 +143,7 @@ export const LeftPanel = React.memo(function LeftPanel({
         ) : null}
         {memeEnabled && visited.has("memes") ? (
           <div className={tab === "memes" ? "h-full min-h-0" : "hidden"}>
-            <MemePanel novelId={novelId} chapterId={currentChapterId} config={memeConfig} onInserted={onMemeInserted} />
+            <MemeLibraryPanel novelId={novelId} chapterId={currentChapterId} enabled={memeEnabled} />
           </div>
         ) : null}
       </div>

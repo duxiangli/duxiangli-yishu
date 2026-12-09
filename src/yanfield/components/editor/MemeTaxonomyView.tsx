@@ -219,7 +219,8 @@ export function MemeTaxonomyDetail({
   const row = (label: string, value: React.ReactNode) => (
     <div className="flex min-w-0 gap-2 text-[10.5px] leading-relaxed">
       <span className="shrink-0 text-ink-4">{label}</span>
-      <span className="min-w-0 break-words text-ink-2">{value}</span>
+      {/* 传播路径可能带换行（内置技法种子的「传播路径」+「写法要领」同列），必须保留换行可读 */}
+      <span className="min-w-0 whitespace-pre-line break-words text-ink-2">{value}</span>
     </div>
   );
   return (

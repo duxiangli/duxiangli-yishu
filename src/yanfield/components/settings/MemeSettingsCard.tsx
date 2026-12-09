@@ -26,17 +26,17 @@ export function MemeSettingsCard({ settings, update }: { settings: AppSettings; 
     <Card className="p-4">
       <h3 className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
         <Sparkles className="size-3.5 text-ink-3" aria-hidden />
-        {tr("热梗库")}
+        {tr("梗库")}
       </h3>
       <p className="mt-1.5 text-[12px] leading-6 text-ink-2">
-        {tr("默认关闭。开启后可在写作台左栏管理全局与单书热梗，并把选中热梗交给 AI 自然化用；不会在后台抓取任何热搜或外部梗。")}
+        {tr("默认关闭。开启后可在写作台左栏维护「本书梗库」与「通用技法库」，并把选中的梗交给 AI 自然化用；新闻与热搜抓取已永久下线，不会再向词库灌入任何外部热点。")}
       </p>
       <div className="mt-3 flex items-center justify-between gap-3 rounded-md border border-line bg-surface-2/40 px-3 py-2">
         <div className="min-w-0">
-          <p className="text-[12px] font-medium text-ink">{tr("启用热梗模块")}</p>
+          <p className="text-[12px] font-medium text-ink">{tr("启用梗库模块")}</p>
           <p className="mt-0.5 text-[10.5px] text-ink-3">{tr("关闭时写作台入口与 AI 注入全部隐藏，已有数据保留。")}</p>
         </div>
-        <Switch checked={memes.enabled} aria-label={tr("启用热梗模块")} onChange={(enabled) => patch({ enabled })} />
+        <Switch checked={memes.enabled} aria-label={tr("启用梗库模块")} onChange={(enabled) => patch({ enabled })} />
       </div>
       {memes.enabled ? (
         <div className="mt-3 grid gap-3 @min-[560px]/context:grid-cols-2">

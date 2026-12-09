@@ -255,6 +255,7 @@ export function SelectionToolbar({
     },
   });
 
+  /** 存为本书土著梗：scope=book、source_kind=argot、发酵阶段直接记为已埋设，并顺手写入首条出场轨迹。 */
   const collectAsMeme = () => {
     const text = currentText().trim();
     if (!text || !chapterId || !novelId) return;
@@ -262,13 +263,50 @@ export function SelectionToolbar({
       novelId,
       chapterId,
       phrase: text,
-      category: "正文划词",
+      category: "本书土著梗",
       source: "正文划词",
-    }).then((meme) => {
-      toast({ title: tr("已收为热梗"), description: (meme as { phrase?: string }).phrase, tone: "success" });
+      taxonomy: { sourceKind: "argot", fermentationStage: "seeded" },
+    }).then(async (meme) => {
+      const created = meme as { id?: string; phrase?: string };
+      // 顺手记入首条出场轨迹：把当前章节与摘录作为场景摘要，形成可回调的发酵锚点
+      if (created.id) {
+        await apiPost(`/api/memes/${created.id}/occurrences`, {
+          novelId,
+          chapterId,
+          sceneSummary: text.slice(0, 120),
+          anchorDetail: text.slice(0, 60),
+        }).catch(() => undefined);
+      }
+      toast({ title: tr("已存为本书土著梗"), description: created.phrase, tone: "success" });
     }).catch((error: unknown) => {
-      toast({ title: tr("收为热梗失败"), description: error instanceof Error ? error.message : tr("请稍后重试"), tone: "error" });
+      toast({ title: tr("存为本书土著梗失败"), description: error instanceof Error ? error.message : tr("请稍后重试"), tone: "error" });
     });
+    setMoreOpen(false);
+  };
+
+  /** 记为已有梗回调：选择本书已有词条后写入一条出场轨迹（自动带当前章节与摘录）。 */
+  const recordAsCallback = () => {
+    const text = currentText().trim();
+    if (!text || !chapterId || !novelId) return;
+    void apiGet<{ items: Array<{ id: string; phrase: string }> }>(`/api/memes?novelId=${encodeURIComponent(novelId)}`)
+      .then(async (list) => {
+        const candidates = (list.items ?? []).filter((item) => text.includes(item.phrase) || item.phrase.includes(text));
+        const target = candidates[0];
+        if (!target) {
+          toast({ title: tr("没有匹配的已有梗"), description: tr("先在梗库新建该词条，或改用「存为本书土著梗」。"), tone: "error" });
+          return;
+        }
+        await apiPost(`/api/memes/${target.id}/occurrences`, {
+          novelId,
+          chapterId,
+          sceneSummary: text.slice(0, 120),
+          anchorDetail: text.slice(0, 60),
+        });
+        toast({ title: tr("已记为「{phrase}」的回调", { phrase: target.phrase }), tone: "success" });
+      })
+      .catch((error: unknown) => {
+        toast({ title: tr("记录回调失败"), description: error instanceof Error ? error.message : tr("请稍后重试"), tone: "error" });
+      });
     setMoreOpen(false);
   };
 
@@ -384,8 +422,8 @@ export function SelectionToolbar({
           <button
             type="button"
             className={cn(ACTION_CLASS, "touch-manipulation text-accent")}
-            title={tr("收为热梗")}
-            aria-label={tr("收为热梗")}
+            title={tr("存为本书土著梗")}
+            aria-label={tr("存为本书土著梗")}
             {...bind(collectAsMeme)}
           >
             <Sparkles className="size-3.5" aria-hidden />
@@ -436,7 +474,10 @@ export function SelectionToolbar({
                 <BookmarkPlus className="size-3.5" aria-hidden />{tr("收藏为金句")}
               </button>
               <button type="button" role="menuitem" className="flex min-h-10 w-full items-center gap-2 rounded-sm px-2.5 text-left text-[12px] text-accent hover:bg-surface-2" onClick={collectAsMeme}>
-                <Sparkles className="size-3.5" aria-hidden />{tr("收为热梗")}
+                <Sparkles className="size-3.5" aria-hidden />{tr("存为本书土著梗")}
+              </button>
+              <button type="button" role="menuitem" className="flex min-h-10 w-full items-center gap-2 rounded-sm px-2.5 text-left text-[12px] text-accent hover:bg-surface-2" onClick={recordAsCallback}>
+                <Sparkles className="size-3.5" aria-hidden />{tr("记为已有梗回调")}
               </button>
               {characterCandidates.length > 0 ? (
                 <button

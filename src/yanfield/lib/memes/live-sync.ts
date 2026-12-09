@@ -132,7 +132,8 @@ function readState(): MemeLiveSyncStateFile {
     return {
       version: 1,
       config: {
-        enabled: parsed.config?.enabled === true,
+        // 梗库已去热点化：实时抓取永久关闭，忽略历史状态文件里的 enabled=true（迁移态强制关闭）
+        enabled: false,
         syncIntervalMinutes: clampInt(parsed.config?.syncIntervalMinutes ?? 60, 15, 1440),
         retentionDays: clampInt(parsed.config?.retentionDays ?? 7, 1, 90),
         archivePoolLimit: clampInt(parsed.config?.archivePoolLimit ?? DEFAULT_ARCHIVE_POOL_LIMIT, 100, 10000),
