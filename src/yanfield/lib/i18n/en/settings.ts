@@ -785,4 +785,6 @@ export const settings: Record<string, TranslateValue> = {
   "手动添加模型 id（支持逗号/换行批量粘贴），回车添加": "Add model ID(s) (comma/newline supported), press Enter",
   "请先填写接口地址（Base URL）后再拉取模型列表。": "Enter the endpoint Base URL before fetching models.",
   "填写 API Key 后即可拉取模型列表；本地推理端点（localhost / 127.0.0.1）可直接无 Key 拉取。": "Enter an API key to fetch models; local endpoints (localhost / 127.0.0.1) can fetch without a key.",
+  "梗库词典": "Meme dictionary",
+  "配置、调试与宽屏查词": "Configuration, debugging, and wide-screen lookup",
 }

@@ -11,8 +11,9 @@ export const dynamic = "force-dynamic"
  * CHIME 开源离线热梗词典（只读检索，零外网依赖）。
  *
  * 数据源：yuboxie/chime, MIT License（见 THIRD_PARTY_NOTICES.md）
- * 离线索引：src/yanfield/lib/memes/data/chime-clean.json（已过滤 profanity / offense）
- * 内存常驻懒加载，毫秒级返回；memes.enabled === false 时拒绝。
+ * 离线索引：src/yanfield/lib/memes/data/chime-clean.json（全量 1,458 条，敏感条目仅带轻量标记）
+ * - hideSensitive=1 时过滤 profanity/offense 条目（1,458 → 1,282），默认不过滤
+ * - 返回 totalAll / sensitiveCount / total / elapsedMs 供设置页调试展示
  */
 interface ChimeItem {
   phrase: string;
@@ -20,6 +21,8 @@ interface ChimeItem {
   origin: string;
   examples: string[];
   category: string;
+  profanity?: boolean;
+  offense?: boolean;
 }
 
 let cache: { items: ChimeItem[]; categories: string[] } | null = null;
@@ -39,14 +42,18 @@ export async function GET(request: Request) {
   if (!repo.getSettings().memes.enabled) {
     return NextResponse.json({ error: { code: "MEMES_DISABLED", message: "梗库模块未启用，无法检索离线词典。" } }, { status: 400 });
   }
+  const startedAt = Date.now();
   try {
     const { items, categories } = loadIndex();
     const q = (queryParam(request, "q") ?? "").trim().toLowerCase();
     const category = queryParam(request, "category") ?? "";
+    const hideSensitive = queryParam(request, "hideSensitive") === "1";
     const page = Math.max(1, Number(queryParam(request, "page") ?? 1) || 1);
     const pageSize = Math.min(50, Math.max(1, Number(queryParam(request, "pageSize") ?? 20) || 20));
 
-    const filtered = items.filter((item) => {
+    const sensitiveCount = items.filter((item) => item.profanity === true || item.offense === true).length;
+    const base = hideSensitive ? items.filter((item) => !(item.profanity === true || item.offense === true)) : items;
+    const filtered = base.filter((item) => {
       if (category && item.category !== category) return false;
       if (!q) return true;
       return `${item.phrase} ${item.meaning} ${item.origin}`.toLowerCase().includes(q);
@@ -55,10 +62,15 @@ export async function GET(request: Request) {
     return NextResponse.json({
       source: "CHIME热梗词典",
       notice: "yuboxie/chime, MIT License",
+      ready: true,
       categories,
+      totalAll: items.length,
+      sensitiveCount,
+      hideSensitive,
       total: filtered.length,
       page,
       pageSize,
+      elapsedMs: Date.now() - startedAt,
       items: filtered.slice(start, start + pageSize),
     });
   } catch (error) {

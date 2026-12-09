@@ -9,7 +9,7 @@
  * - 存量热搜噪音：命中时显示紧凑提示条，预检 → 二次确认 → 软删 → 可撤销。
  */
 import * as React from "react";
-import { Plus, Search, Sparkles, SlidersHorizontal } from "lucide-react";
+import { BookOpen, Plus, Search, Sparkles, SlidersHorizontal } from "lucide-react";
 import { Badge, Button, Input, Select, useToast } from "@/components/ui/kit";
 import { apiGet, apiPost } from "@/lib/client/api";
 import { useT } from "@/lib/i18n";
@@ -24,9 +24,10 @@ import {
   type MemeTaxonomyFilter,
 } from "@/lib/memes/taxonomy";
 import { MemeEditorDialog } from "./MemeEditorDialog";
+import { openSettingsDialog } from "@/components/settings/open";
 import { MemeTaxonomyBadges, MemeTaxonomyDetail, guardrailMessage } from "./MemeTaxonomyView";
 
-type LibraryView = "book" | "technique" | "dictionary";
+type LibraryView = "book" | "technique";
 
 interface NoisePreview {
   noiseCount: number;
@@ -45,33 +46,6 @@ interface TechniqueSeedView {
 }
 
 /** 梗吧词典单页词条（后端已解析）。 */
-interface Geng8ItemView {
-  phrase: string;
-  summary: string;
-  tags: string[];
-  year: string;
-  category: string;
-  sourceUrl: string;
-}
-
-interface ChimeItemView {
-  phrase: string;
-  meaning: string;
-  origin: string;
-  examples: string[];
-  category: string;
-}
-
-const CHIME_CATEGORIES = ["现象", "引用", "修辞", "谐音", "俗语", "缩写"];
-
-const GENG8_CATEGORY_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: "internet", label: "网络" },
-  { value: "work", label: "职场" },
-  { value: "emotion", label: "情感" },
-  { value: "daily", label: "日常" },
-  { value: "game", label: "游戏" },
-];
-
 const QUICK_CHIPS: Array<{ key: NonNullable<MemeTaxonomyFilter["quick"]>; label: string }> = [
   { key: "calibrate", label: "待校准" },
   { key: "recall", label: "待回收" },
@@ -111,127 +85,13 @@ export function MemeLibraryPanel({
   const [seedNote, setSeedNote] = React.useState("");
   const [seedBusy, setSeedBusy] = React.useState(false);
 
-  // 梗吧词典按需挑梗（仅用户主动浏览/翻页时请求单页，绝不自动灌库）
-  const [dictCategory, setDictCategory] = React.useState("internet");
-  const [dictPage, setDictPage] = React.useState(1);
-  const [dictItems, setDictItems] = React.useState<Geng8ItemView[]>([]);
-  const [dictBusy, setDictBusy] = React.useState(false);
-  const [dictError, setDictError] = React.useState("");
-  const [dictSource, setDictSource] = React.useState<"offline" | "online">("offline");
-  const [chimeCategory, setChimeCategory] = React.useState("");
-  const [chimeItems, setChimeItems] = React.useState<ChimeItemView[]>([]);
-  const [chimePage, setChimePage] = React.useState(1);
-  const [chimeTotal, setChimeTotal] = React.useState(0);
-  const [collectedPhrases, setCollectedPhrases] = React.useState<Set<string>>(new Set());
-
-  const loadDictionary = React.useCallback(async (page: number) => {
-    setDictBusy(true);
-    setDictError("");
-    try {
-      const data = await apiGet<{ items: Geng8ItemView[] }>(
-        `/api/memes/geng8?category=${encodeURIComponent(dictCategory)}&page=${page}`,
-      );
-      setDictItems(data.items ?? []);
-      setDictPage(page);
-      if (!(data.items ?? []).length) setDictError(tr("未解析到词条，可能是该分类暂无内容或站点结构变化。"));
-    } catch (error) {
-      setDictItems([]);
-      setDictError(error instanceof Error ? error.message : tr("读取梗吧词典失败，请稍后重试。"));
-    } finally {
-      setDictBusy(false);
-    }
-  }, [dictCategory, tr]);
 
   /** 收入梗库：幂等（按 phrase 去重），scope=global、source=梗吧词典、sourceKind=meme，不命中热搜噪音清理规则。 */
-  const handleCollectDictItem = async (item: Geng8ItemView) => {
-    try {
-      await apiPost("/api/memes", {
-        phrase: item.phrase,
-        category: "梗吧词典",
-        source: "梗吧词典",
-        tags: item.tags,
-        taxonomy: { sourceKind: "meme", vitalityTier: "T3", shellSwapReady: false },
-      });
-      setCollectedPhrases((prev) => new Set(prev).add(item.phrase));
-      toast({ title: tr("已收入梗库"), description: item.phrase, tone: "success" });
-      await load();
-    } catch (error) {
-      toast({ title: tr("收入梗库失败"), description: error instanceof Error ? error.message : String(error), tone: "error" });
-    }
-  };
 
   /** CHIME 离线词典检索（零外网依赖，内存常驻懒加载）。 */
-  const loadChime = React.useCallback(async (page: number) => {
-    setDictBusy(true);
-    setDictError("");
-    try {
-      const params = new URLSearchParams({ page: String(page), pageSize: "20" });
-      if (chimeCategory) params.set("category", chimeCategory);
-      if (query.trim()) params.set("q", query.trim());
-      const data = await apiGet<{ items: ChimeItemView[]; total: number }>(`/api/memes/dict/chime?${params.toString()}`);
-      setChimeItems(data.items ?? []);
-      setChimeTotal(data.total ?? 0);
-      setChimePage(page);
-      if (!(data.items ?? []).length) setDictError(tr("离线词典没有匹配词条。"));
-    } catch (error) {
-      setChimeItems([]);
-      setDictError(error instanceof Error ? error.message : tr("离线词典不可用。"));
-    } finally {
-      setDictBusy(false);
-    }
-  }, [chimeCategory, query, tr]);
 
-  const handleCollectChime = async (item: ChimeItemView) => {
-    try {
-      await apiPost("/api/memes", {
-        phrase: item.phrase,
-        category: item.category,
-        source: "CHIME热梗词典",
-        tags: [],
-        taxonomy: { sourceKind: "meme", vitalityTier: "T2", shellSwapReady: false },
-      });
-      setCollectedPhrases((prev) => new Set(prev).add(item.phrase));
-      toast({ title: tr("已收入梗库"), description: item.phrase, tone: "success" });
-      await load();
-    } catch (error) {
-      toast({ title: tr("收入梗库失败"), description: error instanceof Error ? error.message : String(error), tone: "error" });
-    }
-  };
 
-  const handleTranslateChime = async (item: ChimeItemView) => {
-    try {
-      const created = await apiPost<Meme>("/api/memes", {
-        phrase: item.phrase,
-        category: item.category,
-        source: "CHIME热梗词典",
-        tags: [],
-        taxonomy: { sourceKind: "meme", vitalityTier: "T2", shellSwapReady: false },
-      });
-      setCollectedPhrases((prev) => new Set(prev).add(item.phrase));
-      setCreating(false);
-      setEditing(created);
-      await load();
-    } catch (error) {
-      toast({ title: tr("打开转译失败"), description: error instanceof Error ? error.message : String(error), tone: "error" });
-    }
-  };
   /** 拆壳转译：先幂等创建词条，再打开编辑弹窗（可在弹窗内用「拆壳留核转译」面板转为本书土著梗）。 */
-  const handleTranslateDictItem = async (item: Geng8ItemView) => {
-    try {
-      const created = await apiPost<Meme>("/api/memes", {
-        phrase: item.phrase,
-        category: "梗吧词典",
-        source: "梗吧词典",
-        tags: item.tags,
-        taxonomy: { sourceKind: "meme" },
-      });
-      setCreating(false);
-      setEditing(created);
-      await load();
-    } catch (error) {
-      toast({ title: tr("打开转译失败"), description: error instanceof Error ? error.message : String(error), tone: "error" });
-    }
-  };
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -399,7 +259,6 @@ export function MemeLibraryPanel({
             [
               { value: "book", label: "本书", tip: "本书梗库" },
               { value: "technique", label: "技法", tip: "通用技法库" },
-              { value: "dictionary", label: "词典", tip: "热梗词典" },
             ] as const
           ).map((tab) => (
             <button
@@ -424,6 +283,15 @@ export function MemeLibraryPanel({
           aria-label={tr("新建词条")}
           icon={<Plus className="size-3.5" />}
           onClick={() => setCreating(true)}
+        />
+        <Button
+          size="sm"
+          variant="ghost"
+          className="shrink-0 whitespace-nowrap px-1.5"
+          title={tr("打开词典设置与查梗")}
+          aria-label={tr("打开词典设置与查梗")}
+          icon={<BookOpen className="size-3.5" />}
+          onClick={() => openSettingsDialog("memeDict")}
         />
       </div>
 
@@ -550,89 +418,6 @@ export function MemeLibraryPanel({
           </div>
         ) : null}
 
-        {view === "dictionary" ? (
-          <div className="mb-2 space-y-1.5 rounded border border-line/70 bg-surface-2/40 px-2 py-1.5 text-[11px] text-ink-3">
-            <div className="flex items-center gap-1">
-              {([
-                { value: "offline", label: "离线经典", tip: "CHIME 开源离线词典（零外网依赖）" },
-                { value: "online", label: "在线追新", tip: "梗吧词典（仅在你翻页时请求单页）" },
-              ] as const).map((source) => (
-                <button
-                  key={source.value}
-                  type="button"
-                  title={tr(source.tip)}
-                  aria-pressed={dictSource === source.value}
-                  onClick={() => setDictSource(source.value)}
-                  className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[10.5px] ${dictSource === source.value ? "bg-accent/10 text-accent" : "text-ink-3 hover:text-ink"}`}
-                >
-                  {tr(source.label)}
-                </button>
-              ))}
-            </div>
-            {dictSource === "offline" ? (
-              <div className="space-y-1.5">
-                <p className="text-[10.5px] text-ink-4">{tr("CHIME 开源离线词典（MIT），已过滤不雅与冒犯条目。")}</p>
-                <div className="flex flex-wrap items-center gap-1">
-                  <select aria-label={tr("分类")} value={chimeCategory} onChange={(event) => setChimeCategory(event.target.value)} className="h-7 rounded border border-line bg-surface px-1 text-[10.5px] text-ink">
-                    <option value="">{tr("全部分类")}</option>
-                    {CHIME_CATEGORIES.map((cat) => (<option key={cat} value={cat}>{cat}</option>))}
-                  </select>
-                  <Button size="sm" variant="secondary" className="shrink-0 whitespace-nowrap" loading={dictBusy} onClick={() => void loadChime(1)}>{tr("检索")}</Button>
-                  {chimeTotal > chimeItems.length ? (<Button size="sm" variant="ghost" className="shrink-0 whitespace-nowrap" onClick={() => void loadChime(chimePage + 1)}>{tr("下一页")}</Button>) : null}
-                </div>
-                {dictError ? <p className="break-all whitespace-pre-wrap text-[10.5px] text-danger">{dictError}</p> : null}
-                <ul className="space-y-1">
-                  {chimeItems.map((item) => (
-                    <li key={item.phrase} className="rounded border border-line/60 px-2 py-1.5">
-                      <div className="flex items-center gap-1">
-                        <span className="min-w-0 flex-1 truncate text-[12px] text-ink">{item.phrase}</span>
-                        <span className="shrink-0 rounded bg-surface-2 px-1 text-[9.5px] text-ink-4">{item.category}</span>
-                      </div>
-                      <p className="mt-0.5 line-clamp-2 text-[10.5px] text-ink-3">{item.meaning}</p>
-                      <details className="mt-0.5">
-                        <summary className="cursor-pointer text-[10px] text-ink-4">{tr("出处与例句")}</summary>
-                        {item.origin ? <p className="mt-0.5 whitespace-pre-line text-[10px] text-ink-3">{item.origin}</p> : null}
-                        {item.examples.map((example, index) => (<p key={index} className="mt-0.5 text-[10px] text-ink-4">· {example}</p>))}
-                      </details>
-                      <div className="mt-1 flex gap-1">
-                        {collectedPhrases.has(item.phrase) ? (<span className="shrink-0 whitespace-nowrap px-1.5 text-[10.5px] text-ink-4">{tr("已收入")}</span>) : (<Button size="sm" variant="secondary" className="shrink-0 whitespace-nowrap px-1.5 text-[10.5px]" onClick={() => void handleCollectChime(item)}>{tr("收入梗库")}</Button>)}
-                        <Button size="sm" variant="ghost" className="shrink-0 whitespace-nowrap px-1.5 text-[10.5px]" onClick={() => void handleTranslateChime(item)}>{tr("拆壳转译")}</Button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : (
-              <div className="space-y-1.5">
-                <p className="text-[10.5px] text-ink-4">{tr("仅在你主动翻页时请求单页，不会自动灌库。")}</p>
-                <div className="flex flex-wrap items-center gap-1">
-                  <select aria-label={tr("分类")} value={dictCategory} onChange={(event) => setDictCategory(event.target.value)} className="h-7 rounded border border-line bg-surface px-1 text-[10.5px] text-ink">
-                    {GENG8_CATEGORY_OPTIONS.map((option) => (<option key={option.value} value={option.value}>{tr(option.label)}</option>))}
-                  </select>
-                  <Button size="sm" variant="secondary" className="shrink-0 whitespace-nowrap" loading={dictBusy} onClick={() => void loadDictionary(1)}>{tr("浏览")}</Button>
-                  {dictItems.length ? (<Button size="sm" variant="ghost" className="shrink-0 whitespace-nowrap" onClick={() => void loadDictionary(dictPage + 1)}>{tr("下一页")}</Button>) : null}
-                </div>
-                {dictError ? <p className="break-all whitespace-pre-wrap text-[10.5px] text-danger">{dictError}</p> : null}
-                <ul className="space-y-1">
-                  {dictItems.map((item) => (
-                    <li key={`${item.phrase}-${item.sourceUrl}`} className="rounded border border-line/60 px-2 py-1.5">
-                      <div className="flex items-center gap-1">
-                        <span className="min-w-0 flex-1 truncate text-[12px] text-ink">{item.phrase}</span>
-                        {item.year ? <span className="shrink-0 text-[10px] text-ink-4">{item.year}</span> : null}
-                      </div>
-                      {item.summary ? <p className="mt-0.5 line-clamp-2 text-[10.5px] text-ink-3">{item.summary}</p> : null}
-                      {item.tags.length ? (<div className="mt-0.5 flex flex-wrap gap-1">{item.tags.map((tag) => (<span key={tag} className="rounded bg-surface-2 px-1 text-[9.5px] text-ink-4">{tag}</span>))}</div>) : null}
-                      <div className="mt-1 flex gap-1">
-                        {collectedPhrases.has(item.phrase) ? (<span className="shrink-0 whitespace-nowrap px-1.5 text-[10.5px] text-ink-4">{tr("已收入")}</span>) : (<Button size="sm" variant="secondary" className="shrink-0 whitespace-nowrap px-1.5 text-[10.5px]" onClick={() => void handleCollectDictItem(item)}>{tr("收入梗库")}</Button>)}
-                        <Button size="sm" variant="ghost" className="shrink-0 whitespace-nowrap px-1.5 text-[10.5px]" onClick={() => void handleTranslateDictItem(item)}>{tr("拆壳转译")}</Button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-        ) : null}
 
         {loading ? (
           <p className="px-1 py-4 text-[12px] text-ink-4">{tr("加载中…")}</p>

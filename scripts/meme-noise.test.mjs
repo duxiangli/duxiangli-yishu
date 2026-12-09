@@ -42,6 +42,8 @@ try {
         'export * as noiseRoute from "@/app/api/memes/noise/route"',
         'export * as geng8 from "@/lib/memes/geng8"',
         'export * as chimeRoute from "@/app/api/memes/dict/chime/route"',
+        'export * as geng8Route from "@/app/api/memes/dict/geng8/route"',
+        'export * as dictStore from "@/lib/memes/dict-store"',
       ].join("\n"),
       resolveDir: root,
       sourcefile: "meme-noise-entry.ts",
@@ -269,14 +271,9 @@ try {
         <li class="item"><p>没有标题的块，应被跳过</p></li>
       </ul>`;
 
+    // 旧松散结构（<li> + 裸 <h3>）必须不再产生任何结果：解析器已收紧为只认真实 word-list-item 容器
     const items = mod.geng8.parseGeng8List(fixture, "internet");
-    assert.equal(items.length, 2, `应解析出 2 条（重复与无标题块被过滤），实际 ${items.length}`);
-    assert.equal(items[0].phrase, "脆皮大学生");
-    assert.ok(items[0].summary.includes("身体素质差"), "必须解析出简介");
-    assert.deepEqual(items[0].tags, ["自嘲", "校园"], "必须解析出标签");
-    assert.equal(items[0].year, "2023", "必须解析出年份");
-    assert.equal(items[0].category, "internet");
-    assert.ok(items[0].sourceUrl.startsWith("https://www.geng8.com/"), "sourceUrl 必须是绝对地址");
+    assert.equal(items.length, 0, `旧松散结构不得再被泛匹配解析，实际 ${items.length}`);
 
     // 空/畸形 HTML 不得抛错
     assert.deepEqual(mod.geng8.parseGeng8List("", "internet"), [], "空 HTML 必须返回空数组");
@@ -319,7 +316,11 @@ try {
     assert.equal(res.status, 200, `CHIME 检索必须成功，实际 ${res.status}`);
     assert.equal(json.source, "CHIME热梗词典");
     assert.ok(json.notice.includes("MIT"), "必须保留 MIT 归属说明");
-    assert.ok(json.total > 1000, `清洗后有效条数应大于 1000，实际 ${json.total}`);
+    assert.equal(json.totalAll, 1458, `默认必须返回全量 1458 条，实际 ${json.totalAll}`);
+    assert.equal(json.sensitiveCount, 176, `敏感标注必须为 176 条，实际 ${json.sensitiveCount}`);
+    assert.equal(json.hideSensitive, false, "默认不过滤敏感条目");
+    assert.ok(typeof json.elapsedMs === "number", "必须返回耗时 elapsedMs");
+    assert.ok(json.ready === true, "必须返回数据就绪状态");
     assert.equal(json.items.length, 5, "分页必须生效");
     assert.deepEqual(json.categories, ["谐音", "修辞", "引用", "现象", "俗语", "缩写"], "必须返回 6 大分类");
 
@@ -328,6 +329,13 @@ try {
     const byCatJson = await byCat.json();
     assert.ok(byCatJson.items.every((item) => item.category === "谐音"), "分类过滤必须生效");
 
+    // hideSensitive=1 必须过滤为 1282 条
+    const hideRes = await chimeRoute.GET(new Request("http://127.0.0.1/api/memes/dict/chime?hideSensitive=1&pageSize=3"));
+    const hideJson = await hideRes.json();
+    assert.equal(hideJson.totalAll, 1458, "totalAll 必须始终是全量");
+    assert.equal(hideJson.total, 1282, `hideSensitive=1 必须过滤为 1282 条，实际 ${hideJson.total}`);
+    assert.ok(hideJson.items.every((item) => !item.profanity && !item.offense), "过滤后不得含敏感条目");
+
     // 关闭梗库时必须拒绝
     mod.repo.saveSettings({ memes: { ...mod.repo.getSettings().memes, enabled: false } });
     const offRes = await chimeRoute.GET(new Request("http://127.0.0.1/api/memes/dict/chime"));
@@ -335,7 +343,137 @@ try {
     console.log(`[meme-noise] N08 passed (CHIME offline index ${json.total} entries, 6 categories, paging + filter, disabled guard)`);
   }
 
-  console.log("[meme-noise] ALL 8 GROUPS PASSED");
+  // N09: geng8 调试路由（禁用拒绝 / 绕过缓存元数据 / 清空缓存）
+  {
+    const geng8Route = mod.geng8Route;
+    assert.ok(geng8Route?.GET, "geng8 路由必须可加载");
+    mod.repo.saveSettings({ memes: { ...mod.repo.getSettings().memes, enabled: true } });
+
+    // 关闭在线源必须拒绝
+    mod.repo.saveSettings({ memes: { ...mod.repo.getSettings().memes, dict: { geng8Enabled: false } } });
+    const offRes = await geng8Route.GET(new Request("http://127.0.0.1/api/memes/dict/geng8?category=internet"));
+    const offJson = await offRes.json();
+    assert.equal(offRes.status, 400, "geng8 禁用时必须拒绝");
+    assert.equal(offJson.error.code, "GENG8_DISABLED", "必须返回 GENG8_DISABLED");
+
+    // 重新开启后：清空缓存 + 调试元数据（网络不可用时也必须返回元数据与中文错误，不崩溃）
+    mod.repo.saveSettings({ memes: { ...mod.repo.getSettings().memes, dict: { geng8Enabled: true, geng8TimeoutMs: 3000, geng8CacheTtlMinutes: 10 } } });
+    const clearRes = await geng8Route.GET(new Request("http://127.0.0.1/api/memes/dict/geng8?clearCache=1"));
+    const clearJson = await clearRes.json();
+    assert.equal(clearRes.status, 200, "清空缓存必须成功");
+    assert.ok(typeof clearJson.cleared === "number", "必须返回清理的缓存条目数");
+
+    const probeRes = await geng8Route.GET(new Request("http://127.0.0.1/api/memes/dict/geng8?category=internet&bypassCache=1"));
+    const probeJson = await probeRes.json();
+    assert.ok([200, 502, 504].includes(probeRes.status), `调试请求必须返回明确状态，实际 ${probeRes.status}`);
+    assert.ok("elapsedMs" in probeJson && "cacheHit" in probeJson && "parsedCount" in probeJson, "必须返回调试元数据");
+    if (probeRes.status !== 200) {
+      assert.ok(typeof probeJson.error?.message === "string" && probeJson.error.message.length > 0, "失败时必须给中文错误");
+    }
+    console.log("[meme-noise] N09 passed (geng8 disabled guard + cache clear + bypassCache debug metadata)");
+  }
+
+  // N10: 前端请求 URL 与服务端路由必须完全匹配，绝不能落入 /api/memes/[id] 返回「热梗不存在」
+  {
+    const panelSrc = fs.readFileSync(path.join(root, "src/yanfield/components/editor/MemeLibraryPanel.tsx"), "utf8");
+    const dictSrc = fs.readFileSync(path.join(root, "src/yanfield/components/settings/MemeDictSection.tsx"), "utf8");
+
+    // 左侧窄栏已不再承载词典：不得残留任何 /api/memes/geng8 旧路径（会被 [id] 拦截）
+    assert.ok(!panelSrc.includes("/api/memes/geng8"), "面板不得残留旧路径 /api/memes/geng8");
+    assert.ok(!panelSrc.includes("api/memes/dict/geng8"), "面板不应再请求在线词典（已迁入设置页）");
+    // 设置页必须使用新的统一本地检索与拉取路径
+    assert.ok(dictSrc.includes("/api/memes/dict/local"), "设置页必须请求 /api/memes/dict/local");
+    assert.ok(dictSrc.includes("/api/memes/dict/pull"), "设置页必须请求 /api/memes/dict/pull");
+    assert.ok(!dictSrc.includes("/api/memes/dict/geng8?category="), "设置页不应再直接翻页请求在线源（已改为拉取到本地）");
+
+    // 服务端：/api/memes/dict/geng8 必须真实存在，且分类 slug 不得含已 404 的 daily
+    assert.ok(fs.existsSync(path.join(root, "src/yanfield/app/api/memes/dict/geng8/route.ts")), "dict/geng8 路由必须存在");
+    assert.ok(fs.existsSync(path.join(root, "src/yanfield/app/api/memes/dict/chime/route.ts")), "dict/chime 路由必须存在");
+    const cats = mod.geng8.GENG8_CATEGORIES;
+    assert.ok(!cats.includes("daily"), "daily 在 geng8.com 返回 404，必须改用 life");
+    assert.ok(cats.includes("life"), "必须包含真实存在的 life 分类");
+
+    // 路由级：调用 dict/geng8 绝不能返回「热梗不存在」
+    mod.repo.saveSettings({ memes: { ...mod.repo.getSettings().memes, enabled: true, dict: { geng8Enabled: true } } });
+    const res = await mod.geng8Route.GET(new Request("http://127.0.0.1/api/memes/dict/geng8?category=life&bypassCache=1"));
+    const json = await res.json();
+    const body = JSON.stringify(json);
+    assert.ok(!body.includes("热梗不存在"), "dict/geng8 绝不能返回「热梗不存在」（说明被 [id] 路由拦截）");
+    assert.ok([200, 502, 504].includes(res.status), `必须返回明确状态，实际 ${res.status}`);
+    console.log("[meme-noise] N10 passed (frontend URLs match /api/memes/dict/* routes, no [id] fallback, life slug fixed)");
+  }
+
+  // N11: geng8 真实结构 fixture（脱敏）解析 —— 零导航词条、全有摘要、年份准确、空页面熔断
+  {
+    const fixture = [
+      '<header><nav><a href="/category/">分类</a><a href="/about">关于</a></nav></header>',
+      '<div class="cat-list"><a href="/category/internet/">全部词条</a></div>',
+      '<div class="word-list">',
+      '<a href="/word/aaa.html" class="word-list-item"><div class="wli-main"><div class="wli-header"><h3 class="wli-title">中国人会飞</h3><span class="wli-cat">网络热梗</span></div><p class="wli-desc">「中国人会飞」是 2026 年爆火的网络流行语。</p><div class="wli-tags"><span class="wli-tag">揽佬</span></div><span class="wli-year">2026</span></div></a>',
+      '<a href="/word/bbb.html" class="word-list-item"><div class="wli-main"><h3 class="wli-title">不烧心</h3><p class="wli-desc">“不烧心”是2026年下半年走红的网络热梗。</p></div></a>',
+      '<a href="/category/" class="word-list-item"><h3 class="wli-title">分类</h3><p class="wli-desc">导航项，应被过滤</p></a>',
+      '<a href="/word/ccc.html" class="word-list-item"><h3 class="wli-title">无摘要词条</h3></a>',
+      '</div>',
+      '<footer><a href="/contribute">贡献词条</a></footer>',
+    ].join("\n");
+
+    const items = mod.geng8.parseGeng8List(fixture, "internet");
+    assert.equal(items.length, 2, `应只解析出 2 条真实词条，实际 ${items.length}`);
+    const navWords = ["分类", "专题", "热词榜", "年度盘点", "贡献词条", "关于", "全部词条"];
+    for (const word of navWords) {
+      assert.ok(!items.some((item) => item.phrase === word), `解析结果绝不能包含导航文字「${word}」`);
+    }
+    assert.ok(items.every((item) => item.summary.trim().length > 0), "每条必须有非空摘要");
+    assert.equal(items[0].phrase, "中国人会飞");
+    assert.equal(items[0].year, "2026", "年份必须来自 wli-year");
+    assert.deepEqual(items[0].tags, ["揽佬"], "标签必须解析");
+    assert.ok(items.every((item) => item.year === "" || /^20\d{2}$/.test(item.year)), "年份必须是 20xx，不得误取杂数字");
+
+    // 空页面必须熔断（返回空数组，由拉取层报错且不覆盖旧缓存）
+    assert.deepEqual(mod.geng8.parseGeng8List("<div>无词条</div>", "internet"), [], "空页面必须返回空数组以触发熔断");
+    console.log("[meme-noise] N11 passed (geng8 real-structure fixture: 0 nav leakage, all with summary, accurate year, empty page circuit-breaks)");
+  }
+
+  // N12: 全本地 dict-store 多源合并 / 去重 / 按源过滤 / 清空单源 / hideSensitive
+  {
+    mod.dictStore.mergeSource("chime", "CHIME热梗词典", [
+      { phrase: "脆皮大学生", meaning: "自嘲身体差", category: "现象" },
+      { phrase: "敏感词条", meaning: "含敏感标记", category: "现象", profanity: true },
+    ], { overwrite: true });
+    mod.dictStore.mergeSource("geng8", "梗吧词典", [
+      { phrase: "中国人会飞", meaning: "网络流行语", category: "网络热梗", year: "2026" },
+      { phrase: "脆皮大学生", meaning: "重复词条（不同源）", category: "现象" },
+    ], { overwrite: true });
+
+    const all = mod.dictStore.searchLocal({ pageSize: 50 });
+    assert.equal(all.total, 4, `多源合并后应为 4 条（不同源同名不去重），实际 ${all.total}`);
+    assert.equal(all.bySource.chime, 2, "chime 源计数");
+    assert.equal(all.bySource.geng8, 2, "geng8 源计数");
+
+    const bySource = mod.dictStore.searchLocal({ sourceId: "geng8", pageSize: 50 });
+    assert.equal(bySource.total, 2, "按源过滤必须生效");
+
+    const hidden = mod.dictStore.searchLocal({ hideSensitive: true, pageSize: 50 });
+    assert.equal(hidden.total, 3, `hideSensitive 必须过滤敏感条目，实际 ${hidden.total}`);
+
+    // 增量合并按 phrase 去重
+    const merge = mod.dictStore.mergeSource("chime", "CHIME热梗词典", [{ phrase: "脆皮大学生", meaning: "自嘲身体差" }]);
+    assert.equal(merge.added, 0, "同 phrase 不得重复新增");
+
+    // 清空单源不影响其它源
+    const cleared = mod.dictStore.clearSource("geng8");
+    assert.equal(cleared, 2, "应清空 geng8 的 2 条");
+    assert.equal(mod.dictStore.searchLocal({ pageSize: 50 }).total, 2, "chime 应不受影响");
+
+    // 精确 alreadyImported 匹配（去首尾空白，不宽松）
+    const hit = mod.dictStore.isAlreadyImported(["脆皮大学生", " 脆皮大学生 ", "不存在"], ["脆皮大学生"]);
+    assert.ok(hit.has("脆皮大学生"), "精确匹配必须命中");
+    assert.ok(hit.has(" 脆皮大学生 "), "去首尾空白后必须命中");
+    assert.ok(!hit.has("不存在"), "不存在的不应命中");
+    console.log("[meme-noise] N12 passed (dict-store multi-source merge / dedupe / source filter / clear one source / hideSensitive / exact alreadyImported)");
+  }
+
+  console.log("[meme-noise] ALL 12 GROUPS PASSED");
 } finally {
   try {
     fs.rmSync(dir, { recursive: true, force: true });

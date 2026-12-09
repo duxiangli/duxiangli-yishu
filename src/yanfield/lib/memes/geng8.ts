@@ -17,7 +17,8 @@ export const GENG8_SOURCE_LABEL = "梗吧词典"
 const CACHE_TTL_MS = 10 * 60_000
 const REQUEST_TIMEOUT_MS = 10_000
 
-export const GENG8_CATEGORIES = ["internet", "work", "emotion", "daily", "game"] as const
+// 真实可达的 geng8.com 分类 slug（已实测 HTTP 200）；daily 为 404，正确 slug 是 life
+export const GENG8_CATEGORIES = ["internet", "emotion", "work", "life", "game", "food", "fashion", "study"] as const
 export type Geng8Category = (typeof GENG8_CATEGORIES)[number]
 
 export interface Geng8Item {
@@ -67,40 +68,61 @@ export function buildGeng8Url(input: { category?: string | null; sort?: string |
   return url.toString();
 }
 
+const NAV_BLOCKLIST = /^(分类|分类导航|专题|专题合集|热词榜|年度盘点|贡献词条|关于|全部词条|更多|首页|登录|注册)$/;
+const INTERNAL_LINK = /^\/(category|about|contribute|topics|tag|search|login|register)(\/|$)/i;
+
 /**
- * 解析单页词条列表（纯函数、容错）。
- * 站点结构若与预期不符，返回空数组而不是抛错，由调用方给出「未解析到词条」的中文提示。
+ * 解析单页词条列表（纯函数、严格结构）。
+ *
+ * 真实 DOM：<a class="word-list-item" href="/word/xxx.html"> 内含
+ * .wli-title（h3 词条名）/ .wli-cat（分类）/ .wli-desc（p 释义摘要）/ .wli-tag（标签）/ .wli-year（年份）。
+ *
+ * 严禁泛匹配全页 <a>：只认 word-list-item 容器，并排除 header/nav/footer、侧栏分类导航与站内功能页链接。
+ * 字段质量守卫：必须同时具备有效词条名（非导航固定词）与非空释义摘要，否则丢弃。
+ * 年份只从 .wli-year 或摘要中的「20xx 年」提取，严禁把无关四位数字当成年份。
  */
 export function parseGeng8List(html: string, category: string): Geng8Item[] {
   const items: Geng8Item[] = [];
   if (!html || typeof html !== "string") return items;
 
-  // 优先按常见列表容器切块；结构不符时回落到全页 <a> 扫描
-  const blocks =
-    html.match(/<li[\s\S]*?<\/li>/gi) ??
-    html.match(/<article[\s\S]*?<\/article>/gi) ??
-    html.match(/<div[^>]+class="[^"]*(?:item|card|entry)[^"]*"[\s\S]*?<\/div>/gi) ??
-    [];
+  // 先剔除 header / nav / footer / 侧栏分类导航，避免导航文字混入
+  const body = html
+    .replace(/<header[\s\S]*?<\/header>/gi, "")
+    .replace(/<nav[\s\S]*?<\/nav>/gi, "")
+    .replace(/<footer[\s\S]*?<\/footer>/gi, "")
+    .replace(/<div[^>]+class="[^"]*cat-list[^"]*"[\s\S]*?<\/div>/gi, "")
+    .replace(/<div[^>]+class="[^"]*sidebar[^"]*"[\s\S]*?<\/div>/gi, "");
 
+  // 只认真实词条卡片容器
+  const blocks = [...body.matchAll(/<a[^>]+class="[^"]*word-list-item[^"]*"[\s\S]*?<\/a>/gi)].map((m) => m[0]);
   for (const block of blocks) {
-    const titleMatch = block.match(/<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/i) ?? block.match(/<a[^>]*>([\s\S]*?)<\/a>/i);
+    const hrefMatch = block.match(/href="([^"]+)"/i);
+    const href = hrefMatch ? hrefMatch[1] : "";
+    if (!href || INTERNAL_LINK.test(href)) continue;
+
+    const titleMatch = block.match(/<h3[^>]+class="[^"]*wli-title[^"]*"[^>]*>([\s\S]*?)<\/h3>/i);
     const phrase = titleMatch ? stripTags(titleMatch[1]) : "";
-    if (!phrase || phrase.length > 60) continue;
+    if (!phrase || phrase.length > 60 || NAV_BLOCKLIST.test(phrase)) continue;
 
-    const summaryMatch = block.match(/<p[^>]*>([\s\S]*?)<\/p>/i) ?? block.match(/<span[^>]+class="[^"]*(?:desc|summary|excerpt)[^"]*"[^>]*>([\s\S]*?)<\/span>/i);
-    const summary = summaryMatch ? stripTags(summaryMatch[1]).slice(0, 200) : "";
+    const descMatch = block.match(/<p[^>]+class="[^"]*wli-desc[^"]*"[^>]*>([\s\S]*?)<\/p>/i);
+    const summary = descMatch ? stripTags(descMatch[1]).slice(0, 300) : "";
+    if (!summary) continue; // 字段质量守卫：无摘要一律丢弃
 
-    const yearMatch = block.match(/(19|20)\d{2}/);
-    const tagMatches = [...block.matchAll(/<a[^>]+class="[^"]*tag[^"]*"[^>]*>([\s\S]*?)<\/a>/gi)];
-    const tags = [...new Set(tagMatches.map((m) => stripTags(m[1])).filter(Boolean))].slice(0, 6);
+    const catMatch = block.match(/<span[^>]+class="[^"]*wli-cat[^"]*"[^>]*>([\s\S]*?)<\/span>/i);
+    const catLabel = catMatch ? stripTags(catMatch[1]) : "";
 
-    const hrefMatch = block.match(/<a[^>]+href="([^"]+)"/i);
-    const sourceUrl = hrefMatch ? new URL(hrefMatch[1], `https://${GENG8_ALLOWED_HOST}/`).toString() : `https://${GENG8_ALLOWED_HOST}/`;
+    const tagMatches = [...block.matchAll(/<span[^>]+class="[^"]*wli-tag[^"]*"[^>]*>([\s\S]*?)<\/span>/gi)];
+    const tags = [...new Set(tagMatches.map((m) => stripTags(m[1])).filter(Boolean))].slice(0, 8);
 
-    items.push({ phrase, summary, tags, year: yearMatch ? yearMatch[0] : "", category, sourceUrl });
+    // 年份：优先 .wli-year，其次摘要中的「20xx 年」，绝不取无关四位数字
+    const yearMatch = block.match(/<span[^>]+class="[^"]*wli-year[^"]*"[^>]*>([\s\S]*?)<\/span>/i);
+    const yearText = yearMatch ? stripTags(yearMatch[1]) : "";
+    const year = /20\d{2}/.test(yearText) ? (yearText.match(/20\d{2}/) as RegExpMatchArray)[0] : (summary.match(/20\d{2}\s*年/) ? (summary.match(/20\d{2}/) as RegExpMatchArray)[0] : "");
+
+    const sourceUrl = href.startsWith("http") ? href : `https://${GENG8_ALLOWED_HOST}${href.startsWith("/") ? "" : "/"}${href}`;
+    items.push({ phrase, summary, tags, year, category: catLabel || category, sourceUrl });
   }
 
-  // 去重（同一词条可能在多个块中出现）
   const seen = new Set<string>();
   return items.filter((item) => {
     if (seen.has(item.phrase)) return false;
@@ -117,7 +139,10 @@ export async function fetchGeng8Page(input: {
   sort?: string | null;
   year?: string | null;
   page?: number | null;
-}): Promise<{ items: Geng8Item[]; url: string; cached: boolean }> {
+  timeoutMs?: number;
+  cacheTtlMinutes?: number;
+  bypassCache?: boolean;
+}): Promise<{ items: Geng8Item[]; url: string; cached: boolean; httpStatus: number; elapsedMs: number; parsedCount: number }> {
   const url = buildGeng8Url(input);
   const parsed = new URL(url);
   if (parsed.hostname !== GENG8_ALLOWED_HOST) {
@@ -129,20 +154,25 @@ export async function fetchGeng8Page(input: {
     throw new Geng8Error(`目标地址未通过安全校验：${url}`, 400);
   }
 
+  const startedAt = Date.now();
+  const ttlMs = Math.max(0, (input.cacheTtlMinutes ?? 10)) * 60_000;
   const cached = cache.get(url);
-  if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
-    return { items: cached.items, url, cached: true };
+  if (!input.bypassCache && cached && ttlMs > 0 && Date.now() - cached.at < ttlMs) {
+    return { items: cached.items, url, cached: true, httpStatus: 200, elapsedMs: Date.now() - startedAt, parsedCount: cached.items.length };
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timeoutMs = Math.min(30_000, Math.max(3_000, input.timeoutMs ?? REQUEST_TIMEOUT_MS));
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   let html = "";
+  let httpStatus = 0;
   try {
     const res = await fetch(url, {
       signal: controller.signal,
       redirect: "error",
       headers: { Accept: "text/html,application/xhtml+xml" },
     });
+    const httpStatus = res.status;
     if (!res.ok) throw new Geng8Error(`梗吧词典返回 ${res.status}，请稍后重试或换用其它分类。`, 502);
     html = await res.text();
   } catch (error) {
@@ -157,11 +187,13 @@ export async function fetchGeng8Page(input: {
   }
 
   const items = parseGeng8List(html, parsed.pathname.replace(/\/category\/([^/]+)\/?/, "$1") || "internet");
-  cache.set(url, { at: Date.now(), items });
-  return { items, url, cached: false };
+  if (ttlMs > 0) cache.set(url, { at: Date.now(), items });
+  return { items, url, cached: false, httpStatus, elapsedMs: Date.now() - startedAt, parsedCount: items.length };
 }
 
 /** 仅供测试：清空内存缓存。 */
-export function resetGeng8Cache(): void {
+export function resetGeng8Cache(): number {
+  const size = cache.size;
   cache.clear();
+  return size;
 }

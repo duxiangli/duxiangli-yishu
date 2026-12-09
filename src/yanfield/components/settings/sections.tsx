@@ -6,7 +6,9 @@
  */
 
 import * as React from "react";
+import { MemeDictSection } from "./MemeDictSection";
 import {
+  BookOpen,
   Bot,
   Cpu,
   Database,
@@ -42,6 +44,7 @@ export type SettingsSectionKey =
   | "editor"
   | "appearance"
   | "data"
+  | "memeDict"
   | "about";
 
 export interface SettingsSectionMeta {
@@ -98,6 +101,12 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     icon: <Palette className="size-3.5" aria-hidden />,
   },
   {
+    key: "memeDict",
+    label: "梗库词典",
+    description: "配置、调试与宽屏查词",
+    icon: <BookOpen className="size-3.5" aria-hidden />,
+  },
+  {
     key: "data",
     label: "数据",
     description: "备份、导出、导入书稿",
@@ -142,6 +151,8 @@ export function SettingsSectionContent({
       return <EditorSection settings={settings} update={update} />;
     case "appearance":
       return <AppearanceSection settings={settings} update={update} />;
+    case "memeDict":
+      return <MemeDictSection settings={settings} update={update} />;
     case "data":
       return <DataSection saveSettings={saveSettings} />;
     case "about":

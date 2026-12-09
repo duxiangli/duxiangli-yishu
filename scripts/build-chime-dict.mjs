@@ -5,7 +5,7 @@
  * 归属：yuboxie/chime, MIT License（见 THIRD_PARTY_NOTICES.md）
  *
  * 处理：
- * - 强制过滤 profanity === true || offense === true 的条目；
+ * - 全量保留全部条目（不再构建期过滤），敏感条目仅保留 profanity/offense 轻量标记；
  * - 字段收敛为 { phrase, meaning, origin, examples(最多 2 条), category }；
  * - 输出只读离线索引 src/yanfield/lib/memes/data/chime-clean.json，供 GET /api/memes/dict/chime 检索。
  *
@@ -32,7 +32,8 @@ async function loadSource() {
 const raw = await loadSource();
 if (!Array.isArray(raw)) throw new Error("CHIME 数据格式异常：顶层不是数组");
 
-const filtered = raw.filter((item) => !(item?.profanity === true || item?.offense === true));
+// 全量保留：不再在构建期丢弃敏感条目，由作者在设置里用 hideSensitive 自由开关
+const filtered = raw;
 const cleaned = filtered
   .map((item) => ({
     phrase: String(item?.meme ?? "").trim(),
@@ -40,6 +41,9 @@ const cleaned = filtered
     origin: String(item?.origin ?? "").trim(),
     examples: (Array.isArray(item?.examples) ? item.examples : []).slice(0, 2).map((e) => String(e).trim()).filter(Boolean),
     category: String(item?.type_cn ?? "").trim() || "现象",
+    // 轻量敏感标记：为 false 时省略以控体积
+    ...(item?.profanity === true ? { profanity: true } : {}),
+    ...(item?.offense === true ? { offense: true } : {}),
   }))
   .filter((item) => item.phrase && item.meaning);
 
@@ -47,7 +51,7 @@ fs.mkdirSync(path.dirname(outFile), { recursive: true });
 fs.writeFileSync(
   outFile,
   JSON.stringify({
-    _notice: "yuboxie/chime, MIT License — 离线清洗索引（已过滤 profanity/offense）",
+    _notice: "yuboxie/chime, MIT License — 全量离线索引（敏感条目保留标记，由 hideSensitive 控制）",
     source: SOURCE_URL,
     total: cleaned.length,
     categories: [...new Set(cleaned.map((item) => item.category))],
