@@ -35,6 +35,7 @@ import {
 import { getAiProfilesState } from "@/lib/ai/providers/store"
 import { encodeModelSelection, type ModelTaskRole } from "@/lib/ai/providers/types"
 import { runAgentV2Loop } from "./v2/loop"
+import { buildAuditPreflightBlock } from "./audit-preflight"
 import { getAgentSkill, MEME_REVIEW_INSTRUCTION, OUTLINE_DISCIPLINE_INSTRUCTION } from "./v2/skills"
 import { MAX_SINGLE_TOOL_RESULT_CHARS } from "./v2/context-compactor"
 import { buildMemeAgentContextBlock } from "@/lib/memes/agent-context"
@@ -304,7 +305,14 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
       const outlineConstraintBlock = buildOutlineConstraintBlock(toOutlineConstraintInput(repo.getNovelOutline(novel.id)))
       // 总纲非空时才追加纪律句，避免无总纲时浪费 token
       const outlineDiscipline = outlineConstraintBlock ? OUTLINE_DISCIPLINE_INSTRUCTION : ""
+      // 仅在 continuity_auditor 诊断链路执行服务端毫秒级代码前置体检（档案串号/过期 + 表层预扫），
+      // 严格不污染 scene_writer / character_polish 等普通写作链路。
+      const auditPreflightBlock =
+        skillSpec.id === "continuity_auditor"
+          ? buildAuditPreflightBlock({ novelId: novel.id, chapterId: request.chapterId ?? null }).text
+          : ""
       const dynamicSystemContext = [
+        auditPreflightBlock,
         memoryContext?.systemConstraintBlock,
         memoryContext?.contextBlocksMarkdown,
         outlineConstraintBlock,

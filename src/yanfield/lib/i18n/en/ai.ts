@@ -911,4 +911,13 @@ export const ai: Record<string, TranslateValue> = {
   "查看原始技术详情": "View raw technical details",
   "任务失败，详见下方错误说明": "Task failed; see the error details below",
   "连接中断，详见下方错误说明": "Connection interrupted; see the error details below",
+  "正文硬伤 {count}": "Prose defects {count}",
+  "档案问题 {count}": "Archive issues {count}",
+  "前章矛盾 {count}": "Prior-chapter conflicts {count}",
+  "待拍板 {count}": "Needs decision {count}",
+  "无正文硬伤": "No prose defects",
+  "无正文硬伤（仅档案/待拍板项）": "No prose defects (archive/decision only)",
+  "本次诊断未检出正文硬伤，仅含档案问题、前章矛盾或待拍板项；如需拍板后局部修改，仍可点击填入并在输入框补充指令。": "No prose defects were found in this audit — only archive issues, prior-chapter conflicts, or items needing your decision. You can still click to prefill and add explicit instructions.",
+  "仅带入 {count} 条 [正文硬伤] 修改正文，自动隔离档案问题与待拍板项。": "Only includes {count} [Prose Defect] item(s) for prose patching; archive issues and open items are isolated.",
+  "本次诊断无正文硬伤，请仅按以下拍板处理：": "No prose defects found in this audit; handle only the following decision:",
 }

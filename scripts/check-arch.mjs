@@ -96,6 +96,7 @@ const FORBIDDEN_BROWSER_FILES = new Set([
   path.join(yanfieldRoot, "lib", "ai", "providers", "security.ts"),
   path.join(yanfieldRoot, "lib", "ai", "providers", "store.ts"),
   path.join(yanfieldRoot, "lib", "ai", "providers", "tool-fallback.ts"),
+  path.join(yanfieldRoot, "lib", "ai", "agent", "audit-preflight.ts"),
   path.join(yanfieldRoot, "lib", "ai", "agent", "v2", "registry.ts"),
   path.join(yanfieldRoot, "lib", "ai", "agent", "v2", "builtin-tools.ts"),
   path.join(yanfieldRoot, "lib", "ai", "agent", "v2", "context-compactor.ts"),

@@ -17,11 +17,22 @@ import { diffBlocks, diffInline, splitBlocks } from "@/lib/diff/blocks";
 import { chapterReviewSections } from "@/lib/editor/agent-review";
 import { AGENT_COMMIT_CHANGED, AGENT_UPDATED,broadcastRun,commitAgent,isAgentCommitting,openAgentReview } from "@/lib/ai/agent/client";
 import { displayAgentReply } from "@/lib/ai/agent/reply";
+import { buildAuditPatchOnlyScenePack, parseAuditAttribution } from "@/lib/ai/agent/audit-attribution";
 import { diagnoseAiError } from "@/lib/ai/error-diagnosis";
 import { agentLinkField, agentLinkKey } from "@/lib/ai/agent/links";
 import { ENTITY_LABEL, FIELD_LABEL, isChapterOperation, type AgentChange, type AgentRun, type AgentReference, type AgentThought } from "@/lib/ai/agent/types";
 import { t, useT } from "@/lib/i18n";
 import { BLUEPRINT_TENSION_LABEL } from "@/lib/types";
+
+const AUDIT_PATCH_ONLY_DISCIPLINE = `【改稿纪律】
+1) 每条建议都只通过 propose_text_patch 提交补丁；不要在回复里直接输出修订后的正文（那会被当成续写追加到章节末尾）。
+2) anchorQuote 必填：填该段原文中要替换的精确片段，纯正文原文，不要带 [P1] 编号；replacementText 只放修改后的纯小说正文，不要夹杂 Markdown 或修改说明；reason 填一句简短理由。
+3) 尽量同时填写 paragraphIndex（对应正文 [P1]、[P2] 编号，从 1 开始），并保证 anchorQuote 确实出自该段。
+4) 不要整章重写，不要改动报告未提到的事实与锁金句；确实无法定位的条目直接跳过并在回复中说明，不要硬改。
+5) 【因果反推自检】每次调用 propose_text_patch 修改人物对白、反应或推论前，必须反推：仅凭该角色当下目击与已知信息（不开上帝视角），正常人能否自然得出该结论？若推不出，禁止提交该补丁。
+6) 【禁止套壳硬拗，允许主动跳过】严禁为了迁就局部数字或硬保原句骨架，编造违背生活常识的强行圆场；若某条诊断的局部改写必然导致因果断裂，或存在互斥多方案且作者未指定取舍，必须跳过该条，并在最终总结中简要列出未改条目与需作者拍板的前提。
+7) 【紧邻前章禁复述 / 禁补丁腔】严禁在当前章用长段旁白复述紧邻上一章（N-1 章）已经正面演出的情节；严禁出现「早在……之时就」「众人/满船亲眼瞧见」「其实先前早已……」这类替读者背不在场证明的解释性补丁腔，也禁止用破折号硬塞注脚。若确需承接前章人物或场景，只允许用极短定语或自然动作一笔带过（如「王疤脸留下的那两个表亲」），且必须严格沿用前章已用器物、称谓与术语（前章用「搭板」则严禁擅改为「跳板」）。拿不准前章是否已演出时，先读上一章最新正文确认，不得凭旧摘要或旧记忆档案下判断。
+8) 【行文减法与去 AI 强调】减法优先，把事写平：只改错漏的事实、数字或因果，不得借机润色加戏或凭空拉长句子，改完先做减法删冗余修饰。禁加重副词与全称叠词（约束旁白与动作描写）：动词、数量词和转折前避免替读者使劲的加重词（生生/硬生生/活生生/死死/狠狠/重重/硬是/彻底/足足/整整/竟然/居然/竟/堪堪/早已/立刻）与全称叠词（句句/字字/寸寸/一寸寸/步步/声声）；自检标准是遮掉该词后动作、数字或事实没有缺损就删，人物对白里合乎身份的自然口语不强删。禁凹造型微动作与假狠话：禁用「缩了半寸/顿了半拍/指节发白/喉结滚动/扯了扯嘴角」类镜头微表情充数，禁造工整对仗的警句狠话、禁句中解释性破折号插播背景、禁段尾点题升华句。`;
 
 const entityIcons = { character: User, location: MapPinned, world: MapPin, foreshadow: Bookmark };
 
@@ -492,66 +503,101 @@ export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,
         run.skillId === "research_qa" ||
         run.skillId === "plot_architect";
       if (nonProseSkill) {
+        const auditSummary = run.skillId === "continuity_auditor" ? parseAuditAttribution(reply) : null;
+        const noProseDefects = Boolean(auditSummary?.hasStructuredTags && auditSummary.counts.proseDefect === 0);
         return (
-          <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-line/60 pt-2">
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={disabled || busy}
-              onClick={async () => {
-                try {
-                  await copyText(reply);
-                  toast({ title: tr("已复制报告内容"), tone: "success" });
-                } catch {
-                  toast({ title: tr("复制失败"), tone: "error" });
-                }
-              }}
-            >
-              {tr("复制报告")}
-            </Button>
-            {run.skillId === "continuity_auditor" ? (
+          <div className="mt-2.5 flex flex-col gap-2 border-t border-line/60 pt-2">
+            {auditSummary?.hasStructuredTags ? (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span
+                  className={
+                    auditSummary.counts.proseDefect > 0
+                      ? "shrink-0 whitespace-nowrap rounded-full bg-amber-500/15 px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300"
+                      : "shrink-0 whitespace-nowrap rounded-full bg-surface-2 px-2 py-0.5 text-ink-3"
+                  }
+                >
+                  {tr("正文硬伤 {count}", { count: auditSummary.counts.proseDefect })}
+                </span>
+                {auditSummary.counts.archiveIssue > 0 ? (
+                  <span className="shrink-0 whitespace-nowrap rounded-full bg-sky-500/12 px-2 py-0.5 text-sky-700 dark:text-sky-300">
+                    {tr("档案问题 {count}", { count: auditSummary.counts.archiveIssue })}
+                  </span>
+                ) : null}
+                {auditSummary.counts.priorChapterConflict > 0 ? (
+                  <span className="shrink-0 whitespace-nowrap rounded-full bg-violet-500/12 px-2 py-0.5 text-violet-700 dark:text-violet-300">
+                    {tr("前章矛盾 {count}", { count: auditSummary.counts.priorChapterConflict })}
+                  </span>
+                ) : null}
+                {auditSummary.counts.openQuestion > 0 ? (
+                  <span className="shrink-0 whitespace-nowrap rounded-full bg-surface-2 px-2 py-0.5 text-ink-3">
+                    {tr("待拍板 {count}", { count: auditSummary.counts.openQuestion })}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 size="sm"
-                variant={run.truncated ? "ghost" : "secondary"}
-                icon={<Wand2 className="size-3.5" />}
-                title={run.truncated ? tr("报告已被截断，建议先点「继续补全」再修改；现在只会按已输出的条目修改。") : undefined}
+                variant="ghost"
                 disabled={disabled || busy}
-                onClick={() => {
-                  const report = displayAgentReply(run.summary ?? "").trim();
-                  if (!report) return;
-                  const rawTitle = run.chapterId ? run.linkTitles?.[`chapter:${run.chapterId}`] : undefined;
-                  const chapterTag = rawTitle?.match(/^第[^章]{1,8}章/)?.[0] ?? rawTitle ?? tr("当前章节");
-                  handToAssistant({
-                    reference: run.chapterId ? { type: "chapter", id: run.chapterId, label: tr("诊断章节") } : null,
-                    taskId: `audit-apply:${run.id}`,
-                    taskLabel: `${run.truncated ? tr("按已输出修改") : tr("按诊断修改")} · ${chapterTag}`,
-                    hint: tr("附带诊断报告与改稿模式，发送时一并带上；点 × 可移除"),
-                    skillId: "scene_writer",
-                    patchOnly: true,
-                    // 整份诊断报告与改稿纪律放进附带任务上下文，不铺满输入框；作者可在输入框里补充取舍后再发送
-                    scenePackText: `【诊断报告】\n${report}
-
-【改稿纪律】
-1) 每条建议都只通过 propose_text_patch 提交补丁；不要在回复里直接输出修订后的正文（那会被当成续写追加到章节末尾）。
-2) anchorQuote 必填：填该段原文中要替换的精确片段，纯正文原文，不要带 [P1] 编号；replacementText 只放修改后的纯小说正文，不要夹杂 Markdown 或修改说明；reason 填一句简短理由。
-3) 尽量同时填写 paragraphIndex（对应正文 [P1]、[P2] 编号，从 1 开始），并保证 anchorQuote 确实出自该段。
-4) 不要整章重写，不要改动报告未提到的事实与锁金句；确实无法定位的条目直接跳过并在回复中说明，不要硬改。
-5) 【因果反推自检】每次调用 propose_text_patch 修改人物对白、反应或推论前，必须反推：仅凭该角色当下目击与已知信息（不开上帝视角），正常人能否自然得出该结论？若推不出，禁止提交该补丁。
-6) 【禁止套壳硬拗，允许主动跳过】严禁为了迁就局部数字或硬保原句骨架，编造违背生活常识的强行圆场；若某条诊断的局部改写必然导致因果断裂，或存在互斥多方案且作者未指定取舍，必须跳过该条，并在最终总结中简要列出未改条目与需作者拍板的前提。
-7) 【紧邻前章禁复述 / 禁补丁腔】严禁在当前章用长段旁白复述紧邻上一章（N-1 章）已经正面演出的情节；严禁出现「早在……之时就」「众人/满船亲眼瞧见」「其实先前早已……」这类替读者背不在场证明的解释性补丁腔，也禁止用破折号硬塞注脚。若确需承接前章人物或场景，只允许用极短定语或自然动作一笔带过（如「王疤脸留下的那两个表亲」），且必须严格沿用前章已用器物、称谓与术语（前章用「搭板」则严禁擅改为「跳板」）。拿不准前章是否已演出时，先读上一章最新正文确认，不得凭旧摘要或旧记忆档案下判断。
-8) 【行文减法与去 AI 强调】减法优先，把事写平：只改错漏的事实、数字或因果，不得借机润色加戏或凭空拉长句子，改完先做减法删冗余修饰。禁加重副词与全称叠词（约束旁白与动作描写）：动词、数量词和转折前避免替读者使劲的加重词（生生/硬生生/活生生/死死/狠狠/重重/硬是/彻底/足足/整整/竟然/居然/竟/堪堪/早已/立刻）与全称叠词（句句/字字/寸寸/一寸寸/步步/声声）；自检标准是遮掉该词后动作、数字或事实没有缺损就删，人物对白里合乎身份的自然口语不强删。禁凹造型微动作与假狠话：禁用「缩了半寸/顿了半拍/指节发白/喉结滚动/扯了扯嘴角」类镜头微表情充数，禁造工整对仗的警句狠话、禁句中解释性破折号插播背景、禁段尾点题升华句。`,
-                    prompt: tr("按附带的诊断报告修改正文："),
-                    autoSend: false,
-                  });
-                  toast({ title: tr("已填入修改指令，确认后发送"), tone: "success" });
+                onClick={async () => {
+                  try {
+                    await copyText(reply);
+                    toast({ title: tr("已复制报告内容"), tone: "success" });
+                  } catch {
+                    toast({ title: tr("复制失败"), tone: "error" });
+                  }
                 }}
               >
-                {run.truncated ? tr("按已输出修改") : tr("按诊断修改正文")}
+                {tr("复制报告")}
               </Button>
-            ) : null}
-            <span className="text-[11px] text-ink-4">
-              {tr("当前为只读诊断 / 规划报告，不会覆盖正文")}
-            </span>
+              {run.skillId === "continuity_auditor" ? (
+                <Button
+                  size="sm"
+                  variant={noProseDefects || run.truncated ? "ghost" : "secondary"}
+                  icon={<Wand2 className="size-3.5" />}
+                  title={
+                    noProseDefects
+                      ? tr("本次诊断未检出正文硬伤，仅含档案问题、前章矛盾或待拍板项；如需拍板后局部修改，仍可点击填入并在输入框补充指令。")
+                      : run.truncated
+                        ? tr("报告已被截断，建议先点「继续补全」再修改；现在只会按已输出的条目修改。")
+                        : auditSummary?.hasStructuredTags
+                          ? tr("仅带入 {count} 条 [正文硬伤] 修改正文，自动隔离档案问题与待拍板项。", { count: auditSummary.counts.proseDefect })
+                          : undefined
+                  }
+                  disabled={disabled || busy}
+                  onClick={() => {
+                    const report = displayAgentReply(run.summary ?? "").trim();
+                    if (!report) return;
+                    const rawTitle = run.chapterId ? run.linkTitles?.[`chapter:${run.chapterId}`] : undefined;
+                    const chapterTag = rawTitle?.match(/^第[^章]{1,8}章/)?.[0] ?? rawTitle ?? tr("当前章节");
+                    const routed = buildAuditPatchOnlyScenePack(report, AUDIT_PATCH_ONLY_DISCIPLINE);
+                    handToAssistant({
+                      reference: run.chapterId ? { type: "chapter", id: run.chapterId, label: tr("诊断章节") } : null,
+                      taskId: `audit-apply:${run.id}`,
+                      taskLabel: `${routed.noProseDefects ? tr("无正文硬伤") : run.truncated ? tr("按已输出修改") : tr("按诊断修改")} · ${chapterTag}`,
+                      hint: tr("附带诊断报告与改稿模式，发送时一并带上；点 × 可移除"),
+                      skillId: "scene_writer",
+                      patchOnly: true,
+                      // 归因分流后的诊断报告与改稿纪律放进附带任务上下文，不铺满输入框；作者可在输入框里补充取舍后再发送
+                      scenePackText: routed.scenePackText,
+                      prompt: routed.noProseDefects ? tr("本次诊断无正文硬伤，请仅按以下拍板处理：") : tr("按附带的诊断报告修改正文："),
+                      autoSend: false,
+                    });
+                    toast({ title: tr("已填入修改指令，确认后发送"), tone: "success" });
+                  }}
+                >
+                  {noProseDefects
+                    ? tr("无正文硬伤（仅档案/待拍板项）")
+                    : run.truncated
+                      ? tr("按已输出修改")
+                      : tr("按诊断修改正文")}
+                </Button>
+              ) : null}
+              <span className="text-[11px] text-ink-4">
+                {tr("当前为只读诊断 / 规划报告，不会覆盖正文")}
+              </span>
+            </div>
           </div>
         );
       }
