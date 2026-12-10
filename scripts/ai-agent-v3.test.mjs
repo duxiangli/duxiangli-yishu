@@ -422,6 +422,60 @@ const mockServer = http.createServer((req, res) => {
       return;
     }
 
+    if (scenario.mode === "patch_only_exhaust_reads_then_commit") {
+      // 模拟第五章真实故障场景：模型连续 6 步全部调用只读查证工具，直到触发查证上限进入 Patch-Commit Phase；
+      // 第 7 步仅开放补丁工具时一次性提交 4 条 propose_text_patch，第 8 步简短总结收尾。
+      const readPlan = [
+        { name: "read_chapter_slice", args: { chapterSeq: 1, offset: 0, limit: 1200 } },
+        { name: "get_entity_state", args: { entityNameOrId: "陆沉" } },
+        { name: "search_manuscript", args: { query: "漕船", limit: 3 } },
+        { name: "query_foreshadowing", args: { state: "open" } },
+        { name: "read_outline", args: { scope: "book" } },
+        { name: "verify_timeline_sequence", args: { upToChapterSeq: 5 } },
+      ];
+      if (scenario.step <= readPlan.length) {
+        const call = readPlan[scenario.step - 1];
+        sendOaiSse(res, [
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: `tc_exh_read_${scenario.step}`,
+                      function: { name: call.name, arguments: JSON.stringify(call.args) },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ]);
+        return;
+      }
+      if (scenario.step === readPlan.length + 1) {
+        sendOaiSse(res, [
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: scenario.multiPatches.map((patch, index) => ({
+                    index,
+                    id: `tc_exh_patch_${index}`,
+                    function: { name: "propose_text_patch", arguments: JSON.stringify(patch) },
+                  })),
+                },
+              },
+            ],
+          },
+        ]);
+        return;
+      }
+      sendOaiSse(res, [{ choices: [{ delta: { content: "已完成 4 处正文补丁提交，请在正文中逐处审阅。" } }] }]);
+      return;
+    }
+
     if (scenario.mode === "multi_patch_same_chapter") {
       if (scenario.step === 1) {
         // 同一步下发多条同章 propose_text_patch（串行执行），验证多补丁合成与段号稳定性
@@ -2058,7 +2112,172 @@ try {
     console.log("[ai-agent-v3] Group 15 passed (0-patch memory_patch_proposal never appends chat report + public prose purity gate locks all forbidden tokens)");
   }
 
-  console.log("[ai-agent-v3] ALL 18 GROUPS PASSED (Group 1-15 + 3b/5b/7b)");} finally {
+  // ========================================================================
+  // Group 16: 查证预算上限 + 专属补丁提交阶段（Patch-Commit Phase）+ 跳过查证直提 + 防只读技能粘滞
+  // ========================================================================
+  {
+    // 1) HTTP route Zod schema 必须显式透传 patchOnly 与 skipReadTools（严禁被 Zod 静默剥离）
+    const routeSrc = fs.readFileSync(path.join(root, "src/yanfield/app/api/ai/agent/route.ts"), "utf8");
+    assert.ok(routeSrc.includes("patchOnly: z.boolean().optional()"), "route.ts 必须保留 patchOnly 字段");
+    assert.ok(routeSrc.includes("skipReadTools: z.boolean().optional()"), "route.ts 必须保留 skipReadTools 字段");
+
+    // 2) 模拟第五章场景：patchOnly=true 且故意传入只读技能 continuity_auditor（验证防粘滞自动切回 scene_writer），
+    //    模型连续 6 步耗尽只读查证后，必须自动切入仅保留补丁工具的 Patch-Commit Phase，成功提交 4 条补丁进入 AgentReview
+    const ch5Paras = [
+      "第五章第一段：陆沉站在船头望向北岸，手里握着一把断桨。",
+      "第五章第二段：老掌柜递来三碗稀粥，说是昨夜剩下的。",
+      "第五章第三段：伙计踩着跳板快步登岸，袖口沾满煤灰。",
+      "第五章第四段：远处更鼓敲过三声，码头灯火渐次熄灭。",
+      "第五章第五段：河面起了一层薄雾，船缆发出吱呀轻响。",
+    ];
+    const ch5 = mod.repo.createChapter(novel.id, {
+      title: "第五章 夜渡查验",
+      volumeId: vol.id,
+      content: ch5Paras.map((p) => `<p>${p}</p>`).join(""),
+    });
+    scenario.multiPatches = [
+      {
+        paragraphIndex: 1,
+        anchorQuote: ch5Paras[0],
+        replacementText: "第五章第一段：陆沉站在船头望向北岸，手里握着一根竹篙。",
+        reason: "诊断 1：前文已交代改用竹篙",
+      },
+      {
+        paragraphIndex: 2,
+        anchorQuote: ch5Paras[1],
+        replacementText: "第五章第二段：老掌柜递来两碗稠粥，说是刚熬好的。",
+        reason: "诊断 2：对齐粥数与口感",
+      },
+      {
+        paragraphIndex: 3,
+        anchorQuote: ch5Paras[2],
+        replacementText: "第五章第三段：伙计踩着搭板快步登岸，袖口沾满煤灰。",
+        reason: "诊断 3：沿用前章名词「搭板」",
+      },
+      {
+        paragraphIndex: 4,
+        anchorQuote: ch5Paras[3],
+        replacementText: "第五章第四段：远处更鼓敲过二声，码头灯火渐次熄灭。",
+        reason: "诊断 4：更次与前章时间线对齐",
+      },
+    ];
+    scenario.mode = "patch_only_exhaust_reads_then_commit";
+    scenario.step = 0;
+    scenario.requests = [];
+
+    let ch5Run;
+    for await (const ev of mod.agentRunMod.runAgent({
+      novelId: novel.id,
+      chapterId: ch5.id,
+      message: "请按诊断修改第五章这 4 处问题",
+      // 故意传只读技能 continuity_auditor，验证 patchOnly 下绝不被只读技能粘滞
+      skill: "continuity_auditor",
+      patchOnly: true,
+      enableCritic: false,
+      profileId,
+    })) {
+      if (ev.type === "agent") ch5Run = ev.run;
+    }
+
+    assert.equal(ch5Run.skillId, "scene_writer", "patchOnly 改稿严禁粘滞在只读技能 continuity_auditor 上");
+    assert.equal(ch5Run.readOnlySkill, false, "patchOnly 改稿必须以可写技能执行");
+    assert.ok(scenario.requests.length >= 7, `至少应经历 6 步查证 + 第 7 步补丁提交，实际 ${scenario.requests.length} 步`);
+
+    // 第 6 步前应注入「查证预算将尽」预提醒
+    const step6MessagesText = JSON.stringify(scenario.requests[5].messages || []);
+    assert.ok(step6MessagesText.includes("查证预算将尽"), "触达查证上限前一步必须注入查证预算将尽提示");
+
+    // 第 7 步必须切入专属 Patch-Commit Phase：绝不关闭工具，且仅开放 propose_text_patch / propose_memory_patch
+    const step7Req = scenario.requests[6];
+    assert.ok(Array.isArray(step7Req.tools) && step7Req.tools.length > 0, "达查证上限后严禁关闭全部工具");
+    const step7ToolNames = step7Req.tools.map((t) => t.function?.name ?? t.name);
+    assert.ok(step7ToolNames.includes("propose_text_patch"), "Patch-Commit Phase 必须保留 propose_text_patch");
+    assert.ok(
+      step7ToolNames.every((name) => name === "propose_text_patch" || name === "propose_memory_patch"),
+      `Patch-Commit Phase 必须移除全部只读查证工具，实际挂载: ${step7ToolNames.join(", ")}`,
+    );
+    const step7MessagesText = JSON.stringify(step7Req.messages || []);
+    assert.ok(
+      step7MessagesText.includes("查证阶段已结束，现进入补丁提交阶段"),
+      "进入 Patch-Commit Phase 必须注入专属补丁提交系统指令",
+    );
+
+    // 验证 4 条补丁全部落地并产出 4 个 AgentReview 审阅单元
+    const ch5Changes = ch5Run.changes.filter((c) => c.kind === "chapter");
+    assert.equal(ch5Changes.length, 1, "4 条补丁应合成唯一 pending 章节候选");
+    assert.equal(ch5Run.status, "ready");
+    assert.equal(ch5Run.textPatches?.length, 4, "应记录 4 条正文补丁提案");
+    assert.deepEqual(ch5Run.textPatchMerged, [true, true, true, true], "4 条补丁应全部成功合入");
+    const ch5Sections = mod.reviewMod.chapterReviewSections(ch5Changes[0]);
+    const ch5Units = mod.reviewMod.reviewUnits(ch5Sections[0].before, ch5Sections[0].after);
+    assert.equal(ch5Units.length, 4, `AgentReview 应生成 4 个审阅单元，实际 ${ch5Units.length}`);
+
+    // 3) skipReadTools=true：首步即直入 Patch-Commit Phase（仅挂载补丁工具、0 只读工具）
+    scenario.mode = "multi_patch_same_chapter";
+    scenario.step = 0;
+    scenario.requests = [];
+    let skipReadRun;
+    for await (const ev of mod.agentRunMod.runAgent({
+      novelId: novel.id,
+      chapterId: ch5.id,
+      message: "跳过查证，立即提交上述 4 条正文补丁",
+      skill: "continuity_auditor",
+      patchOnly: true,
+      skipReadTools: true,
+      enableCritic: false,
+      profileId,
+    })) {
+      if (ev.type === "agent") skipReadRun = ev.run;
+    }
+    const skipStep1Tools = (scenario.requests[0].tools || []).map((t) => t.function?.name ?? t.name);
+    assert.ok(skipStep1Tools.includes("propose_text_patch"), "skipReadTools 首步必须开放 propose_text_patch");
+    assert.ok(
+      skipStep1Tools.every((name) => name === "propose_text_patch" || name === "propose_memory_patch"),
+      `skipReadTools 首步必须屏蔽所有只读工具，实际: ${skipStep1Tools.join(", ")}`,
+    );
+    assert.equal(skipReadRun.textPatches?.length, 4, "skipReadTools 首步应直接落地 4 条补丁");
+
+    // 4) UI 兜底检测函数 shouldOfferSkipReadPatchCommit 校验
+    assert.equal(
+      mod.patchOnlyRequestMod.shouldOfferSkipReadPatchCommit({
+        settled: true,
+        hasChapterChange: false,
+        patchOnly: true,
+        readOnlySkill: false,
+        skillId: "scene_writer",
+        reply: "工具已关闭，无法再提交 propose_text_patch，以下为 4 处定稿补丁：\n1. 【改法】...",
+      }),
+      true,
+      "0 补丁且回复提到工具已关闭/定稿补丁时必须触发「跳过查证，立即提交补丁」按钮",
+    );
+    assert.equal(
+      mod.patchOnlyRequestMod.shouldOfferSkipReadPatchCommit({
+        settled: true,
+        hasChapterChange: false,
+        patchOnly: false,
+        readOnlySkill: true,
+        skillId: "continuity_auditor",
+        reply: "一、优先修改清单\n1. 【定位】第5章【改法】改为竹篙。",
+      }),
+      false,
+      "只读诊断报告不得误触「跳过查证，立即提交补丁」按钮",
+    );
+    assert.equal(
+      mod.patchOnlyRequestMod.shouldOfferSkipReadPatchCommit({
+        settled: true,
+        hasChapterChange: true,
+        patchOnly: true,
+        readOnlySkill: false,
+        skillId: "scene_writer",
+        reply: "已通过 propose_text_patch 提交 4 条补丁。",
+      }),
+      false,
+      "已成功产出正文候选时不得显示兜底按钮",
+    );
+    console.log("[ai-agent-v3] Group 16 passed (read budget cap + Patch-Commit Phase + skipReadTools + anti-stickiness + route schema)");
+  }
+
+  console.log("[ai-agent-v3] ALL 19 GROUPS PASSED (Group 1-16 + 3b/5b/7b)");} finally {
   mockServer.close();
   try {
     mod.memDb.closeAllBookMemoryDbs();

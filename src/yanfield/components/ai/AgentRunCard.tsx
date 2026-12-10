@@ -18,6 +18,7 @@ import { chapterReviewSections } from "@/lib/editor/agent-review";
 import { AGENT_COMMIT_CHANGED, AGENT_UPDATED,broadcastRun,commitAgent,isAgentCommitting,openAgentReview } from "@/lib/ai/agent/client";
 import { displayAgentReply } from "@/lib/ai/agent/reply";
 import { buildAuditPatchOnlyScenePack, parseAuditAttribution } from "@/lib/ai/agent/audit-attribution";
+import { shouldOfferSkipReadPatchCommit } from "@/lib/ai/agent/patch-only-request";
 import { diagnoseAiError } from "@/lib/ai/error-diagnosis";
 import { agentLinkField, agentLinkKey } from "@/lib/ai/agent/links";
 import { ENTITY_LABEL, FIELD_LABEL, isChapterOperation, type AgentChange, type AgentRun, type AgentReference, type AgentThought } from "@/lib/ai/agent/types";
@@ -79,7 +80,7 @@ export function FieldChange({before,after,format=display,wholeValue=false}:{befo
     <div className="whitespace-pre-wrap break-words rounded-md border-l-2 border-jade/35 bg-jade/[0.035] px-2.5 py-2 text-ink-2"><span className="mr-2 text-[10px] text-jade">{tr("改")}</span>{segments.filter(x=>x.type!=="del").map((s,i)=><span key={i} className={s.type==="add"?"bg-jade/15 text-jade":""}>{s.text}</span>)}</div>
   </div>;
 }
-export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,disabled=false,onContinue}:{runId:string;novelId:string;initial?:AgentRun;thought?:AgentThought;liveReply?:string;streaming?:boolean;disabled?:boolean;onContinue?:(text:string, runId:string, options?:{patchOnly?:boolean;scenePackText?:string;chapterId?:string|null;originalPrompt?:string})=>void}) {
+export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,disabled=false,onContinue}:{runId:string;novelId:string;initial?:AgentRun;thought?:AgentThought;liveReply?:string;streaming?:boolean;disabled?:boolean;onContinue?:(text:string, runId:string, options?:{patchOnly?:boolean;skipReadTools?:boolean;autoSend?:boolean;scenePackText?:string;chapterId?:string|null;originalPrompt?:string})=>void}) {
   const [run,setRun]=React.useState<AgentRun|undefined>(initial);
   const [error,setError]=React.useState("");
   const [expanded,setExpanded]=React.useState<string|null>(null);
@@ -471,31 +472,70 @@ export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,
         ) : null}
       </div>
     ) : null}
-    {settled && run.patchOnly && !run.changes.some((change) => change.kind === "chapter") ? (
-      <div
-        role="status"
-        className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-line/60 bg-surface-2/60 px-2.5 py-2 text-[11.5px] leading-relaxed text-ink-2"
-      >
-        <CircleAlert className="size-3.5 shrink-0 text-ink-3" aria-hidden />
-        <span className="min-w-0 flex-1">{tr("未生成可应用的正文补丁，可点击重试。")}</span>
-        {onContinue ? (
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={busy || disabled}
-            onClick={() =>
-              onContinue(
-                tr("上一轮没有提交任何 propose_text_patch 补丁。请重新按诊断报告逐条调用 propose_text_patch 提交补丁（填写 paragraphIndex、anchorQuote、replacementText 与 reason），不要输出文字清单或整段修订正文。"),
-                runId,
-                { patchOnly: true, scenePackText: run.requestContext?.scenePackText, chapterId: run.chapterId, originalPrompt: run.request },
-              )
-            }
-          >
-            {tr("重试")}
-          </Button>
-        ) : null}
-      </div>
-    ) : null}
+    {(() => {
+      const hasChapterChange = run.changes.some((change) => change.kind === "chapter");
+      const offerSkipReadCommit = shouldOfferSkipReadPatchCommit({
+        settled,
+        hasChapterChange,
+        patchOnly: run.patchOnly,
+        readOnlySkill: run.readOnlySkill,
+        skillId: run.skillId,
+        reply,
+      });
+      if (!settled || hasChapterChange || (!run.patchOnly && !offerSkipReadCommit)) return null;
+      return (
+        <div
+          role="status"
+          className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-line/60 bg-surface-2/60 px-2.5 py-2 text-[11.5px] leading-relaxed text-ink-2"
+        >
+          <CircleAlert className="size-3.5 shrink-0 text-ink-3" aria-hidden />
+          <span className="min-w-0 flex-1">
+            {offerSkipReadCommit
+              ? tr("本轮未提交可审阅的正文补丁，可一键跳过查证并直接开放补丁工具提交。")
+              : tr("未生成可应用的正文补丁，可点击重试。")}
+          </span>
+          {onContinue && offerSkipReadCommit ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy || disabled}
+              onClick={() =>
+                onContinue(
+                  tr("跳过只读查证，直接基于上一轮已查证的修改方案，立即一次性并行调用 propose_text_patch 提交全部正文补丁（填写 paragraphIndex、anchorQuote、replacementText 与 reason），严禁以纯文本输出补丁清单。"),
+                  runId,
+                  {
+                    patchOnly: true,
+                    skipReadTools: true,
+                    autoSend: true,
+                    scenePackText: run.requestContext?.scenePackText,
+                    chapterId: run.chapterId,
+                    originalPrompt: run.request,
+                  },
+                )
+              }
+            >
+              {tr("跳过查证，立即提交补丁")}
+            </Button>
+          ) : null}
+          {onContinue && run.patchOnly ? (
+            <Button
+              size="sm"
+              variant={offerSkipReadCommit ? "ghost" : "secondary"}
+              disabled={busy || disabled}
+              onClick={() =>
+                onContinue(
+                  tr("上一轮没有提交任何 propose_text_patch 补丁。请重新按诊断报告逐条调用 propose_text_patch 提交补丁（填写 paragraphIndex、anchorQuote、replacementText 与 reason），不要输出文字清单或整段修订正文。"),
+                  runId,
+                  { patchOnly: true, scenePackText: run.requestContext?.scenePackText, chapterId: run.chapterId, originalPrompt: run.request },
+                )
+              }
+            >
+              {tr("重试")}
+            </Button>
+          ) : null}
+        </div>
+      );
+    })()}
     {settled && discussion && reply.trim().length > 0 ? (() => {
       const nonProseSkill =
         Boolean(run.readOnlySkill) ||

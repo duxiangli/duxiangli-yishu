@@ -36,6 +36,8 @@ export interface AgentRequestContext {
   memes?: MemeInjection;
   /** 本轮仅允许产出 propose_text_patch 补丁（按诊断修改） */
   patchOnly?: boolean;
+  /** 跳过只读查证，首步即进入专属补丁提交阶段 */
+  skipReadTools?: boolean;
   snapshot?: {
     kind: "world" | "character" | "location" | "foreshadow";
     id: string | null;

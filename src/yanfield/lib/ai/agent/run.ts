@@ -56,8 +56,9 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
     request = {...request, ...retry.requestContext, chapterId:retry.chapterId}
   }
   if(request.chapterId && repo.getChapter(request.chapterId)?.novelId!==novel.id) throw new ApiError("章节不属于该作品",400)
-  // 按诊断修改（audit-apply）：本轮只允许 propose_text_patch 产出补丁，严禁纯文本章末续写兜底
-  const patchOnly = request.patchOnly === true
+  // 按诊断修改（audit-apply）或跳过查证直提补丁：本轮只允许 propose_text_patch 产出补丁，严禁纯文本章末续写兜底
+  const skipReadTools = request.skipReadTools === true
+  const patchOnly = request.patchOnly === true || skipReadTools
   const memoryEnabled = hasBookMemoryDb(novel.id)
   const preSelection = request.context?.includeSelection === false ? undefined : request.selection
   const preLocalRewriteMode =
@@ -235,7 +236,7 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
   run.requestContext = {
     chapterId: run.chapterId, agentId: request.agentId ?? "supervisor", context: config,
     mentions: request.mentions ?? [], selection, selectionReference: selection ? request.selectionReference : undefined,
-    snapshot: request.snapshot, scenePackText: request.scenePackText, memes: request.memes, previousRunId, writingPreset: request.writingPreset, locale: request.locale, patchOnly,
+    snapshot: request.snapshot, scenePackText: request.scenePackText, memes: request.memes, previousRunId, writingPreset: request.writingPreset, locale: request.locale, patchOnly, skipReadTools: skipReadTools || undefined,
   }
   const action = { id: run.id, type: "agent-run" as const, label: "任务与改动", payload: { runId: run.id, requestContext: run.requestContext }, applied: false }
   if(request.sessionId) {
@@ -254,17 +255,25 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
   };
 
   try {
-    // A-2 Agent 2.0 多步工具循环 + Plan-Write-Critic 闭环（仅在显式传 skill/enableBeatPlan/enableCritic 等新参数且有可用档位时激活，保持老请求 100% 兼容）
+    // A-2 Agent 2.0 多步工具循环 + Plan-Write-Critic 闭环（仅在显式传 skill/patchOnly/skipReadTools/enableBeatPlan/enableCritic 等新参数且有可用档位时激活，保持老请求 100% 兼容）
     const useAgentV2 = Boolean(
       activeGatewayProfile &&
         (request.skill !== undefined ||
+          patchOnly ||
+          skipReadTools ||
           request.enableBeatPlan === true ||
           (request.approvedBeats && request.approvedBeats.length > 0) ||
           request.enableCritic !== undefined),
     )
 
     if (useAgentV2 && activeGatewayProfile) {
-      const skillSpec = getAgentSkill(request.skill)
+      const requestedSkillSpec = getAgentSkill(request.skill)
+      // 防只读技能粘滞：同一对话先跑了 continuity_auditor / research_qa 后触发按诊断改稿或跳过查证提补丁时，
+      // 严禁继续卡在只读技能导致 propose_text_patch 被屏蔽，强制切回 scene_writer。
+      const skillSpec =
+        (patchOnly || skipReadTools) && requestedSkillSpec.readOnly
+          ? getAgentSkill("scene_writer")
+          : requestedSkillSpec
       run.skillId = skillSpec.id
       run.readOnlySkill = skillSpec.readOnly
       let receivedV2Text = false
@@ -336,7 +345,7 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
       for await (const ev of runAgentV2Loop({
         novelId: novel.id,
         chapterId: request.chapterId ?? null,
-        skill: request.skill,
+        skill: skillSpec.id,
         message: request.message,
         selection,
         history: request.history,
@@ -348,10 +357,11 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
         enableCritic: request.enableCritic,
         enableSemanticCritic: request.enableSemanticCritic,
         povCharacterName: request.povCharacterName,
-        maxSteps: request.maxSteps,
+        maxSteps: request.maxSteps ?? (patchOnly ? 8 : undefined),
         allowMcp: request.allowMcp,
         patchOnly,
-        maxReadToolCalls: 4,
+        skipReadTools,
+        maxReadToolCalls: skipReadTools ? 0 : 6,
         zoneAPrefix,
         dynamicSystemContext,
         signal,

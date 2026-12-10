@@ -341,7 +341,7 @@ export function AiPanel({
   }, [compareStreaming, statsApi.refresh]);
 
   const agentRunIdRef = React.useRef(0);
-  const continuation = React.useRef<{ tab: string; runId: string; prefix: string; patchOnly?: boolean; scenePackText?: string; chapterId?: string | null; originalPrompt?: string } | null>(null);
+  const continuation = React.useRef<{ tab: string; runId: string; prefix: string; patchOnly?: boolean; skipReadTools?: boolean; scenePackText?: string; chapterId?: string | null; originalPrompt?: string } | null>(null);
   const agentRunTabKeyRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
@@ -384,6 +384,7 @@ export function AiPanel({
     const patchOnlyRequest = resolvePatchOnlyRequest({
       retry: Boolean(retryMessage),
       savedPatchOnly: savedRequest?.patchOnly,
+      savedSkipReadTools: savedRequest?.skipReadTools,
       savedScenePackText: savedRequest?.scenePackText,
       savedChapterId: savedRequest?.chapterId,
       task: panel.task,
@@ -406,6 +407,7 @@ export function AiPanel({
       scenePackText: patchOnlyRequest.scenePackText,
       memes: retryMessage ? savedRequest?.memes : panel.task?.memes,
       patchOnly: patchOnlyRequest.patchOnly,
+      skipReadTools: patchOnlyRequest.skipReadTools,
     };
     const selection = requestContext.selection;
     const writingPreset = retryMessage ? undefined : /^shortcut-(continue|expand|polish|deai)$/.exec(panel.task?.id ?? "")?.[1] as AgentRequest["writingPreset"];
@@ -500,8 +502,14 @@ export function AiPanel({
             : activeGatewayProfile?.id,
         ...(sessionModelOverride?.model ? { model: sessionModelOverride.model } : {}),
         ...(activeGatewayProfile ? (() => {
-          const routedSkillId = !retryMessage && panel.task?.skillId ? panel.task.skillId : activeSkill;
-          const routedSpec = !retryMessage && panel.task?.skillId ? getAgentSkill(panel.task.skillId) : null;
+          const baseSkillId = !retryMessage && panel.task?.skillId ? panel.task.skillId : activeSkill;
+          // 防只读技能粘滞：patchOnly / skipReadTools 改稿发送时若面板仍停在只读技能，强制切回 scene_writer
+          const needsWritableSkill = Boolean(patchOnlyRequest.patchOnly || patchOnlyRequest.skipReadTools);
+          const routedSkillId = needsWritableSkill && getAgentSkill(baseSkillId).readOnly ? "scene_writer" : baseSkillId;
+          const routedSpec =
+            (!retryMessage && panel.task?.skillId) || routedSkillId !== activeSkill
+              ? getAgentSkill(routedSkillId)
+              : null;
           return {
             skill: routedSkillId,
             enableBeatPlan: routedSpec ? routedSpec.defaultEnableBeatPlan : enableBeatPlan,
@@ -515,6 +523,7 @@ export function AiPanel({
         castEntityIds: panel.task?.castEntityIds?.length ? panel.task.castEntityIds : undefined,
         mode: panel.task?.mode,
         patchOnly: patchOnlyRequest.patchOnly,
+        skipReadTools: patchOnlyRequest.skipReadTools,
         writingPreset,
       }, {
         signal: controller.signal,
@@ -702,19 +711,31 @@ export function AiPanel({
     chat.closeSession(sessionId);
   }, [chat.closeSession, chat.tabs]);
 
-  const handleContinue = React.useCallback((text: string, runId: string, options?: { patchOnly?: boolean; scenePackText?: string; chapterId?: string | null; originalPrompt?: string }) => {
+  const handleContinue = React.useCallback((text: string, runId: string, options?: { patchOnly?: boolean; skipReadTools?: boolean; autoSend?: boolean; scenePackText?: string; chapterId?: string | null; originalPrompt?: string }) => {
     continuation.current = {
       tab: activeTabKeyRef.current,
       runId,
       prefix: text,
       patchOnly: options?.patchOnly,
+      skipReadTools: options?.skipReadTools,
       scenePackText: options?.scenePackText,
       chapterId: options?.chapterId,
       originalPrompt: options?.originalPrompt,
     };
+    if ((options?.patchOnly || options?.skipReadTools) && getAgentSkill(activeSkill).readOnly) {
+      const writerSpec = getAgentSkill("scene_writer");
+      setActiveSkill(writerSpec.id);
+      setEnableBeatPlan(writerSpec.defaultEnableBeatPlan);
+      setEnableCritic(writerSpec.defaultEnableCritic);
+      setAllowMcp(writerSpec.allowMcpByDefault);
+    }
+    if (options?.autoSend) {
+      void sendAgentRef.current(text);
+      return;
+    }
     panel.setDrafts((prev) => ({ ...prev, [activeTabKeyRef.current]: text }));
     panel.setFocusSignal((value) => value + 1);
-  }, [panel.setDrafts, panel.setFocusSignal]);
+  }, [activeSkill, panel.setDrafts, panel.setFocusSignal]);
 
   const handleCopy = React.useCallback(async (message: UIMessage) => {
     try {

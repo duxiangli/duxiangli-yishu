@@ -134,6 +134,8 @@ export const POST = handle(async (request) => {
       skill: z
         .enum(["scene_writer", "continuity_auditor", "character_polish", "plot_architect", "research_qa"])
         .optional(),
+      patchOnly: z.boolean().optional(),
+      skipReadTools: z.boolean().optional(),
       enableBeatPlan: z.boolean().optional(),
       approvedBeats: z
         .array(

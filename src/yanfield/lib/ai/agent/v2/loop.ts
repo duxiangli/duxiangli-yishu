@@ -34,6 +34,8 @@ import type {
 
 const MAX_PARALLEL_READ_TOOLS = 4;
 export const DEFAULT_MAX_TOTAL_TOOL_CALLS = 12;
+export const PATCH_COMMIT_RESERVED_STEPS = 2;
+const PATCH_COMMIT_TOOL_NAMES = new Set(["propose_text_patch", "propose_memory_patch"]);
 
 function isReasoningCapableProfile(profile?: { model: string; capabilities?: { reasoning?: boolean } } | null): boolean {
   if (!profile) return false;
@@ -92,7 +94,9 @@ export interface RunAgentV2Input {
   maxSingleToolResultChars?: number;
   /** 仅允许通过 propose_text_patch 产出正文补丁（按诊断修改模式）：只读查证受独立上限约束，绝不因读操作挤占补丁配额 */
   patchOnly?: boolean;
-  /** patchOnly 模式下的只读工具调用上限（默认 4；补丁类工具始终保留独立配额） */
+  /** 跳过只读查证阶段，首步即进入专属补丁提交阶段（仅开放 propose_text_patch / propose_memory_patch） */
+  skipReadTools?: boolean;
+  /** patchOnly 模式下的只读工具调用上限（默认 6；补丁类工具始终保留独立配额与专属提交阶段） */
   maxReadToolCalls?: number;
   allowMcp?: boolean;
   zoneAPrefix?: string;
@@ -192,7 +196,8 @@ async function runWithConcurrencyLimit<T, R>(
 
 export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<AgentV2StreamEvent> {
   const skill = getAgentSkill(input.skill);
-  const maxSteps = Math.max(1, Math.min(10, Math.round(input.maxSteps ?? 6)));
+  const patchOnly = input.patchOnly === true || input.skipReadTools === true;
+  const maxSteps = Math.max(1, Math.min(10, Math.round(input.maxSteps ?? (patchOnly ? 8 : 6))));
   const allowMcp = input.allowMcp === true;
   const enableBeatPlan = input.enableBeatPlan ?? skill.defaultEnableBeatPlan;
   const enableCritic = input.enableCritic ?? skill.defaultEnableCritic;
@@ -248,11 +253,29 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
     const toolDefs = registry.toUnifiedDefinitions(skill, allowMcp, hiddenToolNames);
     const readOnlyToolNames = registry.listReadOnlyToolNames();
     const beatModeActive = enableBeatPlan && (!input.approvedBeats || input.approvedBeats.length === 0);
-    // patchOnly（按诊断修改）模式：只读查证与补丁提案各自独立配额，读操作绝不挤占 propose_text_patch
-    const patchOnly = input.patchOnly === true;
-    const maxReadToolCalls = patchOnly
-      ? Math.max(0, Math.min(12, Math.round(input.maxReadToolCalls ?? 4)))
-      : Number.POSITIVE_INFINITY;
+    const maxTotalToolCalls = Math.max(1, Math.min(24, Math.round(input.maxTotalToolCalls ?? DEFAULT_MAX_TOTAL_TOOL_CALLS)));
+    const maxSingleToolChars = Math.max(
+      400,
+      Math.round(input.maxSingleToolResultChars ?? (skill.readOnly ? MAX_SINGLE_TOOL_RESULT_CHARS : 3200)),
+    );
+    // 可提交正文补丁的改稿/写作运行：将循环拆为「只读查证阶段 + 专属补丁提交阶段（预留 2 步）」，
+    // 严禁因只读查证耗尽步数而一刀切关闭 propose_text_patch。
+    const supportsProsePatch = !skill.readOnly && !beatModeActive && toolDefs.some((d) => d.name === "propose_text_patch");
+    const skipReadTools = supportsProsePatch && input.skipReadTools === true;
+    const patchCommitToolDefs = toolDefs.filter((def) => PATCH_COMMIT_TOOL_NAMES.has(def.name));
+    const readStepCap = skipReadTools
+      ? 0
+      : supportsProsePatch
+        ? Math.min(6, Math.max(1, maxSteps - PATCH_COMMIT_RESERVED_STEPS))
+        : maxSteps;
+    const maxReadToolCalls = skipReadTools
+      ? 0
+      : patchOnly
+        ? Math.max(0, Math.min(12, Math.round(input.maxReadToolCalls ?? 6)))
+        : supportsProsePatch
+          ? Math.max(2, Math.min(8, maxTotalToolCalls - 2))
+          : Number.POSITIVE_INFINITY;
+    const maxProposeToolCalls = Math.max(maxTotalToolCalls, 12);
 
     // 动态系统后缀（绝不污染 Zone A systemStaticPrefix！）
     const dynamicParts: string[] = [
@@ -301,48 +324,78 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
     let totalToolCallsExecuted = 0;
     let readToolCallsExecuted = 0;
     let proposeToolCallsExecuted = 0;
-    let readToolsClosedNotified = false;
+    let readStepsExecuted = 0;
+    let inPatchCommitPhase = skipReadTools;
+    let patchCommitStepsUsed = 0;
+    let readBudgetWarningSent = false;
+    let patchCommitPhaseNotified = false;
     const isCallBlocked = (name: string): boolean => {
-      if (!patchOnly) return totalToolCallsExecuted >= maxTotalToolCalls;
-      return registry.isReadOnlyTool(name)
-        ? readToolCallsExecuted >= maxReadToolCalls
-        : proposeToolCallsExecuted >= maxTotalToolCalls;
+      if (inPatchCommitPhase) {
+        if (registry.isReadOnlyTool(name)) return true;
+        return proposeToolCallsExecuted >= maxProposeToolCalls;
+      }
+      if (supportsProsePatch) {
+        return registry.isReadOnlyTool(name)
+          ? readToolCallsExecuted >= maxReadToolCalls
+          : proposeToolCallsExecuted >= maxProposeToolCalls;
+      }
+      return totalToolCallsExecuted >= maxTotalToolCalls;
     };
     const budgetExceededMessage = (name: string): string =>
-      patchOnly && registry.isReadOnlyTool(name)
-        ? `只读查证已达上限（${maxReadToolCalls} 次），跳过本次调用 (${name})。请立即使用 propose_text_patch 提交补丁。`
+      (inPatchCommitPhase || supportsProsePatch) && registry.isReadOnlyTool(name)
+        ? `只读查证已达上限（${readToolCallsExecuted}/${maxReadToolCalls} 次），跳过本次调用 (${name})。请立即调用 propose_text_patch 提交正文补丁。`
         : `已达到单次任务工具调用预算上限（${maxTotalToolCalls} 次），跳过本次调用 (${name})。请立即基于已有结果输出完整最终报告。`;
     let finalDraftText = "";
     let finalFinishReason = "stop";
     let emittedBeatPlan: BeatPlanPayload | null = null;
     const proposedPatches: TextPatchProposal[] = [];
 
-    const maxTotalToolCalls = Math.max(1, Math.min(24, Math.round(input.maxTotalToolCalls ?? DEFAULT_MAX_TOTAL_TOOL_CALLS)));
-    const maxSingleToolChars = Math.max(
-      400,
-      Math.round(input.maxSingleToolResultChars ?? (skill.readOnly ? MAX_SINGLE_TOOL_RESULT_CHARS : 3200)),
-    );
-
     // 诊断/审计/规划类只读长报告抬高输出 Token 预算（推理模型单独预留思考额度且不超过模型上限）
     const resolvedProfile = resolveProfileForRole(skill.role, input.profileId);
     const reportMaxOutputTokens = computeAgentMaxOutputTokens(skill, resolvedProfile?.profile);
 
-    for (let step = 1; step <= maxSteps; step += 1) {
+    const hardStepLimit = maxSteps + (supportsProsePatch ? PATCH_COMMIT_RESERVED_STEPS + 2 : 0);
+    for (let step = 1; step <= hardStepLimit; step += 1) {
       input.signal?.throwIfAborted();
       totalSteps = step;
-      yield { type: "agent_step_start", step, maxSteps, skill: skill.id };
 
-      const toolBudgetExhausted = totalToolCallsExecuted >= maxTotalToolCalls;
-      const readBudgetExhausted = patchOnly && readToolCallsExecuted >= maxReadToolCalls;
-      const proposeBudgetExhausted = patchOnly && proposeToolCallsExecuted >= maxTotalToolCalls;
-      // patchOnly：读额度耗尽绝不关闭补丁工具，只有读与补丁配额都耗尽（或步数到顶）才允许收口
+      const readCallsExhausted = supportsProsePatch && readToolCallsExecuted >= maxReadToolCalls;
+      const readStepsExhausted = supportsProsePatch && readStepsExecuted >= readStepCap;
+      const regularStepsExhaustedWithReads =
+        supportsProsePatch && step >= maxSteps && (patchOnly || readToolCallsExecuted > 0);
+      if (
+        supportsProsePatch &&
+        !inPatchCommitPhase &&
+        (skipReadTools || readCallsExhausted || readStepsExhausted || regularStepsExhaustedWithReads) &&
+        (proposedPatches.length === 0 || patchOnly)
+      ) {
+        inPatchCommitPhase = true;
+      }
+
+      const toolBudgetExhausted = !supportsProsePatch && totalToolCallsExecuted >= maxTotalToolCalls;
+      const patchCommitExhausted =
+        inPatchCommitPhase &&
+        (patchCommitStepsUsed >= PATCH_COMMIT_RESERVED_STEPS || proposeToolCallsExecuted >= maxProposeToolCalls);
       const isFinalWrapUp =
-        step >= maxSteps || (patchOnly ? readBudgetExhausted && proposeBudgetExhausted : toolBudgetExhausted);
-      // patchOnly 且只读额度已满：仅保留补丁类工具，读工具不再暴露给模型
-      const stepToolDefs =
-        patchOnly && readBudgetExhausted
-          ? toolDefs.filter((def) => !readOnlyToolNames.has(def.name))
-          : toolDefs;
+        step >= hardStepLimit ||
+        (inPatchCommitPhase
+          ? patchCommitExhausted
+          : step >= maxSteps || toolBudgetExhausted || (supportsProsePatch && proposeToolCallsExecuted >= maxProposeToolCalls));
+
+      if (inPatchCommitPhase && !isFinalWrapUp) {
+        patchCommitStepsUsed += 1;
+      }
+
+      const reportedMaxSteps = Math.max(
+        maxSteps,
+        inPatchCommitPhase && !isFinalWrapUp
+          ? step + Math.max(0, PATCH_COMMIT_RESERVED_STEPS - patchCommitStepsUsed) + 1
+          : step,
+      );
+      yield { type: "agent_step_start", step, maxSteps: reportedMaxSteps, skill: skill.id };
+
+      // 进入专属补丁提交阶段后，仅保留 propose_text_patch（及 propose_memory_patch），全部只读查证工具移除
+      const stepToolDefs = inPatchCommitPhase ? patchCommitToolDefs : toolDefs;
 
       // A-3 跨轮历史只读工具输出压缩（进入终稿收口前仅保留最近 1 轮完整输出，其余全部压缩，绝不改动 stableZoneAPrefix）
       compactOlderToolMessages(messages, step, readOnlyToolNames, {
@@ -353,34 +406,45 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
       let stepText = "";
       let stepFinishReason: string | undefined;
 
-      if (
+      const nearingReadCap =
+        supportsProsePatch &&
+        !inPatchCommitPhase &&
         !isFinalWrapUp &&
-        step === maxSteps - 1 &&
+        !readBudgetWarningSent &&
+        proposedPatches.length === 0 &&
         step > 1 &&
-        (patchOnly || skill.id === "character_polish") &&
-        proposedPatches.length === 0
-      ) {
+        ((readStepCap >= 2 && readStepsExecuted >= readStepCap - 1) ||
+          (Number.isFinite(maxReadToolCalls) && maxReadToolCalls >= 2 && readToolCallsExecuted >= maxReadToolCalls - 1) ||
+          step === maxSteps - 1);
+      if (nearingReadCap) {
+        readBudgetWarningSent = true;
         messages.push({
           role: "user",
           content:
-            "【系统提醒】下一轮将关闭工具调用。请立即在本步调用 propose_text_patch 逐处提交修改提案（可同轮并行提交多条，每条传入准确的 paragraphIndex、anchorQuote 与修改后的纯小说正文 replacementText），不要只写文字建议。",
+            "【系统提醒】查证预算将尽，停止继续检索，准备并行提交 propose_text_patch（每条传入准确的 paragraphIndex、anchorQuote、修改后的纯小说正文 replacementText 与 reason），不要以纯文本代替工具调用。",
         });
       }
 
-      if (patchOnly && readBudgetExhausted && !readToolsClosedNotified && !isFinalWrapUp) {
-        readToolsClosedNotified = true;
+      if (inPatchCommitPhase && !isFinalWrapUp && !patchCommitPhaseNotified) {
+        patchCommitPhaseNotified = true;
         messages.push({
           role: "user",
-          content: `【系统提醒】只读查证已达上限（${readToolCallsExecuted}/${maxReadToolCalls} 次），只读工具已关闭，仅保留 propose_text_patch。请立即基于【当前章节带段号原文】逐条提交补丁，不要再输出文字清单。`,
+          content:
+            "【系统提醒】查证阶段已结束，现进入补丁提交阶段（只读查证工具已关闭，仅保留 propose_text_patch / propose_memory_patch）。请基于已查证结果，立即一次性并行调用 propose_text_patch 提交全部正文修改补丁，严禁以纯文本手写补丁清单替代工具调用。",
         });
       }
 
       if (isFinalWrapUp && step > 1) {
         messages.push({
           role: "user",
-          content: toolBudgetExhausted
-            ? `【系统收口指令】本轮工具查证已达到总预算上限（${totalToolCallsExecuted}/${maxTotalToolCalls} 次），工具已关闭。请立刻停止继续查证，不要复述大段原文，优先完整输出「一、优先修改清单」（每条必须包含完整的【定位】与【改法】），再输出精炼结论，严禁在条目中间截断。`
-            : "【系统收口指令】本轮工具查证步数已达上限，工具已关闭。请立刻停止继续查证，不要再输出“继续读取/继续核对/继续查证”等过程性语句，直接基于以上已查证到的全部资料，完整输出用户要求的最终结果；每条建议必须完整写出【定位】与【改法】，不得在条目中间截断。",
+          content:
+            supportsProsePatch && (patchOnly || inPatchCommitPhase)
+              ? proposedPatches.length > 0
+                ? "【系统收口指令】本轮正文补丁已提交完毕，工具已关闭。请用 2–4 句简短总结已提交的修改点及（如有）跳过条目，不要在回复中复述大段修订正文。"
+                : "【系统收口指令】专属补丁提交步数已用尽，工具已关闭。请简短说明未能定位或需作者拍板的原因，不要以纯文本补丁清单伪装已提交补丁。"
+              : toolBudgetExhausted
+                ? `【系统收口指令】本轮工具查证已达到总预算上限（${totalToolCallsExecuted}/${maxTotalToolCalls} 次），工具已关闭。请立刻停止继续查证，不要复述大段原文，优先完整输出「一、优先修改清单」（每条必须包含完整的【定位】与【改法】），再输出精炼结论，严禁在条目中间截断。`
+                : "【系统收口指令】本轮工具查证步数已达上限，工具已关闭。请立刻停止继续查证，不要再输出“继续读取/继续核对/继续查证”等过程性语句，直接基于以上已查证到的全部资料，完整输出用户要求的最终结果；每条建议必须完整写出【定位】与【改法】，不得在条目中间截断。",
         });
       }
 
@@ -460,6 +524,7 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
         }
 
         if (isDeadLoop) {
+          readStepsExecuted += 1;
           for (const tc of stepToolCalls) {
             const breakerMsg = `检测到连续重复调用相同工具组 (${tc.name})，已触发死循环熔断。请直接基于已有结果给出最终回复。`;
             yield {
@@ -483,14 +548,15 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
           continue;
         }
 
-        // 并发路径仅含只读工具：patchOnly 下按只读额度切片，绝不占用补丁配额
-        const remainingBudget = patchOnly
+        // 并发路径仅含只读工具：可提交补丁的写作技能按只读额度切片，绝不占用补丁配额
+        readStepsExecuted += 1;
+        const remainingBudget = supportsProsePatch
           ? Math.max(0, maxReadToolCalls - readToolCallsExecuted)
           : Math.max(0, maxTotalToolCalls - totalToolCallsExecuted);
         const allowedCalls = stepToolCalls.slice(0, remainingBudget);
         const skippedCalls = stepToolCalls.slice(remainingBudget);
         totalToolCallsExecuted += allowedCalls.length;
-        if (patchOnly) readToolCallsExecuted += allowedCalls.length;
+        readToolCallsExecuted += allowedCalls.length;
 
         const settled = await runWithConcurrencyLimit(
           allowedCalls,
@@ -563,6 +629,9 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
       }
 
       // 串行执行路径（单工具调用或含 propose / 写敏感 MCP 工具）
+      if (stepToolCalls.every((tc) => registry.isReadOnlyTool(tc.name))) {
+        readStepsExecuted += 1;
+      }
       for (const tc of stepToolCalls) {
         input.signal?.throwIfAborted();
         const signature = `${tc.name}:${canonicalJson(tc.arguments)}`;
@@ -610,10 +679,8 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
           continue;
         }
         totalToolCallsExecuted += 1;
-        if (patchOnly) {
-          if (registry.isReadOnlyTool(tc.name)) readToolCallsExecuted += 1;
-          else proposeToolCallsExecuted += 1;
-        }
+        if (registry.isReadOnlyTool(tc.name)) readToolCallsExecuted += 1;
+        else proposeToolCallsExecuted += 1;
         lastToolSignature = signature;
 
         let stepBeat: BeatPlanPayload | null = null;

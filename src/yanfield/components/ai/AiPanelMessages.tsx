@@ -34,7 +34,7 @@ interface AiPanelMessagesProps {
   onRetry: (message: UIMessage) => void;
   onDelete: (message: UIMessage) => void;
   onApplyAction: (action: AiAction) => void;
-  onContinue: (text: string, runId: string, options?: { patchOnly?: boolean; scenePackText?: string; chapterId?: string | null; originalPrompt?: string }) => void;
+  onContinue: (text: string, runId: string, options?: { patchOnly?: boolean; skipReadTools?: boolean; autoSend?: boolean; scenePackText?: string; chapterId?: string | null; originalPrompt?: string }) => void;
   onPatchMessage: (id: string, patch: Partial<UIMessage>) => void;
 }
 

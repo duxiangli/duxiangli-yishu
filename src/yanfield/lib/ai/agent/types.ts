@@ -79,7 +79,7 @@ export interface AgentDiagnostic {
 export interface AgentRun {
   id: string; novelId: string; chapterId: string | null; request: string;
   sessionId?:string; messageId?:string;
-  requestContext?: Pick<AgentRequest, "chapterId" | "agentId" | "context" | "mentions" | "selection" | "selectionReference" | "scenePackText" | "memes" | "snapshot" | "previousRunId" | "writingPreset" | "locale" | "patchOnly">;
+  requestContext?: Pick<AgentRequest, "chapterId" | "agentId" | "context" | "mentions" | "selection" | "selectionReference" | "scenePackText" | "memes" | "snapshot" | "previousRunId" | "writingPreset" | "locale" | "patchOnly" | "skipReadTools">;
   status: "running" | "ready" | "complete" | "aborted" | "error";
   errorCode?:string; diagnostics?:AgentDiagnostic[]; reconciledAt?:string;
   ragStatus?:RagStatus; ragWarning?:RagWarning;
@@ -141,6 +141,8 @@ export interface AgentRequest {
   skill?: import("./v2/types").AgentSkillId;
   /** 仅允许通过 propose_text_patch 产出正文补丁（按诊断修改）：严禁纯文本章末续写兜底 */
   patchOnly?: boolean;
+  /** 跳过只读查证阶段，首步即进入专属补丁提交阶段（仅开放 propose_text_patch / propose_memory_patch） */
+  skipReadTools?: boolean;
   enableBeatPlan?: boolean;
   approvedBeats?: import("./v2/types").BeatPlanItem[];
   composeMode?: "whole_chapter" | "beat_by_beat";

@@ -920,4 +920,7 @@ export const ai: Record<string, TranslateValue> = {
   "本次诊断未检出正文硬伤，仅含档案问题、前章矛盾或待拍板项；如需拍板后局部修改，仍可点击填入并在输入框补充指令。": "No prose defects were found in this audit — only archive issues, prior-chapter conflicts, or items needing your decision. You can still click to prefill and add explicit instructions.",
   "仅带入 {count} 条 [正文硬伤] 修改正文，自动隔离档案问题与待拍板项。": "Only includes {count} [Prose Defect] item(s) for prose patching; archive issues and open items are isolated.",
   "本次诊断无正文硬伤，请仅按以下拍板处理：": "No prose defects found in this audit; handle only the following decision:",
+  "本轮未提交可审阅的正文补丁，可一键跳过查证并直接开放补丁工具提交。": "No reviewable prose patches were submitted in this run. Skip read-only checks and submit patches directly.",
+  "跳过只读查证，直接基于上一轮已查证的修改方案，立即一次性并行调用 propose_text_patch 提交全部正文补丁（填写 paragraphIndex、anchorQuote、replacementText 与 reason），严禁以纯文本输出补丁清单。": "Skip read-only checks and immediately call propose_text_patch in parallel for all finalized prose edits from the previous round (with paragraphIndex, anchorQuote, replacementText, and reason). Do not output a plain-text patch list.",
+  "跳过查证，立即提交补丁": "Skip Checks & Submit Patches",
 }
