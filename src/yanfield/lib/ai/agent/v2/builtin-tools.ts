@@ -16,55 +16,12 @@ import { collectChapterFactionTags } from "@/lib/memes/agent-context"
 import { evaluateMemeReviewDiagnostics } from "@/lib/memes/review-diagnostics";
 import { AgentToolError, type AgentToolRegistry } from "./registry";
 import type { BeatPlanPayload, MemoryPatchProposal, TextPatchProposal } from "./types";
+import { validatePatchProsePurity, type PatchProsePurityCheckResult } from "../prose-purity-gate";
+
+export { validatePatchProsePurity, type PatchProsePurityCheckResult };
 
 export const PATCH_ONLY_EMPTY_ANCHOR_ERROR =
   "拒绝提交：按诊断修改正文（patchOnly）严禁提交无定位锚点的新增正文补丁。跳过的条目、未改理由与核验结论请直接在最终文字回复中输出，不得调用 propose_text_patch 写入正文。";
-
-export interface PatchProsePurityCheckResult {
-  ok: boolean;
-  category?: "markdown" | "internal_field" | "editorial_meta";
-  matchedRule?: string;
-  reason?: string;
-}
-
-const PATCH_PROSE_FORBIDDEN_RULES: ReadonlyArray<{
-  category: "markdown" | "internal_field" | "editorial_meta";
-  label: string;
-  pattern: RegExp;
-}> = [
-  // 1. Markdown 结构符号
-  { category: "markdown", label: "Markdown 加粗符号 (**)", pattern: /\*\*/ },
-  { category: "markdown", label: "Markdown 标题符号 (###)", pattern: /###/ },
-  { category: "markdown", label: "Markdown 行首无序列表 (- )", pattern: /(?:^|\r?\n)[ \t]*-[ \t]+/ },
-  // 2. 内部工具或技术字段名
-  {
-    category: "internal_field",
-    label: "内部工具/技术字段名",
-    pattern: /\b(?:paragraphIndex|searchText|replaceText|patchOnly|tool_call)\b/,
-  },
-  // 3. 典型审校汇报元话术
-  {
-    category: "editorial_meta",
-    label: "审校汇报元话术",
-    pattern: /核验结论|主动跳过|等作者在方案|待修项|清单\s*\d+|锚点补丁/,
-  },
-];
-
-export function validatePatchProsePurity(text: string): PatchProsePurityCheckResult {
-  for (const rule of PATCH_PROSE_FORBIDDEN_RULES) {
-    const match = text.match(rule.pattern);
-    if (match) {
-      const token = match[0].trim() || match[0];
-      return {
-        ok: false,
-        category: rule.category,
-        matchedRule: `${rule.label}: ${token}`,
-        reason: `拒绝提交：replacementText 包含非小说正文的${rule.label}（命中「${token}」），判定为助手审校汇报而非小说正文。请勿通过 propose_text_patch 写入正文，直接将跳过说明、未改理由或核验结论改发到最终聊天回复中。`,
-      };
-    }
-  }
-  return { ok: true };
-}
 
 function resolveEntityIdByNameOrId(novelId: string, nameOrId: string): string | null {
   const q = nameOrId.trim();

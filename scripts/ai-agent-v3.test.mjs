@@ -346,6 +346,82 @@ const mockServer = http.createServer((req, res) => {
       return;
     }
 
+    if (scenario.mode === "pure_prose_continuation") {
+      // 合法纯小说续写对照（0 工具调用、无 Markdown/元汇报、>= 60 字）
+      sendOaiSse(res, [
+        {
+          choices: [
+            {
+              delta: {
+                content:
+                  "江风卷着碎雨扑上船舷，陆沉收起账册，指尖按在湿冷的榆木栏杆上。远岸渡口只剩两盏风灯在雾里摇晃，一艘小乌篷贴着芦苇荡悄然滑出，船头立着个披蓑戴笠的汉子，手里提着一截浸过桐油的麻绳。",
+              },
+            },
+          ],
+        },
+      ]);
+      return;
+    }
+
+    if (scenario.mode === "memory_patch_only_report") {
+      if (scenario.step === 1) {
+        sendOaiSse(res, [
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "tc_mp_only_1",
+                      function: {
+                        name: "propose_memory_patch",
+                        arguments: JSON.stringify({
+                          patchType: "note_correction",
+                          payload: {
+                            archiveId: "arch_7f2b91c0",
+                            chapterId: "ch_8a102e44",
+                            chapterSeq: 12,
+                            correction: "统一前章名词为「搭板」而非「跳板」",
+                          },
+                          reason: "档案记录与第 12 章最新正文不一致，仅修正记忆档案不改正文",
+                        }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ]);
+        return;
+      }
+      sendOaiSse(res, [
+        {
+          choices: [
+            {
+              delta: {
+                content:
+                  scenario.customFinalText ||
+                  [
+                    "## 本轮执行结果（已按诊断报告处理，未改动任何正文）",
+                    "",
+                    "### 已提交提案",
+                    "**1. [error] 修正记忆档案术语偏差 `mp_046ec896bcb9`**",
+                    "- 【定位】档案 `arch_7f2b91c0` 把 `ch_8a102e44`（`chapterSeq=12`）里的「搭板」误记为「跳板」。",
+                    "- [warn] 已提交记忆补丁提案，待作者确认后写入记忆库；当前正文与前章口径一致，未改动任何正文。",
+                    "",
+                    "### 核验结论",
+                    "本轮仅提交 1 条记忆补丁提案，未调用 propose_text_patch，正文零改动。".repeat(8),
+                  ].join("\n"),
+              },
+            },
+          ],
+        },
+      ]);
+      return;
+    }
+
     if (scenario.mode === "multi_patch_same_chapter") {
       if (scenario.step === 1) {
         // 同一步下发多条同章 propose_text_patch（串行执行），验证多补丁合成与段号稳定性
@@ -429,6 +505,7 @@ export * as agentRunMod from "${path.join(root, "src/yanfield/lib/ai/agent/run.t
 export * as reviewMod from "${path.join(root, "src/yanfield/lib/editor/agent-review.ts").replace(/\\/g, "/")}";
 export * as blocksMod from "${path.join(root, "src/yanfield/lib/diff/blocks.ts").replace(/\\/g, "/")}";
 export * as patchOnlyRequestMod from "${path.join(root, "src/yanfield/lib/ai/agent/patch-only-request.ts").replace(/\\/g, "/")}";
+export * as prosePurityGate from "${path.join(root, "src/yanfield/lib/ai/agent/prose-purity-gate.ts").replace(/\\/g, "/")}";
 export * as outlineConstraints from "${path.join(root, "src/yanfield/lib/ai/outline-constraints.ts").replace(/\\/g, "/")}";
 export * as characterArcs from "${path.join(root, "src/yanfield/lib/outline/character-arcs.ts").replace(/\\/g, "/")}";
 export * as reverseOutline from "${path.join(root, "src/yanfield/lib/outline/reverse-outline.ts").replace(/\\/g, "/")}";
@@ -1120,12 +1197,13 @@ try {
     assert.ok(step2ToolNames.includes("propose_text_patch"), "第 2 轮必须仍可调用 propose_text_patch");
     assert.ok(!step2ToolNames.includes("read_chapter_slice"), "只读额度耗尽后只读工具应从可选工具中移除");
 
-    // 2) run 层：0 补丁 + 长 Markdown 文本时，patchOnly 绝不生成章末「新增正文」候选（对照组证明兜底存在）
-    scenario.mode = "patch_only_markdown_only";
-    scenario.step = 0;
-    scenario.requests = [];
+    // 2) run 层：0 补丁 + 长 Markdown 文本时，无论 patchOnly 真假都绝不生成章末「新增正文」候选；
+    //    对照组用合法纯小说续写（0 工具调用、无 Markdown/元汇报）证明正常续写兜底仍可工作
     const originalContent = mod.repo.getChapter(ch1.id).content;
-    const collectRun = async (patchOnly) => {
+    const collectRun = async (patchOnly, mode) => {
+      scenario.mode = mode;
+      scenario.step = 0;
+      scenario.requests = [];
       let last;
       for await (const ev of mod.agentRunMod.runAgent({
         novelId: novel.id,
@@ -1141,12 +1219,16 @@ try {
       }
       return last;
     };
-    const controlRun = await collectRun(false);
-    assert.equal(controlRun.patchOnly, false);
-    assert.equal(controlRun.changes.length, 1, "对照组（非 patchOnly）应生成 1 条章末追加候选，用于证明兜底确实存在");
-    assert.equal(controlRun.changes[0].kind, "chapter");
+    const pureProseControlRun = await collectRun(false, "pure_prose_continuation");
+    assert.equal(pureProseControlRun.patchOnly, false);
+    assert.equal(pureProseControlRun.changes.length, 1, "对照组（非 patchOnly + 0 工具调用 + 纯小说正文）应生成 1 条章末追加候选");
+    assert.equal(pureProseControlRun.changes[0].kind, "chapter");
 
-    const patchOnlyRun = await collectRun(true);
+    const markdownControlRun = await collectRun(false, "patch_only_markdown_only");
+    assert.equal(markdownControlRun.changes.length, 0, "即便 patchOnly=false，含 ## / 【定位】 / 核验结论 的 Markdown 清单也绝不能拼入正文");
+    assert.ok(markdownControlRun.summary.includes("优先修改清单"), "Markdown 清单应完整保留在聊天回复中");
+
+    const patchOnlyRun = await collectRun(true, "patch_only_markdown_only");
     assert.equal(patchOnlyRun.patchOnly, true);
     assert.equal(patchOnlyRun.changes.length, 0, "patchOnly 且 0 补丁时严禁生成章末新增正文候选");
     assert.ok(patchOnlyRun.summary.includes("优先修改清单"), "模型文本仍应正常显示在卡片中");
@@ -1835,7 +1917,148 @@ try {
     console.log("[ai-agent-v3] Group 14 passed (patchOnly blocks anchorless append + prose purity rejects markdown/tool fields/meta reports + prompt exit aligned)");
   }
 
-  console.log("[ai-agent-v3] ALL 17 GROUPS PASSED (Group 1-14 + 3b/5b/7b)");} finally {
+  // ========================================================================
+  // Group 15: 永久回归门禁 —— 0 正文补丁仅提交 memory_patch 时绝不把聊天报告拼入正文或 AgentReview
+  // ========================================================================
+  {
+    const chZeroPatch = mod.repo.createChapter(novel.id, {
+      title: "第十二章 零正文补丁防渗入验收",
+      volumeId: vol.id,
+      content: "<p>陆沉提灯走下搭板，江面寒雾四合，舵楼上的铁铃轻轻一晃。</p><p>徐温站在码头石阶尽头，手里只攥着半张湿透的货单。</p>",
+    });
+    const originalZeroPatchHtml = chZeroPatch.content;
+
+    // 1) 端到端模拟真实 qwen4-max 场景：模型调用 propose_memory_patch（0 次 propose_text_patch），
+    //    并在最终回复输出完整 Markdown 汇报（含 ## 本轮执行结果、### 已提交提案、`mp_046ec896bcb9`、【定位】档案 `arch_...`、`ch_...`、`chapterSeq=12`、[error]、[warn]、未改动任何正文）。
+    //    无论 patchOnly=true 还是普通 scene_writer（patchOnly=false），都必须 100% 拦死！
+    for (const patchOnlyFlag of [true, false]) {
+      scenario.mode = "memory_patch_only_report";
+      scenario.customFinalText = "";
+      scenario.step = 0;
+      scenario.requests = [];
+      let finalRun;
+      const memProposals = [];
+      for await (const ev of mod.agentRunMod.runAgent({
+        novelId: novel.id,
+        chapterId: chZeroPatch.id,
+        message: "请按诊断报告处理，只需修正记忆档案时不要改动正文",
+        skill: "scene_writer",
+        patchOnly: patchOnlyFlag,
+        enableCritic: false,
+        maxSteps: 3,
+        profileId,
+      })) {
+        if (ev.type === "memory_patch_proposal") memProposals.push(ev.proposal);
+        if (ev.type === "agent") finalRun = ev.run;
+      }
+
+      assert.equal(memProposals.length, 1, `patchOnly=${patchOnlyFlag} 时 memory_patch_proposal 必须正常透出`);
+      assert.equal(finalRun.status, "complete", `0 正文补丁回合 run.status 应为 complete 而非 ready (patchOnly=${patchOnlyFlag})`);
+      const chChanges = finalRun.changes.filter((c) => c.kind === "chapter");
+      assert.equal(chChanges.length, 0, `patchOnly=${patchOnlyFlag} 且 0 正文补丁时绝不能生成章节候选或触发 AgentReview`);
+      assert.equal(finalRun.textPatches, undefined, "0 正文补丁时不得伪造 textPatches");
+      assert.ok(finalRun.summary.includes("## 本轮执行结果"), "Markdown 执行结果必须完整保留在聊天回复中");
+      assert.ok(finalRun.summary.includes("mp_046ec896bcb9"), "聊天回复中的记忆补丁 ID 必须保留");
+      assert.equal(mod.repo.getChapter(chZeroPatch.id).content, originalZeroPatchHtml, "原章正文必须字节级保持未改动");
+    }
+
+    // 2) 即便模型在调用 propose_memory_patch 后回复的是一段 >= 60 字的纯小说风格文本（不含任何 Markdown），
+    //    只要本轮存在工具调用且有效 propose_text_patch 数为 0，也严禁把 finalText 拼到章末！
+    scenario.mode = "memory_patch_only_report";
+    scenario.customFinalText =
+      "江风卷着碎雨扑上船舷，陆沉收起账册，指尖按在湿冷的榆木栏杆上。远岸渡口只剩两盏风灯在雾里摇晃，一艘小乌篷贴着芦苇荡悄然滑出，船头立着个披蓑戴笠的汉子，手里提着一截浸过桐油的麻绳。";
+    scenario.step = 0;
+    scenario.requests = [];
+    let toolCalledCleanReplyRun;
+    for await (const ev of mod.agentRunMod.runAgent({
+      novelId: novel.id,
+      chapterId: chZeroPatch.id,
+      message: "先检查记忆并登记提案",
+      skill: "scene_writer",
+      patchOnly: false,
+      enableCritic: false,
+      maxSteps: 3,
+      profileId,
+    })) {
+      if (ev.type === "agent") toolCalledCleanReplyRun = ev.run;
+    }
+    scenario.customFinalText = "";
+    assert.equal(
+      toolCalledCleanReplyRun.changes.filter((c) => c.kind === "chapter").length,
+      0,
+      "本轮已调用工具但有效 propose_text_patch 为 0 时，即使 finalText 是纯文字也不得兜底拼入正文",
+    );
+    assert.equal(toolCalledCleanReplyRun.status, "complete");
+
+    // 3) 直接校验公共正文准入门禁（validatePatchProsePurity / guardCandidateProseForReview / canFallbackFinalTextToChapterProse）
+    const forbiddenSamples = [
+      "# 一级标题汇报",
+      "## 本轮执行结果（已按诊断报告处理，未改动任何正文）",
+      "### 已提交提案",
+      "#### 补充说明",
+      "###### 备注",
+      "已登记提案 `mp_046ec896bcb9` 请审阅。",
+      "关联章节 `ch_8a102e44` 与档案 `arch_7f2b91c0`。",
+      "范围参数 `chapterSeq=12` 已核对。",
+      "编号 mp_046ec896bcb9 对应档案 arch_7f2b91c0。",
+      "本轮执行结果如下，未改动任何正文。",
+      "已提交提案，等待作者手动确认。",
+      "已提交记忆补丁，详见上方卡片。",
+      "这是一条记忆补丁提案说明。",
+      "【定位】第 12 章第三段存在术语不一致。",
+      "1. [error] 搭板与跳板混用。",
+      "2. [warn] 人物出场顺位有轻微跳跃。",
+    ];
+    for (const sample of forbiddenSamples) {
+      const purity = mod.prosePurityGate.validatePatchProsePurity(sample);
+      assert.equal(purity.ok, false, `公共门禁必须硬拒绝非正文文本: ${sample}`);
+      const guarded = mod.prosePurityGate.guardCandidateProseForReview(sample);
+      assert.equal(guarded.ok, false, `guardCandidateProseForReview 必须拦下: ${sample}`);
+      const fallback = mod.prosePurityGate.canFallbackFinalTextToChapterProse({
+        patchOnly: false,
+        readOnlySkill: false,
+        toolCallCount: 0,
+        memoryPatchCount: 0,
+        textPatchCount: 0,
+        rawSummary: sample,
+        plainRevised: sample,
+      });
+      assert.equal(fallback.allowed, false, `canFallbackFinalTextToChapterProse 必须拦下: ${sample}`);
+    }
+
+    // 4) 合法纯小说正文必须顺利通过公共门禁
+    const pureSample = "陆沉提灯走下甲-3 漕船的搭板——舱里那份货清单仍压在油布底下，江风一吹，石阶上的灯影晃了三晃。";
+    assert.equal(mod.prosePurityGate.validatePatchProsePurity(pureSample).ok, true, "纯小说正文必须通过 validatePatchProsePurity");
+    assert.equal(
+      mod.prosePurityGate.canFallbackFinalTextToChapterProse({
+        patchOnly: false,
+        readOnlySkill: false,
+        toolCallCount: 0,
+        memoryPatchCount: 0,
+        textPatchCount: 0,
+        rawSummary: pureSample,
+        plainRevised: pureSample,
+      }).allowed,
+      true,
+      "0 工具调用的纯小说正文续写必须通过兜底闸门",
+    );
+    assert.equal(
+      mod.prosePurityGate.canFallbackFinalTextToChapterProse({
+        patchOnly: false,
+        readOnlySkill: true,
+        toolCallCount: 0,
+        memoryPatchCount: 0,
+        textPatchCount: 0,
+        rawSummary: pureSample,
+        plainRevised: pureSample,
+      }).allowed,
+      false,
+      "只读技能（continuity_auditor 等）严禁把回复拼入正文",
+    );
+    console.log("[ai-agent-v3] Group 15 passed (0-patch memory_patch_proposal never appends chat report + public prose purity gate locks all forbidden tokens)");
+  }
+
+  console.log("[ai-agent-v3] ALL 18 GROUPS PASSED (Group 1-15 + 3b/5b/7b)");} finally {
   mockServer.close();
   try {
     mod.memDb.closeAllBookMemoryDbs();

@@ -17,6 +17,7 @@ import { proposalsNeedRecap } from "./recap"
 import { displayAgentReply } from "./reply"
 import { getRun, propose, saveRun } from "./store"
 import { editProse, writerPlainText } from "./prose-edit"
+import { canFallbackFinalTextToChapterProse, guardCandidateProseForReview } from "./prose-purity-gate"
 import { proseHtml } from "./schema"
 import { splitBlocks, rebuildBlockHtml } from "@/lib/diff/blocks"
 import type { TextPatchProposal } from "./v2/types"
@@ -268,6 +269,8 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
       let receivedV2Text = false
       const v2TextPatches: TextPatchProposal[] = []
       let v2EmittedBeatPlan = false
+      let v2ToolCallCount = 0
+      let v2MemoryPatchCount = 0
       const zoneAPrefix = memoryContext?.zones?.A.content?.trim() || undefined
       // 为可写正文技能直接提供当前章带 [P1]/[P2] 编号的原文，避免模型耗尽步数分段读章，确保 propose_text_patch 100% 精准定位
       let currentChapterNumberedBlock = ""
@@ -388,6 +391,8 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
           ev.type === "memory_patch_proposal" ||
           ev.type === "critic_report"
         ) {
+          if (ev.type === "tool_call_start") v2ToolCallCount += 1
+          if (ev.type === "memory_patch_proposal") v2MemoryPatchCount += 1
           if (ev.type === "text_patch") v2TextPatches.push(ev.proposal)
           if (ev.type === "beat_plan") v2EmittedBeatPlan = true
           yield ev
@@ -443,7 +448,11 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
             for (const patch of v2TextPatches) {
               const orig = patch.anchorQuote.replace(/^\[P\d+\]\s*/i, "").trim()
               const repl = writerPlainText(patch.replacementText).replace(/^\[P\d+\]\s*/i, "").trim()
-              if (!repl) { mergedFlags.push(false); continue }
+              // INVARIANT: chat reports / 0-patch runs must never enter revisedText or AgentReview
+              if (!repl || !guardCandidateProseForReview(patch.replacementText, repl).ok) {
+                mergedFlags.push(false)
+                continue
+              }
 
               if (!orig) {
                 if (patchOnly) {
@@ -521,9 +530,19 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
               const candidateHtml = parts.join("")
               if (candidateHtml !== sourceHtml) workingHtml = candidateHtml
             }
-          } else if (!patchOnly && run.summary.trim()) {
+          } else if (run.summary.trim()) {
+            // INVARIANT: chat reports / 0-patch runs must never enter revisedText or AgentReview
             const revised = writerPlainText(run.summary)
-            if (revised) {
+            const fallbackGate = canFallbackFinalTextToChapterProse({
+              patchOnly,
+              readOnlySkill: skillSpec.readOnly,
+              toolCallCount: v2ToolCallCount,
+              memoryPatchCount: v2MemoryPatchCount,
+              textPatchCount: v2TextPatches.length,
+              rawSummary: run.summary,
+              plainRevised: revised,
+            })
+            if (fallbackGate.allowed) {
               if (request.writingPreset === "continue") {
                 workingHtml = sourceHtml + proseHtml(revised)
               } else if (selection && selection.trim()) {

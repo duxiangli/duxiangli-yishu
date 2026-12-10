@@ -6,6 +6,7 @@ import type { AiStreamEvent, ContextConfig, Novel } from "@/lib/types"
 import { candidateContext, writerMessages } from "./context"
 import { messageTokens, type Complete } from "./complete"
 import { applyProsePatches, editProse, prepareProseEdit, writerPlainText } from "./prose-edit"
+import { guardCandidateProseForReview } from "./prose-purity-gate"
 import { proseHtml } from "./schema"
 import { propose, supersedeRun, validateLinks } from "./store"
 import { streamThoughts } from "./thoughts"
@@ -95,6 +96,11 @@ export function proseEditor(novel: Novel, request: AgentRequest, config: Context
     let content: string
     let generated: number
     if(mode==="patch") {
+      // INVARIANT: chat reports / 0-patch runs must never enter revisedText or AgentReview
+      for (const edit of input.edits) {
+        const purity = guardCandidateProseForReview(edit.replacement)
+        if (!purity.ok) throw new Error(purity.result.reason ?? "补丁包含非小说正文内容，已拦截")
+      }
       content=editProse(sourceHtml,input.edits)
       generated=input.edits.reduce((total,edit)=>total+countWords(edit.replacement),0)
     } else {
@@ -164,6 +170,7 @@ export function proseEditor(novel: Novel, request: AgentRequest, config: Context
         generated=revision.words
       } else {
         let best = ""
+        let bestRaw = ""
         for (let attempt = 0; attempt < 2; attempt++) {
           output = ""
           for await (const chunk of streamThoughts(run, complete(writer, { shortWrite, temperature }), true)) {
@@ -177,7 +184,10 @@ export function proseEditor(novel: Novel, request: AgentRequest, config: Context
           }
           signal?.throwIfAborted()
           const prose = writerPlainText(output)
-          if (countWords(prose) > countWords(best)) best = prose
+          if (countWords(prose) > countWords(best)) {
+            best = prose
+            bestRaw = output
+          }
           if (!minimumWords || countWords(best) >= minimumWords) break
           if (!attempt && best) {
             writer.push({ role: "assistant", content: best })
@@ -190,6 +200,9 @@ export function proseEditor(novel: Novel, request: AgentRequest, config: Context
         if (!best) throw new Error("模型未返回内容")
         const restored = lockMask ? restoreLockedText(best, lockMask) : best
         if (lockMask && hasResidualLockToken(restored)) throw new Error("模型输出损坏了锁定金句占位符，请重试")
+        // INVARIANT: chat reports / 0-patch runs must never enter revisedText or AgentReview
+        const purity = guardCandidateProseForReview(bestRaw, restored)
+        if (!purity.ok) throw new Error(purity.result.reason ?? "输出包含非小说正文汇报内容，已拦截")
         generated = countWords(restored)
         content = (mode === "append" ? appendBase : "") + proseHtml(restored)
       }
