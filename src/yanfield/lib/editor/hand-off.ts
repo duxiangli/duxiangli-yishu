@@ -9,6 +9,7 @@ export interface HandOffReference {
 }
 
 import type { AgentSkillId } from "@/lib/ai/agent/v2/types";
+import type { ModelOverrideSelection } from "@/lib/ai/providers/types";
 import type { MemeInjection } from "@/lib/types";
 
 export interface HandOffDetail {
@@ -17,6 +18,8 @@ export interface HandOffDetail {
   taskLabel: string;
   /** 指定交接后自动切换到的 Agent 3.0 专精技能 */
   skillId?: AgentSkillId;
+  /** 可选：将来源面板选定的模型覆盖同步到右侧 AI 助手当前会话 */
+  modelOverride?: ModelOverrideSelection | null;
   mode?: "character_epistemic_rewrite";
   characterId?: string;
   characterName?: string;

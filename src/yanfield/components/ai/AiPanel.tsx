@@ -16,7 +16,7 @@ import { apiGet, apiPatch, apiPost, apiUrl, notifyDataChanged, streamAiAgent, us
 import { textToInsertHtml, useEditorBridge } from "@/lib/editor/bridge";
 import { useT } from "@/lib/i18n";
 import type { AgentId, AiAction, AppSettings, ChatSession, DashboardStats, ProviderConfig } from "@/lib/types";
-import { parseRoleAssignment, type AiProfilesStatePublic } from "@/lib/ai/providers/types";
+import { parseRoleAssignment, type AiProfilesStatePublic, type ModelOverrideSelection } from "@/lib/ai/providers/types";
 import { AGENT_SKILLS, getAgentSkill } from "@/lib/ai/agent/v2/skills";
 import type {
   AgentSkillId,
@@ -124,7 +124,25 @@ export function AiPanel({
     [gatewayApi.data?.profiles],
   );
   const [selectedProfileId, setSelectedProfileId] = React.useState<string>("");
+  const [sessionModelOverrideMap, setSessionModelOverrideMap] = React.useState<Record<string, ModelOverrideSelection | null>>({});
+  const sessionModelOverride = sessionModelOverrideMap[activeKey] ?? null;
+  const lastOverrideTaskIdRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    const taskId = panel.task?.id ?? null;
+    if (!taskId || taskId === lastOverrideTaskIdRef.current) return;
+    lastOverrideTaskIdRef.current = taskId;
+    if (panel.task?.modelOverride) {
+      setSessionModelOverrideMap((prev) => ({ ...prev, [activeKey]: panel.task?.modelOverride ?? null }));
+    }
+  }, [activeKey, panel.task?.id, panel.task?.modelOverride]);
+
   const activeGatewayProfile = React.useMemo(() => {
+    if (sessionModelOverride) {
+      const overridden = enabledProfiles.find((p) => p.id === sessionModelOverride.profileId);
+      if (overridden) {
+        return sessionModelOverride.model ? { ...overridden, model: sessionModelOverride.model } : overridden;
+      }
+    }
     // roleAssignments 可能存为 { profileId, model } 对象，必须走统一解析，绝不能当字符串直接比对
     const assigned = parseRoleAssignment(gatewayApi.data?.roleAssignments?.writing);
     const id = selectedProfileId || assigned?.profileId || gatewayApi.data?.defaultProfileId || "";
@@ -132,7 +150,7 @@ export function AiPanel({
     // 命中按任务分流指定的具体模型时，覆盖显示与请求用的模型名
     if (base && assigned?.model && assigned.profileId === base.id) return { ...base, model: assigned.model };
     return base;
-  }, [enabledProfiles, gatewayApi.data?.defaultProfileId, gatewayApi.data?.roleAssignments?.writing, selectedProfileId]);
+  }, [enabledProfiles, gatewayApi.data?.defaultProfileId, gatewayApi.data?.roleAssignments?.writing, selectedProfileId, sessionModelOverride]);
 
   const target = React.useMemo(() => {
     if (activeGatewayProfile) {
@@ -475,7 +493,12 @@ export function AiPanel({
         selectionReference,
         mentions: references,
         context: requestContext.context,
-        profileId: activeGatewayProfile?.id,
+        profileId: sessionModelOverride
+          ? sessionModelOverride.profileId
+          : !retryMessage && panel.task?.id.startsWith("archive-conflict")
+            ? undefined
+            : activeGatewayProfile?.id,
+        ...(sessionModelOverride?.model ? { model: sessionModelOverride.model } : {}),
         ...(activeGatewayProfile ? (() => {
           const routedSkillId = !retryMessage && panel.task?.skillId ? panel.task.skillId : activeSkill;
           const routedSpec = !retryMessage && panel.task?.skillId ? getAgentSkill(panel.task.skillId) : null;
@@ -978,7 +1001,9 @@ export function AiPanel({
                               draftText,
                               criticReport: report,
                               repairRound: 1,
-                              profileId: activeGatewayProfile?.id,
+                              profileId: sessionModelOverride
+                                ? sessionModelOverride.profileId
+                                : activeGatewayProfile?.id,
                             }),
                           });
                           if (!res.ok || !res.body) {
@@ -1154,6 +1179,8 @@ export function AiPanel({
               providers={providers?.items}
               target={target}
               onChanged={setSettingsData}
+              sessionOverride={sessionModelOverride}
+              onSessionOverrideClear={() => setSessionModelOverrideMap((prev) => ({ ...prev, [activeKey]: null }))}
               disabled={chat.streaming || compareStreaming}
             />
           }

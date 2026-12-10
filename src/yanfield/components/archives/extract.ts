@@ -22,10 +22,14 @@ export interface ArchiveExtractResult {
 export async function extractChapterArchive({
   novelId,
   chapterId,
+  profileId,
+  model,
   signal,
 }: {
   novelId: string;
   chapterId: string;
+  profileId?: string | null;
+  model?: string | null;
   signal?: AbortSignal;
 }): Promise<ArchiveExtractResult> {
   let response: Response;
@@ -33,7 +37,12 @@ export async function extractChapterArchive({
     response = await fetch(apiUrl("/api/ai/archives/extract"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ novelId, chapterId }),
+      body: JSON.stringify({
+        novelId,
+        chapterId,
+        ...(profileId ? { profileId } : {}),
+        ...(model ? { model } : {}),
+      }),
       signal,
     });
   } catch (err) {

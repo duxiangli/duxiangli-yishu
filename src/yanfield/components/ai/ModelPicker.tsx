@@ -24,7 +24,7 @@ import {
 import { THINKING_OPTIONS, thinkingProfile, modelThinking, supportsThinking, thinkingKey, type ThinkingLevel } from "@/lib/ai/thinking";
 import { Spinner, useToast } from "@/components/ui/kit";
 import { apiGet, apiPatch, notifyDataChanged, useDataChanged } from "@/lib/client/api";
-import type { AiProfilesStatePublic, ModelProfile } from "@/lib/ai/providers/types";
+import type { AiProfilesStatePublic, ModelOverrideSelection, ModelProfile } from "@/lib/ai/providers/types";
 import type { AppSettings, ModelOption, ProviderConfig } from "@/lib/types";
 import { cn } from "@/lib/ui/cn";
 import { formatTokens } from "./utils";
@@ -49,6 +49,10 @@ export interface ModelPickerProps {
   target: ModelTargetInfo | null;
   /** PATCH 成功后把最新设置回传给面板，触发顶栏 / 其它区域刷新 */
   onChanged: (settings: AppSettings) => void;
+  /** 可选：当前会话临时模型覆盖（如从冲突/诊断面板带入指定模型） */
+  sessionOverride?: ModelOverrideSelection | null;
+  /** 用户在选择器里主动切换模型时，清除当前会话临时覆盖 */
+  onSessionOverrideClear?: () => void;
   /** footer：输入区底部样式；header：面板标题栏徽标样式 */
   variant?: "footer" | "header";
   disabled?: boolean;
@@ -60,6 +64,8 @@ export function ModelPicker({
   providers,
   target,
   onChanged,
+  sessionOverride = null,
+  onSessionOverrideClear,
   variant = "footer",
   disabled = false,
   className,
@@ -96,10 +102,15 @@ export function ModelPicker({
     () => (gatewayState?.profiles ?? []).filter((p) => p.enabled),
     [gatewayState?.profiles],
   );
-  const activeGatewayProfile = React.useMemo(
-    () => gatewayProfiles.find((p) => p.id === gatewayState?.defaultProfileId) ?? gatewayProfiles[0] ?? null,
-    [gatewayProfiles, gatewayState?.defaultProfileId],
-  );
+  const activeGatewayProfile = React.useMemo(() => {
+    if (sessionOverride) {
+      const matched = gatewayProfiles.find((p) => p.id === sessionOverride.profileId);
+      if (matched) {
+        return sessionOverride.model ? { ...matched, model: sessionOverride.model } : matched;
+      }
+    }
+    return gatewayProfiles.find((p) => p.id === gatewayState?.defaultProfileId) ?? gatewayProfiles[0] ?? null;
+  }, [gatewayProfiles, gatewayState?.defaultProfileId, sessionOverride]);
 
   const loadGatewayState = React.useCallback(() => {
     void apiGet<AiProfilesStatePublic>("/api/ai/providers")
@@ -251,6 +262,7 @@ export function ModelPicker({
           profile: { id: prof.id, model: modelId },
         });
         setGatewayState(next);
+        onSessionOverrideClear?.();
         notifyDataChanged("providers");
         toast({
           title: tr("默认模型已切换"),
@@ -283,6 +295,7 @@ export function ModelPicker({
       }
       setBusy(`${provider.id}:${model.id}`);
       setError(null);
+      onSessionOverrideClear?.();
       try {
         // 用户只选一个「默认模型」：chat / prose 写同值
         const updated = await apiPatch<AppSettings>("/api/settings", {
@@ -450,7 +463,7 @@ export function ModelPicker({
                             ) : null}
                           </div>
                           {modelList.map((mid) => {
-                            const selected = isActiveProfile && prof.model === mid;
+                            const selected = isActiveProfile && activeGatewayProfile?.model === mid;
                             const key = `gw:${prof.id}:${mid}`;
                             return (
                               <button

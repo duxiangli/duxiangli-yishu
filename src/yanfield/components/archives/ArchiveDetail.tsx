@@ -13,15 +13,23 @@ import {
   Clock3,
   FileWarning,
   Link2,
+  MessageSquare,
   Pencil,
   RefreshCw,
   Trash2,
   Users,
 } from "lucide-react";
 import { Badge, Button, Card, ConfirmDialog, Sheet, useToast } from "@/components/ui/kit";
-import { apiDelete, notifyDataChanged } from "@/lib/client/api";
+import { apiDelete, notifyDataChanged, useApi, useDataChanged } from "@/lib/client/api";
 import { useT } from "@/lib/i18n";
-import { ARCHIVE_STATUS_LABEL, type Chapter, type StoryArchive } from "@/lib/types";
+import {
+  buildGroupedModelOptions,
+  decodeModelSelection,
+  type AiProfilesStatePublic,
+} from "@/lib/ai/providers/types";
+import { buildConflictDiscussionHandOff } from "@/lib/archives/conflict-handoff";
+import { handToAssistant } from "@/lib/editor/hand-off";
+import { ARCHIVE_STATUS_LABEL, type ArchiveConflict, type Chapter, type StoryArchive } from "@/lib/types";
 import { cn, formatRelativeTime, formatWords } from "@/lib/ui/cn";
 import { PanelCard, stripChapterNumber } from "@/components/outline/form-kit";
 import { extractChapterArchive } from "./extract";
@@ -62,11 +70,38 @@ export function ArchiveDetail({
   const [deleting, setDeleting] = React.useState(false);
   const [extracting, setExtracting] = React.useState(false);
   const [markSheetOpen, setMarkSheetOpen] = React.useState(false);
+  const [selectedModelValue, setSelectedModelValue] = React.useState<string>("");
   const abortRef = React.useRef<AbortController | null>(null);
+
+  const gatewayApi = useApi<AiProfilesStatePublic>("/api/ai/providers");
+  useDataChanged(() => {
+    void gatewayApi.refresh();
+  }, ["providers"]);
+
+  const modelGroups = React.useMemo(
+    () => buildGroupedModelOptions(gatewayApi.data?.profiles ?? []),
+    [gatewayApi.data?.profiles],
+  );
+  const selectedModelLabel = React.useMemo(() => {
+    if (!selectedModelValue) return null;
+    for (const group of modelGroups) {
+      const hit = group.options.find((opt) => opt.value === selectedModelValue);
+      if (hit) return hit.label;
+    }
+    return null;
+  }, [modelGroups, selectedModelValue]);
+
+  // 若选中的模型档位被禁用或删除，自动回落为「跟随任务分流」
+  React.useEffect(() => {
+    if (!selectedModelValue || !gatewayApi.data) return;
+    if (!selectedModelLabel) setSelectedModelValue("");
+  }, [gatewayApi.data, selectedModelLabel, selectedModelValue]);
 
   React.useEffect(() => () => abortRef.current?.abort(), []);
 
   const stale = archive.status === "stale";
+  const resolvedChapterNo = chapterNo ?? (archive.orderIndex || 1);
+  const resolvedChapterTitle = stripChapterNumber(archive.chapterTitle || chapter?.title || "");
 
   const reextract = async () => {
     if (!archive.chapterId) {
@@ -76,8 +111,15 @@ export function ArchiveDetail({
     const controller = new AbortController();
     abortRef.current = controller;
     setExtracting(true);
+    const decodedModel = decodeModelSelection(selectedModelValue);
     try {
-      const result = await extractChapterArchive({ novelId, chapterId: archive.chapterId, signal: controller.signal });
+      const result = await extractChapterArchive({
+        novelId,
+        chapterId: archive.chapterId,
+        profileId: decodedModel?.profileId,
+        model: decodedModel?.model,
+        signal: controller.signal,
+      });
       if (result.ok) {
         const conflicts = result.newConflicts ?? 0;
         if (result.preservedManual) {
@@ -136,6 +178,31 @@ export function ArchiveDetail({
     });
   };
 
+  const discussConflictsInAi = React.useCallback(
+    (mode: "single" | "batch", conflicts: ArchiveConflict[], conflictIndex?: number) => {
+      if (conflicts.length === 0) return;
+      const detail = buildConflictDiscussionHandOff({
+        archive,
+        chapterNo: resolvedChapterNo,
+        chapterTitle: resolvedChapterTitle,
+        conflicts,
+        mode,
+        conflictIndex,
+        selectedModelValue,
+        selectedModelLabel,
+      });
+      handToAssistant(detail);
+      toast({
+        title: tr("已带入 AI 讨论口径"),
+        description: selectedModelLabel
+          ? tr("仅预填冲突上下文与模型（{model}），确认后再发送，不会自动改稿。", { model: selectedModelLabel })
+          : tr("仅预填冲突上下文与讨论起手句，确认后再发送，不会自动改稿。"),
+        tone: "success",
+      });
+    },
+    [archive, resolvedChapterNo, resolvedChapterTitle, selectedModelLabel, selectedModelValue, toast, tr],
+  );
+
   const editor = (
     <ArchiveEditor
       open={editorOpen}
@@ -165,9 +232,30 @@ export function ArchiveDetail({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone={stale ? "gold" : archive.status === "pending" ? "danger" : "jade"}>
+            <Badge tone={stale ? "gold" : archive.status === "pending" ? "danger" : "jade"} className="shrink-0 whitespace-nowrap">
               {archive.status === "fresh" ? tr("最新档案") : tr(ARCHIVE_STATUS_LABEL[archive.status])}
             </Badge>
+            {modelGroups.length > 0 ? (
+              <select
+                aria-label={tr("选择检查与讨论模型")}
+                title={selectedModelLabel ? tr("当前指定模型：{model}", { model: selectedModelLabel }) : tr("跟随任务分流")}
+                value={selectedModelValue}
+                onChange={(event) => setSelectedModelValue(event.target.value)}
+                disabled={extracting}
+                className="h-7 max-w-[200px] min-w-0 rounded border border-line bg-surface px-2 text-[11.5px] text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-50"
+              >
+                <option value="">{tr("跟随任务分流")}</option>
+                {modelGroups.map((group) => (
+                  <optgroup key={group.profileId} label={group.profileName}>
+                    {group.options.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            ) : null}
             <Button
               variant="ghost"
               size="sm"
@@ -216,22 +304,55 @@ export function ArchiveDetail({
 
       {archive.conflicts.length > 0 ? (
         <div className="rounded-md border border-line bg-surface">
-          <div className="flex flex-wrap items-center gap-2 border-b border-line px-3.5 py-2.5">
-            <AlertTriangle className="size-4 shrink-0 text-danger" />
-            <span className="text-[12.5px] font-medium text-ink">{tr("待确认冲突 {count} 项", { count: archive.conflicts.length })}</span>
-            <span className="text-[11px] text-ink-3">{tr("档案与正文表述不一致，需要人来裁决，AI 不自行取舍。")}</span>
-            <Button variant="ghost" size="sm" className="ml-auto text-ink-3" onClick={() => setMarkSheetOpen(true)}>
-              {tr("查看处理方式")}
-            </Button>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3.5 py-2.5">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+              <AlertTriangle className="size-4 shrink-0 text-danger" />
+              <span className="shrink-0 whitespace-nowrap text-[12.5px] font-medium text-ink">
+                {tr("待确认冲突 {count} 项", { count: archive.conflicts.length })}
+              </span>
+              <span className="min-w-0 text-[11px] leading-snug text-ink-3">
+                {tr("档案与正文表述不一致，需要人来裁决，AI 不自行取舍。")}
+              </span>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<MessageSquare className="size-3.5" />}
+                onClick={() => discussConflictsInAi("batch", archive.conflicts)}
+              >
+                {tr("带入 AI 讨论全部待确认项")}
+              </Button>
+              <Button variant="ghost" size="sm" className="text-ink-3" onClick={() => setMarkSheetOpen(true)}>
+                {tr("查看处理方式")}
+              </Button>
+            </div>
           </div>
           <div className="divide-y divide-line">
             {archive.conflicts.map((conflict, index) => (
               <div key={index} className="px-3.5 py-2.5">
-                <div className="flex items-start gap-2">
-                  <Badge tone="danger">{tr("待确认")}</Badge>
-                  <div className="min-w-0">
-                    <p className="text-[12.5px] font-medium text-ink">{conflict.topic || tr("未命名冲突")}</p>
-                    <p className="mt-0.5 whitespace-pre-wrap text-[12px] leading-relaxed text-ink-2">{conflict.detail}</p>
+                <div className="flex items-start gap-2.5">
+                  <Badge tone="danger" className="mt-0.5 shrink-0 self-start whitespace-nowrap">
+                    {tr("待确认")}
+                  </Badge>
+                  <div className="min-w-0 flex-1 break-words">
+                    <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
+                      <p className="min-w-0 flex-1 break-words text-[12.5px] font-medium leading-snug text-ink">
+                        {conflict.topic || tr("未命名冲突")}
+                      </p>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 shrink-0 px-2 text-[11px] text-ink-2 hover:text-ink"
+                        icon={<MessageSquare className="size-3" />}
+                        onClick={() => discussConflictsInAi("single", [conflict], index)}
+                      >
+                        {tr("与 AI 讨论口径")}
+                      </Button>
+                    </div>
+                    <p className="mt-1 whitespace-pre-wrap break-words text-[12px] leading-relaxed text-ink-2">
+                      {conflict.detail}
+                    </p>
                   </div>
                 </div>
               </div>

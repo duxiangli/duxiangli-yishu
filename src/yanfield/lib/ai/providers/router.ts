@@ -9,7 +9,7 @@ import { openAiResponsesAdapter } from "./openai-responses";
 import { ProviderGatewayError, stripThinkTags } from "./security";
 import { getAiProfilesState, getProfileCredentials } from "./store";
 import { streamWithToolFallback } from "./tool-fallback";
-import { parseRoleAssignment, type RoleAssignmentValue } from "./types";
+import { decodeModelSelection, parseRoleAssignment, type RoleAssignmentValue } from "./types";
 import type {
   ModelProfile,
   ModelProtocol,
@@ -57,18 +57,23 @@ export { parseRoleAssignment } from "./types";
 
 /**
  * 按任务角色解析目标模型档位：
- * explicitProfileId（手动选择，优先级最高且不带 model 覆盖）-> roleAssignments[role] -> 角色回退链
- * -> defaultProfileId -> 首个可用启用档位。
- * 路由赋值若带 model，则在命中档位上覆盖具体模型（同一服务商下按功能分流不同套餐模型）。
+ * explicitProfileId（手动选择，支持纯 profileId 或 profileId::model，或搭配 explicitModel，优先级最高）
+ * -> roleAssignments[role] -> 角色回退链 -> defaultProfileId -> 首个可用启用档位。
+ * 路由赋值或显式覆盖若带 model，则在命中档位上覆盖具体模型（同一服务商下按功能分流或临时切换不同套餐模型）。
  * 若无可用档位（例如未配置任何 Key 且未配 Ollama），返回 null 供调用方回退离线 Demo。
  */
 export function resolveProfileForRole(
   role: ModelTaskRole,
   explicitProfileId?: string | null,
+  explicitModel?: string | null,
 ): ResolvedProfileCredentials | null {
   const state = getAiProfilesState();
   const candidates: Array<{ id: string; model?: string }> = [];
-  if (explicitProfileId) candidates.push({ id: explicitProfileId });
+  const decodedExplicit = decodeModelSelection(explicitProfileId);
+  const cleanExplicitModel = typeof explicitModel === "string" && explicitModel.trim() ? explicitModel.trim() : undefined;
+  if (decodedExplicit) {
+    candidates.push({ id: decodedExplicit.profileId, model: cleanExplicitModel ?? decodedExplicit.model });
+  }
   for (const target of [role, ...(ROLE_FALLBACK_CHAIN[role] ?? [])]) {
     const assigned = parseRoleAssignment(state.roleAssignments[target]);
     if (assigned) candidates.push({ id: assigned.profileId, model: assigned.model });
@@ -97,8 +102,9 @@ export function resolveProfileForRole(
 export function getActiveWindowBudgetForRole(
   role: ModelTaskRole,
   explicitProfileId?: string | null,
+  explicitModel?: string | null,
 ): { contextWindow: number; maxOutputTokens: number; profile: ModelProfile } | null {
-  const creds = resolveProfileForRole(role, explicitProfileId);
+  const creds = resolveProfileForRole(role, explicitProfileId, explicitModel);
   if (!creds) return null;
   return {
     contextWindow: creds.profile.contextWindow,
@@ -111,8 +117,9 @@ export async function* streamUnifiedCompletion(
   role: ModelTaskRole,
   request: UnifiedCompletionRequest,
   explicitProfileId?: string | null,
+  explicitModel?: string | null,
 ): AsyncGenerator<UnifiedStreamEvent> {
-  const creds = resolveProfileForRole(role, explicitProfileId);
+  const creds = resolveProfileForRole(role, explicitProfileId, explicitModel);
   if (!creds) {
     throw new ProviderGatewayError(
       "NO_USABLE_PROFILE",
@@ -154,8 +161,9 @@ export async function completeUnifiedJson(
   role: ModelTaskRole,
   request: UnifiedCompletionRequest,
   explicitProfileId?: string | null,
+  explicitModel?: string | null,
 ): Promise<UnifiedJsonResult> {
-  const creds = resolveProfileForRole(role, explicitProfileId);
+  const creds = resolveProfileForRole(role, explicitProfileId, explicitModel);
   if (!creds) {
     throw new ProviderGatewayError(
       "NO_USABLE_PROFILE",

@@ -32,7 +32,7 @@ import {
   streamUnifiedCompletion,
 } from "@/lib/ai/providers/router"
 import { getAiProfilesState } from "@/lib/ai/providers/store"
-import type { ModelTaskRole } from "@/lib/ai/providers/types"
+import { encodeModelSelection, type ModelTaskRole } from "@/lib/ai/providers/types"
 import { runAgentV2Loop } from "./v2/loop"
 import { getAgentSkill, MEME_REVIEW_INSTRUCTION, OUTLINE_DISCIPLINE_INSTRUCTION } from "./v2/skills"
 import { MAX_SINGLE_TOOL_RESULT_CHARS } from "./v2/context-compactor"
@@ -79,7 +79,10 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
     patchOnly || request.writingPreset === "deai"
       ? "rewrite"
       : (skillRole ?? (preLocalRewriteMode ? "rewrite" : "writing"));
-  const activeGatewayProfile = resolveProfileForRole(activeTaskRole, request.profileId)
+  const activeGatewayProfile = resolveProfileForRole(activeTaskRole, request.profileId, request.model)
+  const resolvedGatewaySelection = activeGatewayProfile
+    ? encodeModelSelection(activeGatewayProfile.profile.id, activeGatewayProfile.profile.model)
+    : undefined
   let legacyTarget: ResolvedTarget | null = null
   try {
     legacyTarget = resolveTarget("chat")
@@ -134,8 +137,9 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
   const selection=config.includeSelection?request.selection:undefined
   const model = target.provider.models.find(item => item.id === target.model)
   const activeProfileBudget = getActiveWindowBudgetForRole(
-    preLocalRewriteMode ? "rewrite" : "writing",
+    activeTaskRole,
     request.profileId,
+    request.model,
   )
   const window = activeProfileBudget?.contextWindow ?? model?.contextWindow ?? 0
   const reserve = config.maxTokens || activeProfileBudget?.maxOutputTokens || model?.maxOutputTokens || 8000
@@ -326,7 +330,7 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
         selection,
         history: request.history,
         castEntityIds: request.castEntityIds,
-        profileId: activeGatewayProfile.profile.id,
+        profileId: resolvedGatewaySelection ?? activeGatewayProfile.profile.id,
         enableBeatPlan: request.enableBeatPlan,
         approvedBeats: request.approvedBeats,
         composeMode: request.composeMode,
@@ -627,6 +631,7 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
           signal,
         },
         activeGatewayProfile.profile.id,
+        activeGatewayProfile.profile.model,
       )) {
         signal?.throwIfAborted()
         if (ev.type === "reasoning_delta") {

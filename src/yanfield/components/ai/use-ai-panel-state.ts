@@ -5,6 +5,7 @@ import { ApiError, apiPatch } from "@/lib/client/api";
 import { HAND_OFF_EVENT, takeHandOff, type HandOffDetail } from "@/lib/editor/hand-off";
 import { useT } from "@/lib/i18n";
 import type { AgentSkillId } from "@/lib/ai/agent/v2/types";
+import type { ModelOverrideSelection } from "@/lib/ai/providers/types";
 import type { AppSettings, ContextConfig, MemeInjection } from "@/lib/types";
 import { readSession, writeSession } from "@/lib/ui/session-cache";
 import { useToast } from "@/components/ui/kit";
@@ -19,6 +20,7 @@ export interface HandOffTaskState {
   id: string;
   label: string;
   skillId?: AgentSkillId;
+  modelOverride?: ModelOverrideSelection | null;
   mode?: "character_epistemic_rewrite";
   characterId?: string;
   characterName?: string;
@@ -180,6 +182,7 @@ export function useAiPanelState({
           id: detail.taskId,
           label: detail.taskLabel,
           skillId: detail.skillId,
+          modelOverride: detail.modelOverride,
           mode: detail.mode,
           characterId: detail.characterId,
           characterName: detail.characterName,

@@ -80,6 +80,79 @@ export function parseRoleAssignment(
   return null;
 }
 
+/** 面板级或会话级模型覆盖（支持同服务商下精确指定某个套餐模型）。 */
+export interface ModelOverrideSelection {
+  profileId: string;
+  model?: string;
+}
+
+/** 将模型覆盖编码为下拉框取值：`profileId` 或 `profileId::model`。 */
+export function encodeModelSelection(profileId: string, model?: string | null): string {
+  const id = profileId.trim();
+  if (!id) return "";
+  const m = typeof model === "string" ? model.trim() : "";
+  return m ? `${id}::${m}` : id;
+}
+
+/** 解码下拉框或请求里的模型覆盖字符串（空串返回 null；兼容纯 profileId 与 profileId::model）。 */
+export function decodeModelSelection(value: string | null | undefined): ModelOverrideSelection | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const sep = trimmed.indexOf("::");
+  if (sep < 0) return { profileId: trimmed };
+  const profileId = trimmed.slice(0, sep).trim();
+  const model = trimmed.slice(sep + 2).trim();
+  if (!profileId) return null;
+  return model ? { profileId, model } : { profileId };
+}
+
+export interface GroupedModelOptionGroup {
+  profileId: string;
+  profileName: string;
+  defaultModel: string;
+  options: Array<{
+    value: string;
+    profileId: string;
+    model: string;
+    label: string;
+    isDefault: boolean;
+  }>;
+}
+
+/**
+ * 将已启用服务商档位整理为按服务商分组的模型选项，支持同服务商套餐多模型（profileId::model）。
+ */
+export function buildGroupedModelOptions(profiles: ModelProfile[]): GroupedModelOptionGroup[] {
+  const groups: GroupedModelOptionGroup[] = [];
+  for (const profile of profiles) {
+    if (!profile.enabled) continue;
+    const primary = profile.model.trim();
+    const seen = new Set<string>();
+    const modelIds: string[] = [];
+    for (const candidate of [primary, ...(profile.models ?? [])]) {
+      const m = typeof candidate === "string" ? candidate.trim() : "";
+      if (!m || seen.has(m)) continue;
+      seen.add(m);
+      modelIds.push(m);
+    }
+    if (modelIds.length === 0) continue;
+    groups.push({
+      profileId: profile.id,
+      profileName: profile.name,
+      defaultModel: primary || modelIds[0],
+      options: modelIds.map((model, index) => ({
+        value: encodeModelSelection(profile.id, model),
+        profileId: profile.id,
+        model,
+        label: `${profile.name} / ${model}`,
+        isDefault: index === 0 && Boolean(primary),
+      })),
+    });
+  }
+  return groups;
+}
+
 export interface AiProfilesStatePublic {
   profiles: ModelProfile[];
   defaultProfileId: string | null;

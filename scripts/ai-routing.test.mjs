@@ -71,7 +71,10 @@ try {
     stdin: {
       contents: [
         'export * as router from "@/lib/ai/providers/router"',
+        'export * as providerTypes from "@/lib/ai/providers/types"',
         'export * as store from "@/lib/ai/providers/store"',
+        'export * as conflictHandoff from "@/lib/archives/conflict-handoff"',
+        'export * as handOff from "@/lib/editor/hand-off"',
         'export * as openaiChat from "@/lib/ai/providers/openai-chat"',
         'export * as diagnosis from "@/lib/ai/error-diagnosis"',
         'export * as skills from "@/lib/ai/agent/v2/skills"',
@@ -276,7 +279,147 @@ try {
     console.log("[ai-routing] R03 passed (Chinese diagnosis for reasoning_effort 400 / 401 / 429 / context overflow / 5xx + request id + local preflight)");
   }
 
-  console.log("[ai-routing] ALL 3 GROUPS PASSED");
+  // R04: 冲突面板模型选择器（跟随分流 vs 同服务商 profileId::model）与「与 AI 讨论口径」单条/批量交接
+  {
+    // 恢复双服务商多模型档位配置（R01 尾部为测报错改写了临时配置文件）
+    fs.writeFileSync(
+      path.join(dir, "ai-profiles.json"),
+      JSON.stringify({
+        version: 1,
+        profiles: [
+          {
+            id: qwenId,
+            name: "通义千问 (Qwen)",
+            protocol: "openai_chat",
+            baseUrl: "https://example.invalid/v1",
+            model: "qwen4-max",
+            models: ["qwen4-max", "glm-5.3", "qwen3.8-flash"],
+            contextWindow: 128000,
+            maxOutputTokens: 8192,
+            capabilities,
+            allowLocalhost: true,
+            enabled: true,
+          },
+          {
+            id: deepseekId,
+            name: "DeepSeek",
+            protocol: "openai_chat",
+            baseUrl: "https://example.invalid/v2",
+            model: "deepseek-chat",
+            contextWindow: 128000,
+            maxOutputTokens: 8192,
+            capabilities,
+            allowLocalhost: true,
+            enabled: true,
+          },
+        ],
+        defaultProfileId: qwenId,
+        roleAssignments: { extraction: deepseekId },
+      }),
+      "utf8",
+    );
+
+    const profilesState = mod.store.getAiProfilesState();
+    const groups = mod.providerTypes.buildGroupedModelOptions(profilesState.profiles);
+    assert.equal(groups.length, 2, "应按已启用服务商分成 2 组");
+    const qwenGroup = groups.find((g) => g.profileId === qwenId);
+    assert.ok(qwenGroup, "应包含通义千问服务商分组");
+    assert.deepEqual(
+      qwenGroup.options.map((opt) => opt.value),
+      [`${qwenId}::qwen4-max`, `${qwenId}::glm-5.3`, `${qwenId}::qwen3.8-flash`],
+      "同服务商应按 profileId::model 列出全部套餐模型",
+    );
+
+    // 默认跟随任务分流（空串） vs 指定同服务商 profileId::model
+    assert.equal(mod.providerTypes.decodeModelSelection(""), null, "默认「跟随任务分流」应解码为 null");
+    assert.deepEqual(
+      mod.providerTypes.decodeModelSelection(`${qwenId}::glm-5.3`),
+      { profileId: qwenId, model: "glm-5.3" },
+      "应准确解码同服务商 profileId::model",
+    );
+
+    // 路由层透传：默认跟随 extraction 分流，指定 profileId::model 与分参 override 均优先命中具体模型
+    const routedDefault = mod.router.resolveProfileForRole("extraction");
+    assert.equal(routedDefault.profile.id, deepseekId, "默认跟随分流时 extraction 仍走 deepseek 槽位");
+    const routedEncoded = mod.router.resolveProfileForRole("extraction", `${qwenId}::glm-5.3`);
+    assert.equal(routedEncoded.profile.id, qwenId);
+    assert.equal(routedEncoded.profile.model, "glm-5.3", "传 profileId::model 必须命中同服务商下的 glm-5.3");
+    const routedSplit = mod.router.resolveProfileForRole("audit", qwenId, "qwen3.8-flash");
+    assert.equal(routedSplit.profile.id, qwenId);
+    assert.equal(routedSplit.profile.model, "qwen3.8-flash", "传独立 explicitModel 必须命中 qwen3.8-flash");
+
+    // 冲突项「与 AI 讨论口径」单条与批量交接载荷校验
+    const sampleArchive = {
+      id: "arch_ch12",
+      chapterId: "ch_12",
+      chapterTitle: "第十二章 沉船账本",
+      orderIndex: 12,
+      chapterSummary: "周晚在码头发觉账本少记了两筐盐引，和账房对质。",
+      conflicts: [
+        {
+          topic: "账本盐引数量",
+          detail: "前档记录第十章结余为 18 筐盐引；本章正文写账房报出结余 12 筐，差额未交代去向。",
+          status: "pending",
+        },
+        {
+          topic: "林二出场位置",
+          detail: "既有档案写林二已在十一章离船去城东；本章正文写他仍在甲板搬货。",
+          status: "pending",
+        },
+      ],
+    };
+
+    const singleDetail = mod.conflictHandoff.buildConflictDiscussionHandOff({
+      archive: sampleArchive,
+      chapterNo: 12,
+      chapterTitle: "沉船账本",
+      conflicts: [sampleArchive.conflicts[0]],
+      mode: "single",
+      conflictIndex: 0,
+      selectedModelValue: `${qwenId}::glm-5.3`,
+      selectedModelLabel: "通义千问 (Qwen) / glm-5.3",
+    });
+    assert.equal(singleDetail.autoSend, false, "单条讨论必须严格 autoSend=false");
+    assert.equal(singleDetail.patchOnly, false, "单条讨论必须严格 patchOnly=false");
+    assert.equal(singleDetail.skillId, "continuity_auditor", "冲突核对应使用只读审计技能避免直接改稿");
+    assert.deepEqual(
+      singleDetail.modelOverride,
+      { profileId: qwenId, model: "glm-5.3" },
+      "面板选定的 profileId::model 必须透传到交接载荷",
+    );
+    assert.ok(singleDetail.scenePackText.includes("账本盐引数量"), "上下文必须包含冲突标题");
+    assert.ok(singleDetail.scenePackText.includes("18 筐盐引"), "上下文必须包含前档口径摘录");
+    assert.ok(singleDetail.scenePackText.includes("12 筐"), "上下文必须包含本章原文口径");
+    assert.ok(singleDetail.scenePackText.includes("前档/既有档案口径摘录"), "应结构化标出前档口径摘录");
+    assert.ok(singleDetail.scenePackText.includes("本章原文口径摘录"), "应结构化标出本章原文口径摘录");
+    assert.ok(singleDetail.scenePackText.includes("第 12 章 · 沉船账本"), "上下文必须包含涉及章节信息");
+    assert.ok(singleDetail.prompt.includes("前档记忆串号"), "起手句应引导先核对前档记忆串号/章节错位还是正文有误");
+
+    // 批量讨论 + 默认跟随分流（modelOverride === null）+ handToAssistant / takeHandOff 闭环
+    const batchDetail = mod.conflictHandoff.buildConflictDiscussionHandOff({
+      archive: sampleArchive,
+      chapterNo: 12,
+      chapterTitle: "沉船账本",
+      conflicts: sampleArchive.conflicts,
+      mode: "batch",
+      selectedModelValue: "",
+    });
+    assert.equal(batchDetail.autoSend, false, "批量讨论必须严格 autoSend=false");
+    assert.equal(batchDetail.patchOnly, false, "批量讨论必须严格 patchOnly=false");
+    assert.equal(batchDetail.modelOverride, null, "未手动选模型时 modelOverride 必须为 null（跟随分流）");
+    assert.ok(batchDetail.taskLabel.includes("2 项"), "批量徽标应注明待确认冲突项数");
+    assert.ok(batchDetail.scenePackText.includes("账本盐引数量") && batchDetail.scenePackText.includes("林二出场位置"), "批量上下文必须包含全部待确认项");
+
+    mod.handOff.handToAssistant(singleDetail);
+    const consumed = mod.handOff.takeHandOff();
+    assert.ok(consumed, "交接通道应能完整接收冲突讨论载荷");
+    assert.equal(consumed.autoSend, false);
+    assert.deepEqual(consumed.modelOverride, { profileId: qwenId, model: "glm-5.3" });
+    assert.equal(mod.handOff.takeHandOff(), null);
+    console.log("[ai-routing] R04 passed (grouped provider::model selector + router override + single/batch conflict discussion handoff)");
+  }
+
+  console.log("[ai-routing] ALL 4 GROUPS PASSED");
 } finally {
   try {
     fs.rmSync(dir, { recursive: true, force: true });

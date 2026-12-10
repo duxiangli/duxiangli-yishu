@@ -129,7 +129,8 @@ export const POST = handle(async (request) => {
       castEntityIds: z.array(z.string().min(1).max(128)).max(60).optional(),
       mode: z.enum(["character_epistemic_rewrite", "local_rewrite"]).optional(),
       allowConflictBacklogOverride: z.boolean().optional(),
-      profileId: z.string().trim().min(1).max(80).optional(),
+      profileId: z.string().trim().min(1).max(200).optional(),
+      model: z.string().trim().min(1).max(160).optional(),
       skill: z
         .enum(["scene_writer", "continuity_auditor", "character_polish", "plot_architect", "research_qa"])
         .optional(),

@@ -55,7 +55,7 @@ import {
   type ArchivePayload,
 } from "@/lib/ai/archive-extract";
 import { ApiError } from "@/lib/api-utils";
-import { resolveProfileForRole } from "@/lib/ai/providers/router";
+import { resolveProfileForRole, streamUnifiedCompletion } from "@/lib/ai/providers/router";
 import { getAiProfilesState } from "@/lib/ai/providers/store";
 import { hasBookMemoryDb } from "@/lib/memory/db";
 import { estimateTokens, uid } from "@/lib/ui/cn";
@@ -775,6 +775,10 @@ function getBlueprintGoal(chapterId: string): string {
 export interface ArchiveExtractParams {
   novelId: string;
   chapterId: string;
+  /** 可选：面板模型选择器指定的档位（支持 profileId 或 profileId::model） */
+  profileId?: string | null;
+  /** 可选：面板模型选择器指定的同服务商具体模型名 */
+  model?: string | null;
   signal?: AbortSignal;
 }
 
@@ -842,8 +846,11 @@ export async function* runArchiveExtract(params: ArchiveExtractParams): AsyncGen
   const startedAt = Date.now();
   const chapter = getChapter(params.chapterId);
   if (!chapter || chapter.novelId !== params.novelId) throw new ApiError("章节不存在", 404);
-  const target = resolveTarget("chat");
-  yield { type: "meta", runId: uid("run"), feature: "archive-extract", provider: target.provider.name, model: target.model };
+  const gatewayCreds = resolveProfileForRole("extraction", params.profileId, params.model);
+  const legacyTarget = gatewayCreds ? null : resolveTarget("chat");
+  const activeProviderName = gatewayCreds ? gatewayCreds.profile.name : legacyTarget!.provider.name;
+  const activeModelName = gatewayCreds ? gatewayCreds.profile.model : legacyTarget!.model;
+  yield { type: "meta", runId: uid("run"), feature: "archive-extract", provider: activeProviderName, model: activeModelName };
   const existing = getArchiveByChapter(chapter.id);
   const manual = existing?.generatedBy === "manual" ? existing : null;
 
@@ -885,7 +892,7 @@ export async function* runArchiveExtract(params: ArchiveExtractParams): AsyncGen
     }
   };
 
-  if (target.provider.kind === "demo") {
+  if (!gatewayCreds && legacyTarget?.provider.kind === "demo") {
     payload = normalizeArchive(buildDemoArchive(chapter.id), fallbackSummary);
     accumulated = JSON.stringify(payload);
     yield { type: "delta", text: accumulated };
@@ -898,7 +905,9 @@ export async function* runArchiveExtract(params: ArchiveExtractParams): AsyncGen
       chapterId: chapter.id,
       config,
     });
-    const declaredMax = target.provider.models.find((item) => item.id === target.model)?.maxOutputTokens;
+    const declaredMax = gatewayCreds
+      ? gatewayCreds.profile.maxOutputTokens
+      : legacyTarget!.provider.models.find((item) => item.id === legacyTarget!.model)?.maxOutputTokens;
     let parsed: unknown = null;
     for (let attempt = 0; ; attempt += 1) {
       const system = [
@@ -919,19 +928,44 @@ export async function* runArchiveExtract(params: ArchiveExtractParams): AsyncGen
       estimatedPrompt = estimateTokens(messages.map((item) => item.content).join("\n"));
       accumulated = "";
       reported = { prompt: 0, completion: 0 };
+      const maxTokens = archiveOutputBudget(declaredMax, attempt, config.maxTokens);
       try {
-        for await (const chunk of streamCompletion({
-          provider: target.provider,
-          model: target.model,
-          thinkingLevel: target.thinkingLevel === "default" ? "off" : target.thinkingLevel,
-          disableThinking: true,
-          messages,
-          temperature: 0.2,
-          maxTokens: archiveOutputBudget(declaredMax, attempt, config.maxTokens),
-          signal: params.signal,
-        })) {
-          if (absorbUsage(chunk, reported)) continue;
-          if (chunk.type === "delta") accumulated += chunk.text;
+        if (gatewayCreds) {
+          for await (const ev of streamUnifiedCompletion(
+            "extraction",
+            {
+              systemDynamicSuffix: system,
+              messages: [{ role: "user", content: user }],
+              temperature: 0.2,
+              maxOutputTokens: maxTokens,
+              reasoningEffort: "off",
+              signal: params.signal,
+            },
+            gatewayCreds.profile.id,
+            gatewayCreds.profile.model,
+          )) {
+            if (ev.type === "usage") {
+              if (typeof ev.inputTokens === "number") reported.prompt = ev.inputTokens;
+              if (typeof ev.outputTokens === "number") reported.completion = ev.outputTokens;
+              if (typeof ev.cacheReadTokens === "number") reported.cachedInputTokens = ev.cacheReadTokens;
+            } else if (ev.type === "text_delta") {
+              accumulated += ev.text;
+            }
+          }
+        } else {
+          for await (const chunk of streamCompletion({
+            provider: legacyTarget!.provider,
+            model: legacyTarget!.model,
+            thinkingLevel: legacyTarget!.thinkingLevel === "default" ? "off" : legacyTarget!.thinkingLevel,
+            disableThinking: true,
+            messages,
+            temperature: 0.2,
+            maxTokens,
+            signal: params.signal,
+          })) {
+            if (absorbUsage(chunk, reported)) continue;
+            if (chunk.type === "delta") accumulated += chunk.text;
+          }
         }
       } catch (error) {
         if (!isOutputLimitError(error) || params.signal?.aborted) throw error;
@@ -979,7 +1013,7 @@ export async function* runArchiveExtract(params: ArchiveExtractParams): AsyncGen
     sourceWordCount: chapter.wordCount,
     // 保持 manual，下次重新提取仍会保护作者的校订
     generatedBy: manual ? "manual" : "ai",
-    model: target.model,
+    model: activeModelName,
   });
 
   const usage = settleUsage(estimatedPrompt, estimateTokens(accumulated), reported, Date.now() - startedAt);
@@ -1007,8 +1041,8 @@ export async function* runArchiveExtract(params: ArchiveExtractParams): AsyncGen
     novelId: params.novelId,
     chapterId: chapter.id,
     feature: "archive-extract",
-    provider: target.provider.name,
-    model: target.model,
+    provider: activeProviderName,
+    model: activeModelName,
     promptTokens: usage.promptTokens,
       cachedInputTokens:usage.cachedInputTokens,cacheReportedInputTokens:usage.cacheReportedInputTokens,
     completionTokens: usage.completionTokens,

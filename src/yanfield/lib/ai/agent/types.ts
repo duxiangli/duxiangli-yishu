@@ -133,8 +133,10 @@ export interface AgentRequest {
   mode?: "character_epistemic_rewrite" | "local_rewrite";
   /** 可选：显式放行未决冲突积压门禁（默认 false，未决冲突 > 5 时阻断新章生成）。 */
   allowConflictBacklogOverride?: boolean;
-  /** 可选：指定本次写作/改写使用的多平台 ModelProfile ID。 */
+  /** 可选：指定本次写作/改写使用的多平台 ModelProfile ID（兼容 profileId::model）。 */
   profileId?: string;
+  /** 可选：指定该档位下具体使用的套餐模型名。 */
+  model?: string;
   /** A-2 / A-3 写作 Agent 2.0 & 3.0 技能、节拍规划、一致性终审、逐拍编排与工具循环参数（全可选，向后兼容）。 */
   skill?: import("./v2/types").AgentSkillId;
   /** 仅允许通过 propose_text_patch 产出正文补丁（按诊断修改）：严禁纯文本章末续写兜底 */

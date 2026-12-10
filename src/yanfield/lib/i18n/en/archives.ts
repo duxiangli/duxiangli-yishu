@@ -34,6 +34,16 @@ export const archives: Record<string, TranslateValue> = {
     "The archive and the manuscript disagree. A person decides; the AI won't choose for you.",
   "查看处理方式": "See how to resolve",
   "未命名冲突": "Untitled conflict",
+  "已带入 AI 讨论口径": "Loaded into AI for discussion",
+  "仅预填冲突上下文与模型（{model}），确认后再发送，不会自动改稿。":
+    "Conflict context and model ({model}) prefilled only—review before sending; no automatic rewrite.",
+  "仅预填冲突上下文与讨论起手句，确认后再发送，不会自动改稿。":
+    "Conflict context and starter prompt prefilled only—review before sending; no automatic rewrite.",
+  "选择检查与讨论模型": "Select model for check & discussion",
+  "当前指定模型：{model}": "Selected model: {model}",
+  "跟随任务分流": "Follow task routing",
+  "带入 AI 讨论全部待确认项": "Discuss all conflicts with AI",
+  "与 AI 讨论口径": "Discuss with AI",
 
   // 本章 / 角色 / 设定 / 总账 / 时间线
   "本章档案": "Chapter archive",
