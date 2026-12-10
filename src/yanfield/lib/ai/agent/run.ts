@@ -442,6 +442,11 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
               if (!repl) { mergedFlags.push(false); continue }
 
               if (!orig) {
+                if (patchOnly) {
+                  // patchOnly 模式兜底：严禁任何无定位锚点的补丁落入章末新增正文分支
+                  mergedFlags.push(false)
+                  continue
+                }
                 // 空锚点视为追加：只入尾部队列，绝不在循环中改变 blocks 长度，避免后续补丁段号偏移
                 appended.push(repl)
                 mergedFlags.push(true)

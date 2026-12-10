@@ -1670,7 +1670,172 @@ try {
     console.log("[ai-agent-v3] Group 13 passed (character arc AI fill-in + reverse outline context + Chinese diagnosis + world rules in auditor & patchOnly)");
   }
 
-  console.log("[ai-agent-v3] ALL 16 GROUPS PASSED (Group 1-13 + 3b/5b/7b)");} finally {
+  // ========================================================================
+  // Group 14: propose_text_patch 硬拦截（patchOnly 禁无锚点新增正文 + 正文净化校验 + 出口对齐）
+  // ========================================================================
+  {
+    const reg = new mod.registryMod.AgentToolRegistry();
+    mod.builtinTools.registerBuiltinWritingTools(reg);
+    const writer = mod.skillsMod.getAgentSkill("scene_writer");
+    let emittedPatches = 0;
+    const baseCtx = {
+      novelId: novel.id,
+      chapterId: ch2.id,
+      currentChapterSeq: 2,
+      onTextPatch: () => {
+        emittedPatches += 1;
+      },
+    };
+    const expectedEmptyAnchorMsg =
+      "拒绝提交：按诊断修改正文（patchOnly）严禁提交无定位锚点的新增正文补丁。跳过的条目、未改理由与核验结论请直接在最终文字回复中输出，不得调用 propose_text_patch 写入正文。";
+
+    // 1) patchOnly 下空锚点 / 纯空白 / 缺失锚点 / 仅 [P1] 编号都必须被工具层硬拒绝
+    for (const badAnchorArgs of [
+      { anchorQuote: "", replacementText: "陆沉抬眼望向江面。", reason: "空锚点测试" },
+      { anchorQuote: "   \n\t ", replacementText: "陆沉抬眼望向江面。", reason: "空白锚点测试" },
+      { paragraphIndex: 1, anchorQuote: "[P1]  ", replacementText: "陆沉抬眼望向江面。", reason: "仅段号锚点测试" },
+      { replacementText: "陆沉抬眼望向江面。", reason: "缺失锚点测试" },
+    ]) {
+      const res = await reg.invoke("propose_text_patch", badAnchorArgs, writer, false, { ...baseCtx, patchOnly: true });
+      assert.equal(res.ok, false, `patchOnly 必须拒绝无有效锚点调用: ${JSON.stringify(badAnchorArgs)}`);
+      assert.equal(res.errorCode, "PATCH_ANCHOR_REQUIRED");
+      const parsedErr = JSON.parse(res.outputText);
+      assert.equal(parsedErr.error, expectedEmptyAnchorMsg, "必须返回规定的拒绝提示文案");
+    }
+    assert.equal(emittedPatches, 0, "被拦截的无锚点补丁不得触发 onTextPatch");
+
+    // 2) 补丁正文净化校验：拦截 Markdown 排版、内部工具字段名、典型审校汇报元话术（不限 patchOnly）
+    const metaReplacementCases = [
+      "**清单 5（土著梗回调）——低优先级，主动跳过**",
+      "**核验结论**：本轮已生成带 paragraphIndex 的锚点补丁。",
+      "### 审校说明\n暂未修改本段。",
+      "- 跳过第一项说明\n- 跳过第二项说明",
+      "正文之后补充说明：\n  - 建议保留原状",
+      "已按 paragraphIndex 精准定位并修改。",
+      "原 searchText 与 replaceText 差异不大。",
+      "当前处于 patchOnly 模式，未通过 tool_call 追加。",
+      "核验结论：该处与前文时间线一致，无需修改。",
+      "该条属于低优先级建议，本轮主动跳过。",
+      "此处存在互斥改法，等作者在方案一与方案二中拍板。",
+      "其余待修项已全部处理完毕。",
+      "清单 5 暂不调整，保留原句。",
+      "已提交两条锚点补丁供审阅。",
+    ];
+    for (const badText of metaReplacementCases) {
+      for (const patchOnlyFlag of [true, false]) {
+        const res = await reg.invoke(
+          "propose_text_patch",
+          {
+            paragraphIndex: 1,
+            anchorQuote: "漕船在秋雾中缓行，江水拍舷。",
+            replacementText: badText,
+            reason: "测试伪补丁拦截",
+          },
+          writer,
+          false,
+          { ...baseCtx, patchOnly: patchOnlyFlag },
+        );
+        assert.equal(res.ok, false, `必须拦截伪补丁 (patchOnly=${patchOnlyFlag}): ${badText}`);
+        assert.equal(res.errorCode, "PATCH_META_PROSE_REJECTED");
+        const parsedErr = JSON.parse(res.outputText);
+        assert.ok(
+          parsedErr.error.includes("最终聊天回复"),
+          `拦截提示必须引导模型改发到最终聊天回复，实际: ${parsedErr.error}`,
+        );
+      }
+    }
+    assert.equal(emittedPatches, 0, "被拦截的伪补丁不得触发 onTextPatch");
+
+    // 3) 正常纯小说正文（含普通词「清单」、破折号「——」、船号「甲-3」）仍应通过
+    const validRes = await reg.invoke(
+      "propose_text_patch",
+      {
+        paragraphIndex: 2,
+        anchorQuote: "漕船在秋雾中缓行，江水拍舷。",
+        replacementText: "甲-3 漕船在秋雾中缓行——舱里那份货清单还压在枕下，江水拍舷。",
+        reason: "补足船号与细节",
+      },
+      writer,
+      false,
+      { ...baseCtx, patchOnly: true },
+    );
+    assert.equal(validRes.ok, true, "合法带锚点的纯小说正文补丁必须通过校验");
+    assert.equal(emittedPatches, 1, "合法补丁应触发 1 次 onTextPatch");
+
+    // 4) 端到端 patchOnly 闭环：模型同轮发 1 条空锚点 + 1 条含元报告伪补丁 + 1 条合法补丁
+    //    工具层拦截前两条，AgentReview 仅落入 1 条合法改动，绝不出现无锚点「新增正文」
+    const chGuard = mod.repo.createChapter(novel.id, {
+      title: "第十一章 补丁硬拦截验收",
+      volumeId: vol.id,
+      content: "<p>陆沉站在舵楼前翻看账册。</p><p>江雾渐浓，码头灯火明灭。</p>",
+    });
+    scenario.multiPatches = [
+      {
+        anchorQuote: "",
+        replacementText: "**清单 5（土著梗回调）——低优先级，主动跳过**",
+        reason: "误把跳过说明当新增正文",
+      },
+      {
+        paragraphIndex: 2,
+        anchorQuote: "江雾渐浓，码头灯火明灭。",
+        replacementText: "**核验结论**：已提交带 paragraphIndex 的锚点补丁，其余待修项主动跳过。",
+        reason: "误把核验结论写入正文",
+      },
+      {
+        paragraphIndex: 1,
+        anchorQuote: "陆沉站在舵楼前翻看账册。",
+        replacementText: "陆沉立在舵楼前，逐页翻看账册。",
+        reason: "诊断第 1 条：细化动作",
+      },
+    ];
+    scenario.mode = "multi_patch_same_chapter";
+    scenario.step = 0;
+    scenario.requests = [];
+    let guardPatchRun;
+    for await (const ev of mod.agentRunMod.runAgent({
+      novelId: novel.id,
+      chapterId: chGuard.id,
+      message: "请按诊断修改正文",
+      skill: "scene_writer",
+      patchOnly: true,
+      enableCritic: false,
+      maxSteps: 3,
+      profileId,
+    })) {
+      if (ev.type === "agent") guardPatchRun = ev.run;
+    }
+
+    const req1Sys = (scenario.requests[0].messages || [])
+      .filter((m) => m.role === "system")
+      .map((m) => String(m.content))
+      .join("\n");
+    assert.ok(
+      req1Sys.includes("未改条目、跳过原因与核验结论只能写在最终助手文字回复中，严禁通过 propose_text_patch 提交"),
+      "patchOnly 提示词必须显式锁死未改条目与核验结论的输出出口",
+    );
+
+    const req2ToolMsgs = (scenario.requests[1].messages || [])
+      .filter((m) => m.role === "tool")
+      .map((m) => String(m.content));
+    assert.equal(req2ToolMsgs.length, 3, "第 2 轮应收到 3 条 tool 结果反馈");
+    assert.ok(req2ToolMsgs[0].includes("严禁提交无定位锚点的新增正文补丁"), "第 1 条空锚点调用必须向模型返回拒绝提示");
+    assert.ok(req2ToolMsgs[1].includes("最终聊天回复"), "第 2 条元报告伪补丁必须向模型返回净化拦截提示");
+
+    assert.equal(guardPatchRun.textPatches?.length, 1, "仅 1 条合法补丁可进入 AgentReview");
+    const chChange = guardPatchRun.changes.find((c) => c.kind === "chapter");
+    assert.ok(chChange, "合法补丁仍应正常生成章节候选");
+    assert.ok(chChange.after.content.includes("逐页翻看账册"), "合法补丁改动必须落入候选");
+    assert.ok(!chChange.after.content.includes("主动跳过"), "被拦截的跳过说明绝不能渗入正文候选");
+    assert.ok(!chChange.after.content.includes("核验结论"), "被拦截的核验结论绝不能渗入正文候选");
+    assert.ok(!chChange.after.content.includes("paragraphIndex"), "内部字段绝不能渗入正文候选");
+    const guardSections = mod.reviewMod.chapterReviewSections(chChange);
+    const guardUnits = mod.reviewMod.reviewUnits(guardSections[0].before, guardSections[0].after);
+    assert.equal(guardUnits.length, 1, `AgentReview 审阅单元必须严格等于 1，实际 ${guardUnits.length}`);
+    assert.equal(guardUnits[0].type, "changed", "不应出现任何无锚点 added 新增正文单元");
+    console.log("[ai-agent-v3] Group 14 passed (patchOnly blocks anchorless append + prose purity rejects markdown/tool fields/meta reports + prompt exit aligned)");
+  }
+
+  console.log("[ai-agent-v3] ALL 17 GROUPS PASSED (Group 1-14 + 3b/5b/7b)");} finally {
   mockServer.close();
   try {
     mod.memDb.closeAllBookMemoryDbs();

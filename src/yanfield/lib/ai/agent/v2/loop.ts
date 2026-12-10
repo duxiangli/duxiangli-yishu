@@ -274,9 +274,10 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
     }
     if (patchOnly) {
       dynamicParts.push(
-        `【按诊断修改模式】本轮只允许通过 propose_text_patch 提交正文补丁：只读查证最多 ${maxReadToolCalls} 次且不得重复查库；请优先直接使用【当前章节带段号原文】定位目标段落，定位后立刻逐条调用 propose_text_patch（可同轮提交多条）。严禁输出 Markdown 修改清单或整段修订正文（那会被当成续写追加到章末）。`,
+        `【按诊断修改模式】本轮所有对原章的实际正文改动都必须通过带精确锚点的 propose_text_patch 提交：只读查证最多 ${maxReadToolCalls} 次且不得重复查库；请优先直接使用【当前章节带段号原文】定位目标段落，定位后立刻逐条调用 propose_text_patch（可同轮提交多条）。严禁把整段修订正文直接贴在聊天回复里充当补丁。`,
+        "【补丁与回复出口铁律】propose_text_patch 仅限提交带非空原文定位锚点（anchorQuote）的纯小说正文修订；严禁提交无定位锚点的新增正文补丁，也严禁在 replacementText 中夹杂 Markdown 符号（**、###、行首 - 列表）、内部字段名或审校汇报话术。未改条目、跳过原因与核验结论只能写在最终助手文字回复中，严禁通过 propose_text_patch 提交。",
         "【因果反推自检】每次调用 propose_text_patch 修改人物对白、反应或推论前，必须反推：仅凭该角色当下目击与已知信息（不开上帝视角），正常人能否自然得出该结论？若推不出，禁止提交该补丁。",
-        "【禁止套壳硬拗，允许主动跳过】严禁为了迁就局部数字或硬保原句骨架，编造违背生活常识的强行圆场；若某条诊断的局部改写必然导致因果断裂，或存在互斥多方案且作者未指定取舍，必须跳过该条，并在最终总结中简要列出未改条目与需作者拍板的前提。",
+        "【禁止套壳硬拗，允许主动跳过】严禁为了迁就局部数字或硬保原句骨架，编造违背生活常识的强行圆场；若某条诊断的局部改写必然导致因果断裂，或存在互斥多方案且作者未指定取舍，必须跳过该条，并在最终助手文字回复中简要列出未改条目与需作者拍板的前提（严禁写入 propose_text_patch）。",
         "【相邻章节禁复述 / 禁补丁腔】凡是紧邻上一章（N-1 章）已经正面演出的动作、离场或交代过的事实，严禁在当前章插入长段旁白复述或自证；更禁止出现「众人亲眼瞧见」「早在……之时就……」「满船水手都看见」这类解释性补丁腔。若确需承接，只允许用极短定语或自然动作一笔带过（如「留下的那两个表亲」），且必须严格复用前章已用名词（前章用「搭板」则不得擅改为「跳板」）。拿不准前章是否已演出时，先用 read_chapter_slice 读上一章最新正文确认，不得凭旧摘要或旧记忆档案下判断。",
         "【行文减法与去 AI 强调】减法优先，把事写平：只改错漏的事实、数字或因果，不得借机润色加戏或凭空拉长句子，改完先做减法删冗余修饰。禁加重副词与全称叠词（约束旁白与动作描写）：动词、数量词和转折前避免替读者使劲的加重词（生生/硬生生/活生生/死死/狠狠/重重/硬是/彻底/足足/整整/竟然/居然/竟/堪堪/早已/立刻）与全称叠词（句句/字字/寸寸/一寸寸/步步/声声）；自检标准是遮掉该词后动作、数字或事实没有缺损就删，人物对白里合乎身份的自然口语不强删。禁凹造型微动作与假狠话：禁用「缩了半寸/顿了半拍/指节发白/喉结滚动/扯了扯嘴角」类镜头微表情充数，禁造工整对仗的警句狠话、禁句中解释性破折号插播背景、禁段尾点题升华句。",
       );
@@ -499,6 +500,7 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
               novelId: input.novelId,
               chapterId: input.chapterId,
               currentChapterSeq,
+              patchOnly,
               signal: input.signal,
             }),
         );
@@ -621,6 +623,7 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
           novelId: input.novelId,
           chapterId: input.chapterId,
           currentChapterSeq,
+          patchOnly,
           signal: input.signal,
           onBeatPlan: (plan) => {
             stepBeat = plan;

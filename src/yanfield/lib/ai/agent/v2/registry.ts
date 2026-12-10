@@ -19,10 +19,21 @@ export interface AgentToolExecutionContext {
   novelId: string;
   chapterId: string | null;
   currentChapterSeq: number;
+  patchOnly?: boolean;
   signal?: AbortSignal;
   onBeatPlan?: (plan: BeatPlanPayload) => void;
   onTextPatch?: (patch: TextPatchProposal) => void;
   onMemoryPatch?: (proposal: MemoryPatchProposal) => void;
+}
+
+export class AgentToolError extends Error {
+  readonly errorCode: string;
+
+  constructor(errorCode: string, message: string) {
+    super(message);
+    this.name = "AgentToolError";
+    this.errorCode = errorCode;
+  }
 }
 
 export interface RegisteredAgentTool<TInput = Record<string, unknown>> {
@@ -209,9 +220,10 @@ export class AgentToolRegistry {
     } catch (err) {
       if (ctx.signal?.aborted) throw err;
       const msg = err instanceof Error ? err.message : String(err);
+      const errorCode = err instanceof AgentToolError ? err.errorCode : "TOOL_EXECUTION_ERROR";
       return {
         ok: false,
-        errorCode: "TOOL_EXECUTION_ERROR",
+        errorCode,
         outputText: JSON.stringify({ error: msg }),
         summary: `执行失败：${msg.slice(0, 80)}`,
         durationMs: Date.now() - started,

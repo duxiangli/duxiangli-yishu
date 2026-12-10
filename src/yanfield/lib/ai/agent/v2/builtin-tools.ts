@@ -14,8 +14,57 @@ import * as repo from "@/lib/repo"
 import * as memeRepo from "@/lib/memes/repo"
 import { collectChapterFactionTags } from "@/lib/memes/agent-context"
 import { evaluateMemeReviewDiagnostics } from "@/lib/memes/review-diagnostics";
-import type { AgentToolRegistry } from "./registry";
+import { AgentToolError, type AgentToolRegistry } from "./registry";
 import type { BeatPlanPayload, MemoryPatchProposal, TextPatchProposal } from "./types";
+
+export const PATCH_ONLY_EMPTY_ANCHOR_ERROR =
+  "拒绝提交：按诊断修改正文（patchOnly）严禁提交无定位锚点的新增正文补丁。跳过的条目、未改理由与核验结论请直接在最终文字回复中输出，不得调用 propose_text_patch 写入正文。";
+
+export interface PatchProsePurityCheckResult {
+  ok: boolean;
+  category?: "markdown" | "internal_field" | "editorial_meta";
+  matchedRule?: string;
+  reason?: string;
+}
+
+const PATCH_PROSE_FORBIDDEN_RULES: ReadonlyArray<{
+  category: "markdown" | "internal_field" | "editorial_meta";
+  label: string;
+  pattern: RegExp;
+}> = [
+  // 1. Markdown 结构符号
+  { category: "markdown", label: "Markdown 加粗符号 (**)", pattern: /\*\*/ },
+  { category: "markdown", label: "Markdown 标题符号 (###)", pattern: /###/ },
+  { category: "markdown", label: "Markdown 行首无序列表 (- )", pattern: /(?:^|\r?\n)[ \t]*-[ \t]+/ },
+  // 2. 内部工具或技术字段名
+  {
+    category: "internal_field",
+    label: "内部工具/技术字段名",
+    pattern: /\b(?:paragraphIndex|searchText|replaceText|patchOnly|tool_call)\b/,
+  },
+  // 3. 典型审校汇报元话术
+  {
+    category: "editorial_meta",
+    label: "审校汇报元话术",
+    pattern: /核验结论|主动跳过|等作者在方案|待修项|清单\s*\d+|锚点补丁/,
+  },
+];
+
+export function validatePatchProsePurity(text: string): PatchProsePurityCheckResult {
+  for (const rule of PATCH_PROSE_FORBIDDEN_RULES) {
+    const match = text.match(rule.pattern);
+    if (match) {
+      const token = match[0].trim() || match[0];
+      return {
+        ok: false,
+        category: rule.category,
+        matchedRule: `${rule.label}: ${token}`,
+        reason: `拒绝提交：replacementText 包含非小说正文的${rule.label}（命中「${token}」），判定为助手审校汇报而非小说正文。请勿通过 propose_text_patch 写入正文，直接将跳过说明、未改理由或核验结论改发到最终聊天回复中。`,
+      };
+    }
+  }
+  return { ok: true };
+}
 
 function resolveEntityIdByNameOrId(novelId: string, nameOrId: string): string | null {
   const q = nameOrId.trim();
@@ -468,26 +517,45 @@ export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
   // 9. propose_text_patch (propose)
   registry.register({
     name: "propose_text_patch",
-    description: "提交带锚点定位的正文修订提案；后端先校验是否触碰 chapter_locks 锁金句区间，绝不静默覆盖正文。",
+    description:
+      "提交带锚点定位的纯小说正文修订提案；后端先校验锚点有效性、正文净化（拦截 Markdown/工具字段/审校汇报渗入）及 chapter_locks 锁金句区间，绝不静默覆盖正文。",
     permission: "propose",
     source: "builtin",
     jsonSchema: {
       type: "object",
       properties: {
         paragraphIndex: { type: "number", description: "可选：原文章节中的 1-based 段落编号（对应正文标注的 [P1]、[P2]…），填写后可 100% 精准定位该段" },
-        anchorQuote: { type: "string", description: "原文章节中被替换的精确锚点片段（纯正文原文，不要包含 [P1] 编号）" },
-        replacementText: { type: "string", description: "建议替换后的纯小说正文（严禁夹杂 Markdown 标题、项目符号或修改说明）" },
+        anchorQuote: { type: "string", description: "原文章节中被替换的精确锚点片段（纯正文原文，不要包含 [P1] 编号；patchOnly 模式严禁为空）" },
+        replacementText: { type: "string", description: "建议替换后的纯小说正文（严禁夹杂 Markdown 标题/加粗/列表、内部字段名或跳过/核验结论等审校汇报）" },
         reason: { type: "string", description: "简短修改理由" },
       },
       required: ["anchorQuote", "replacementText", "reason"],
     },
     inputSchema: z.object({
       paragraphIndex: z.number().int().min(1).max(2000).optional(),
-      anchorQuote: z.string().min(1).max(2000),
+      anchorQuote: z.string().max(2000).optional().default(""),
       replacementText: z.string().min(1).max(8000),
       reason: z.string().min(1).max(300),
     }),
     execute: (args, ctx) => {
+      const normalizedAnchor = args.anchorQuote.replace(/^\[P\d+\]\s*/i, "").trim();
+      if (ctx.patchOnly && !normalizedAnchor) {
+        throw new AgentToolError("PATCH_ANCHOR_REQUIRED", PATCH_ONLY_EMPTY_ANCHOR_ERROR);
+      }
+      if (!ctx.patchOnly && args.anchorQuote.length === 0) {
+        throw new AgentToolError("INVALID_TOOL_ARGS", "anchorQuote 不能为空");
+      }
+      if (!args.replacementText.trim()) {
+        throw new AgentToolError("PATCH_EMPTY_REPLACEMENT", "拒绝提交：replacementText 不能为空白。");
+      }
+      const purity = validatePatchProsePurity(args.replacementText);
+      if (!purity.ok) {
+        throw new AgentToolError(
+          "PATCH_META_PROSE_REJECTED",
+          purity.reason ?? "拒绝提交：replacementText 包含非小说正文内容，请改发到最终聊天回复中。",
+        );
+      }
+
       const conflictingLocks: Array<{ id: string; text: string }> = [];
       if (ctx.chapterId) {
         const locks = listChapterLockViews(ctx.chapterId);
