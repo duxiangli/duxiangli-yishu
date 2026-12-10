@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url"
 import { gzipSync, gunzipSync } from "node:zlib"
 import assert from "node:assert/strict"
 
+const EXPECTED_SCHEMA_VERSION = 19 // 对齐 src/yanfield/lib/db/index.ts SCHEMA_VERSION
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const dir = await mkdtemp(path.join(tmpdir(), "yanfield-m44-"))
 const dbPath = path.join(dir, "m44.db")
@@ -98,7 +99,7 @@ const importBackup = async (bytes, mode, novelIds = []) => {
 
 let failed = false
 try {
-  assert.equal((await get("/system")).schemaVersion, 18)
+  assert.equal((await get("/system")).schemaVersion, EXPECTED_SCHEMA_VERSION)
   const novel = await post("/novels", { title: "M4.4 审计作品", author: "作者甲" })
   const other = await post("/novels", { title: "另一部作品" })
   const volume = await post("/volumes", { novelId: novel.id, title: "第一卷" })
@@ -205,7 +206,7 @@ try {
 
   const fullBytes = await exportBackup("all")
   const full = decodeManifest(fullBytes)
-  assert.equal(full.schema, 18)
+  assert.equal(full.schema, EXPECTED_SCHEMA_VERSION)
   assert.ok(full.rows.audit_reports.length && full.rows.provenance_manifests.length && full.rows.reader_comments.length)
   const selectedBytes = await exportBackup("books", [novel.id])
   const copied = await importBackup(selectedBytes, "copy", [novel.id])

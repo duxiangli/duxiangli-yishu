@@ -10,6 +10,7 @@ import { gzipSync, gunzipSync } from "node:zlib"
 import { DatabaseSync } from "node:sqlite"
 import assert from "node:assert/strict"
 
+const EXPECTED_SCHEMA_VERSION = 19 // 对齐 src/yanfield/lib/db/index.ts SCHEMA_VERSION
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const dir = await mkdtemp(path.join(tmpdir(), "yanfield-m53-"))
 const dbPath = path.join(dir, "m53.db")
@@ -109,7 +110,7 @@ const importPreview = async (bytes, password) => {
 
 let failed = false
 try {
-  assert.equal((await json("/system")).value.schemaVersion, 18)
+  assert.equal((await json("/system")).value.schemaVersion, EXPECTED_SCHEMA_VERSION)
   const created = await post("/providers", { name: "Security mock", kind: "deepseek", baseUrl: mockBase, apiKey: secret, models: [{ id: "mock", label: "Mock" }], enabled: true })
   assert.equal(created.status, 201, created.text)
   const provider = created.value

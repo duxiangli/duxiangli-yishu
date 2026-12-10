@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url"
 import { gzipSync, gunzipSync } from "node:zlib"
 import assert from "node:assert/strict"
 
+const EXPECTED_SCHEMA_VERSION = 19 // 对齐 src/yanfield/lib/db/index.ts SCHEMA_VERSION
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const dir = await mkdtemp(path.join(tmpdir(), "yanfield-m43-"))
 const dbPath = path.join(dir, "m43.db")
@@ -94,7 +95,7 @@ const importBackup = async (bytes, mode, novelIds = [], password = "") => {
 let failed = false
 try {
   const system = await get("/system")
-  assert.equal(system.schemaVersion, 18)
+  assert.equal(system.schemaVersion, EXPECTED_SCHEMA_VERSION)
   const novelA = await post("/novels", { title: "M4.3 Book A" })
   const novelB = await post("/novels", { title: "M4.3 Book B" })
   const volumeA = await post("/volumes", { novelId: novelA.id, title: "Volume A" })
@@ -162,7 +163,7 @@ try {
 
   const fullBytes = await exportBackup("all")
   const full = decodeManifest(fullBytes)
-  assert.equal(full.schema, 18)
+  assert.equal(full.schema, EXPECTED_SCHEMA_VERSION)
   assert.ok(full.rows.universes.some(row => row.id === universe.id))
   assert.ok(full.rows.asset_files.some(row => row.id === asset.id))
   assert.equal(full.assets.length, 1)
@@ -251,7 +252,7 @@ try {
   const missingAssetExport = await call("/backup/export", { method: "POST", body: { scope: "books", novelIds: [novelA.id] }, raw: true })
   assert.equal(missingAssetExport.status, 500)
 
-  console.log("[yanfield] M4.3 smoke ok (schema v18, scoped CRUD, map cycles, asset safety, backup assets/copy/remap, v13 import)")
+  console.log(`[yanfield] M4.3 smoke ok (schema v${EXPECTED_SCHEMA_VERSION}, scoped CRUD, map cycles, asset safety, backup assets/copy/remap, v13 import)`)
 } catch (error) {
   failed = true
   console.error("[yanfield] M4.3 smoke FAILED:", error.message)

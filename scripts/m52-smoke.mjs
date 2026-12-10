@@ -9,6 +9,7 @@ import { gzipSync, gunzipSync } from "node:zlib"
 import { DatabaseSync } from "node:sqlite"
 import assert from "node:assert/strict"
 
+const EXPECTED_SCHEMA_VERSION = 19 // 对齐 src/yanfield/lib/db/index.ts SCHEMA_VERSION
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const dir = await mkdtemp(path.join(tmpdir(), "yanfield-m52-"))
 const dbPath = path.join(dir, "m52.db")
@@ -69,7 +70,7 @@ const words = (count) => `<p>${Array.from({ length: count }, (_, index) => `w${i
 
 let failed = false
 try {
-  assert.equal((await json("/system")).schemaVersion, 18)
+  assert.equal((await json("/system")).schemaVersion, EXPECTED_SCHEMA_VERSION)
   const novelA = await post("/novels", { title: "统计作品 A" })
   const novelB = await post("/novels", { title: "统计作品 B" })
   const chapterA = await post("/chapters", { novelId: novelA.id, title: "A1", content: "<p>one two three</p>" })
@@ -167,7 +168,7 @@ try {
   assert.equal((await request(`/stats/export?format=json`)).status, 400)
 
   const full = decodeManifest(await exportBackup("all"))
-  assert.equal(full.schema, 18)
+  assert.equal(full.schema, EXPECTED_SCHEMA_VERSION)
   assert.ok(full.rows.writing_daily.some((row) => row.novel_id === novelC.id && row.date === day(-1)))
   const copied = await importBackup(await exportBackup("books", [novelC.id]), "copy", [novelC.id])
   assert.equal(copied.status, 200, JSON.stringify(copied.data))

@@ -310,7 +310,7 @@ app.whenReady().then(async () => {
     // N12/N13: 390px container — six-tab strip fits; meme panel and insert work.
     await clickLabel("切换目录栏");
     await sleep(350);
-    await clickText("热梗");
+    await clickText("梗库");
     await sleep(350);
     const tabStripOk = await evaluate(`(() => {
       function all(root, out = []) { for (const el of root.querySelectorAll('*')) { out.push(el); if (el.shadowRoot) all(el.shadowRoot, out); } return out; }
@@ -337,8 +337,8 @@ app.whenReady().then(async () => {
     layoutSamples.push(memeSettings);
     const memeSettingPresent = await evaluate(`(() => {
       function all(root, out = []) { for (const el of root.querySelectorAll('*')) { out.push(el); if (el.shadowRoot) all(el.shadowRoot, out); } return out; }
-      const switchNode = all(document).find((el) => el.getAttribute && el.getAttribute('role') === 'switch' && el.getAttribute('aria-label') === '启用热梗模块');
-      const title = all(document).find((el) => el.textContent?.trim() === '热梗库');
+      const switchNode = all(document).find((el) => el.getAttribute && el.getAttribute('role') === 'switch' && el.getAttribute('aria-label') === '启用梗库模块');
+      const title = all(document).find((el) => el.textContent?.trim() === '梗库');
       return Boolean(switchNode && title);
     })()`);
     layoutChecks.N14 = targetOk(memeSettings, "settings") && memeSettingPresent;
