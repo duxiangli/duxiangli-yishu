@@ -330,23 +330,56 @@ export function diffBlocks(beforeHtml: string, afterHtml: string): BlockDiff {
 
 /**
  * 应用 diff：acceptedIds 中列出的变化被接受，其余保持原文。
+ * 可选 blockOverrides 支持为指定改动块写入逐处合并或原地微调后的最终纯文本，
+ * 通过 rebuildBlockHtml 完整保留原块外壳标签与块间空白。
  * 返回更新后的正文 HTML。
  */
-export function applyBlockDiff(beforeHtml: string, diff: BlockDiff, acceptedIds: string[]): string {
+export function applyBlockDiff(
+  beforeHtml: string,
+  diff: BlockDiff,
+  acceptedIds: string[],
+  blockOverrides?: Readonly<Record<string, string>>,
+): string {
   const accepted = new Set(acceptedIds);
   const beforeBlocks = splitBlocks(beforeHtml);
   const replacements = new Map<string, string>();
   const removed = new Set<string>();
   const additions = new Map<string | null, string[]>();
 
+  const buildAddedOverrideHtml = (baseHtml: string, overrideText: string): string => {
+    const paragraphs = overrideText.split(/\r?\n\s*\r?\n/).filter((part) => part.trim().length > 0);
+    if (paragraphs.length > 1) {
+      const leading = baseHtml.match(/^\s*/)?.[0] ?? "";
+      const trailing = baseHtml.match(/\s*$/)?.[0] ?? "";
+      return (
+        leading +
+        paragraphs.map((part) => rebuildBlockHtml("<p></p>", part)).join("\n") +
+        trailing
+      );
+    }
+    return rebuildBlockHtml(baseHtml || "<p></p>", overrideText);
+  };
+
   for (const item of diff.items) {
     if (!accepted.has(item.id)) continue;
-    if (item.type === "changed") replacements.set(item.id, item.after ?? "");
-    else if (item.type === "removed") removed.add(item.id);
-    else if (item.type === "added") {
+    const hasOverride = Boolean(blockOverrides && Object.hasOwn(blockOverrides, item.id));
+    if (item.type === "changed") {
+      replacements.set(
+        item.id,
+        hasOverride
+          ? rebuildBlockHtml(item.before ?? item.after ?? "", blockOverrides![item.id])
+          : (item.after ?? ""),
+      );
+    } else if (item.type === "removed") {
+      removed.add(item.id);
+    } else if (item.type === "added") {
       const key = item.anchorId ?? null;
       const list = additions.get(key) ?? [];
-      list.push(item.after ?? "");
+      list.push(
+        hasOverride
+          ? buildAddedOverrideHtml(item.after ?? "<p></p>", blockOverrides![item.id])
+          : (item.after ?? ""),
+      );
       additions.set(key, list);
     }
   }

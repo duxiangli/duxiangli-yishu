@@ -622,4 +622,6 @@ export const server: Record<string, TranslateValue> = {
   "梗库模块未启用，无法使用拆壳留核转译": "The meme library is disabled, so shell-strip translation is unavailable",
   "待转译的现代热梗或句式不能为空": "The modern meme or phrase to translate cannot be empty",
   "目标时代不能为空": "The target era cannot be empty",
+  "自定义段落微调必须指定对应的正文改动位置": "Custom paragraph edits must specify the target manuscript blocks",
+  "正文微调位置不在已选改动范围内": "Custom paragraph edit targets a block outside the selected changes",
 }

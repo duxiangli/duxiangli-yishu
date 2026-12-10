@@ -304,7 +304,10 @@ function write(kind: EntityKind,id: string | null,novelId: string, patch: Fields
   }
 }
 
-export function applyChanges(id: string, selections: {id:string; fields?:string[]; blocks?:string[]}[]): AgentRun {
+export function applyChanges(
+  id: string,
+  selections: { id: string; fields?: string[]; blocks?: string[]; blockOverrides?: Record<string, string> }[],
+): AgentRun {
   return tx(()=>{
     const value = getRun(id);
     if (value.status==="running") throw new ApiError("任务还在运行",409);
@@ -324,7 +327,9 @@ export function applyChanges(id: string, selections: {id:string; fields?:string[
       if (change.state==="applied") continue; // persistent idempotency
       if (change.state!=="pending") throw new ApiError("这项改动已结束",409);
       if (isChapterOperation(change)) {
-        if (choice.fields !== undefined || choice.blocks !== undefined) throw new ApiError("请整体应用章节操作候选", 400);
+        if (choice.fields !== undefined || choice.blocks !== undefined || choice.blockOverrides !== undefined) {
+          throw new ApiError("请整体应用章节操作候选", 400);
+        }
         if (change.chapterSplit) {
           assertNoChapterLocks([change.targetId, change.chapterSplit.existing?.id]);
           applyChapterSplit(value, change);
@@ -367,13 +372,23 @@ export function applyChanges(id: string, selections: {id:string; fields?:string[
         }
       }
       // Content overrides can only be an exact subset of this proposal's block changes.
+      if (choice.blockOverrides !== undefined && choice.blocks === undefined) {
+        throw new ApiError("自定义段落微调必须指定对应的正文改动位置", 400);
+      }
       if (choice.blocks!==undefined) {
         if(change.kind!=="chapter"||typeof patch.content!=="string") throw new ApiError("只有正文支持逐块审阅",400);
         const before=String(change.before?.content||"");
         const diff=diffBlocks(before,patch.content);
         if(choice.blocks.some(id=>!diff.items.some(item=>item.id===id))) throw new ApiError("正文改动位置无效",400);
         if(!choice.blocks.length) throw new ApiError("请至少保留一处改动",400);
-        patch.content=applyBlockDiff(before,diff,choice.blocks);
+        if (choice.blockOverrides) {
+          const acceptedSet = new Set(choice.blocks);
+          const overrideKeys = Object.keys(choice.blockOverrides);
+          if (overrideKeys.some((key) => !acceptedSet.has(key))) {
+            throw new ApiError("正文微调位置不在已选改动范围内", 400);
+          }
+        }
+        patch.content=applyBlockDiff(before,diff,choice.blocks,choice.blockOverrides);
       }
       if (change.kind === "chapter" && target && typeof patch.content === "string") {
         const violations = findLockViolations(String(current?.content ?? ""), patch.content, listChapterLocks(target));
