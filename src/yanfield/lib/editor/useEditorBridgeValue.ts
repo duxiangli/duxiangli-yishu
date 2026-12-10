@@ -42,6 +42,14 @@ export function useEditorBridgeValue(editor: Editor | null): EditorBridge | null
         editor.chain().focus().insertContent(html).run();
       },
 
+      insertInlineText: (text: string) => {
+        const clean = (text ?? "").replace(/\r\n/g, "\n").trim();
+        if (!clean || editor.isDestroyed || !editor.isEditable) return false;
+        // 先将光标折叠到当前选区末尾，避免覆盖作者已选中的正文
+        const insertPos = editor.state.selection.to;
+        return editor.chain().focus().setTextSelection(insertPos).insertContent(clean).run();
+      },
+
       replaceSelection: (text: string) => {
         const html = textToInsertHtml(text);
         if (!html) return;

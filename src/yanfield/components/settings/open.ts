@@ -14,21 +14,28 @@ import type { SettingsSectionKey } from "./sections";
 /** 打开设置悬浮窗的全局事件名。 */
 export const OPEN_SETTINGS_EVENT = "yanfield:open-settings";
 
+export interface OpenSettingsContext {
+  novelId?: string | null;
+  chapterId?: string | null;
+}
+
 export interface OpenSettingsDetail {
   section?: SettingsSectionKey;
+  context?: OpenSettingsContext;
 }
 
 let hostReady = false;
-let queued: SettingsSectionKey | undefined;
+let queued: OpenSettingsDetail | undefined;
 
 /** 在任意客户端组件里打开设置悬浮窗。 */
-export function openSettingsDialog(section?: SettingsSectionKey): void {
+export function openSettingsDialog(section?: SettingsSectionKey, context?: OpenSettingsContext): void {
   if (typeof window === "undefined") return;
+  const detail: OpenSettingsDetail = { section, ...(context ? { context } : {}) };
   if (!hostReady) {
-    queued = section;
+    queued = detail;
     return;
   }
-  window.dispatchEvent(new CustomEvent<OpenSettingsDetail>(OPEN_SETTINGS_EVENT, { detail: { section } }));
+  window.dispatchEvent(new CustomEvent<OpenSettingsDetail>(OPEN_SETTINGS_EVENT, { detail }));
 }
 
 /** SettingsDialogHost mounts/unmounts around the dialog lifetime. */
@@ -40,7 +47,7 @@ export function markSettingsHostUnready(): void {
   hostReady = false;
 }
 
-export function takeQueuedSettingsSection(): SettingsSectionKey | undefined {
+export function takeQueuedSettingsSection(): OpenSettingsDetail | undefined {
   const next = queued;
   queued = undefined;
   return next;

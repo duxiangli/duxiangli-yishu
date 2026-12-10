@@ -143,7 +143,7 @@ export const LeftPanel = React.memo(function LeftPanel({
         ) : null}
         {memeEnabled && visited.has("memes") ? (
           <div className={tab === "memes" ? "h-full min-h-0" : "hidden"}>
-            <MemeLibraryPanel novelId={novelId} chapterId={currentChapterId} enabled={memeEnabled} />
+            <MemeLibraryPanel novelId={novelId} chapterId={currentChapterId} enabled={memeEnabled} onMemeInserted={onMemeInserted} />
           </div>
         ) : null}
       </div>

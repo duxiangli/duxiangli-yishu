@@ -9,10 +9,13 @@
  * - 存量热搜噪音：命中时显示紧凑提示条，预检 → 二次确认 → 软删 → 可撤销。
  */
 import * as React from "react";
-import { BookOpen, Plus, Search, Sparkles, SlidersHorizontal } from "lucide-react";
+import { BookOpen, BookPlus, Check, PenLine, Plus, Search, Sparkles, SlidersHorizontal } from "lucide-react";
 import { Badge, Button, Input, Select, useToast } from "@/components/ui/kit";
-import { apiGet, apiPost } from "@/lib/client/api";
+import { apiGet, apiPost, notifyDataChanged, useDataChanged } from "@/lib/client/api";
+import { useEditorBridge } from "@/lib/editor/bridge";
+import { handToAssistant } from "@/lib/editor/hand-off";
 import { useT } from "@/lib/i18n";
+import { copyText } from "@/lib/ui/clipboard";
 import type { Meme, MemeAudienceLayer, MemeCarrierForm, MemeTaxonomySource, MemeTriggerMechanism, MemeVitalityTier } from "@/lib/types";
 import {
   MEME_AUDIENCE_LAYERS,
@@ -23,8 +26,15 @@ import {
   matchesMemeTaxonomy,
   type MemeTaxonomyFilter,
 } from "@/lib/memes/taxonomy";
+import {
+  buildMemeInsertSnippet,
+  buildMemeWritingHandOff,
+  buildPullToBookPayload,
+  isMemeInBook,
+  type WritableMemeSource,
+} from "@/lib/memes/book-bridge";
 import { MemeEditorDialog } from "./MemeEditorDialog";
-import { openSettingsDialog } from "@/components/settings/open";
+import { MemeDictDialog } from "./MemeDictDialog";
 import { MemeTaxonomyBadges, MemeTaxonomyDetail, guardrailMessage } from "./MemeTaxonomyView";
 
 type LibraryView = "book" | "technique";
@@ -57,13 +67,16 @@ export function MemeLibraryPanel({
   novelId,
   chapterId,
   enabled,
+  onMemeInserted,
 }: {
   novelId: string;
   chapterId?: string | null;
   enabled: boolean;
+  onMemeInserted?: () => void;
 }) {
   const tr = useT();
   const { toast } = useToast();
+  const bridge = useEditorBridge();
   const [view, setView] = React.useState<LibraryView>("book");
   const [items, setItems] = React.useState<Meme[]>([]);
   const [warningIds, setWarningIds] = React.useState<Set<string>>(new Set());
@@ -74,6 +87,8 @@ export function MemeLibraryPanel({
   const [loading, setLoading] = React.useState(true);
   const [editing, setEditing] = React.useState<Meme | null>(null);
   const [creating, setCreating] = React.useState(false);
+  const [dictOpen, setDictOpen] = React.useState(false);
+  const [pullingId, setPullingId] = React.useState<string | null>(null);
   const [detail, setDetail] = React.useState<Meme | null>(null);
 
   const [noise, setNoise] = React.useState<NoisePreview | null>(null);
@@ -141,6 +156,12 @@ export function MemeLibraryPanel({
     void loadSeeds();
   }, [enabled, load, loadNoise, loadSeeds]);
 
+  useDataChanged(() => {
+    if (!enabled) return;
+    void load();
+    void loadNoise();
+  }, ["memes"]);
+
   const bookItems = React.useMemo(
     () => items.filter((meme) => meme.novelId === novelId || meme.sourceKind === "argot"),
     [items, novelId],
@@ -170,11 +191,12 @@ export function MemeLibraryPanel({
     setNoiseBusy(true);
     try {
       const res = await apiPost<{ deleted: number; since: string | null; preview: NoisePreview }>("/api/memes/noise", { action: "delete" });
-      setNoise(res.preview);
-      setUndoSince(res.since);
+      setNoise(res.preview ?? { noiseCount: 0, keepCount: 0, noiseSamples: [], keepSamples: [] });
+      setUndoSince(res.deleted > 0 ? res.since : null);
       setNoiseConfirm(false);
+      notifyDataChanged("memes");
       toast({ title: tr("已清理 {count} 条热搜噪音", { count: res.deleted }), tone: "success" });
-      await load();
+      await Promise.all([load(), loadNoise()]);
     } catch (error) {
       toast({ title: tr("清理失败"), description: error instanceof Error ? error.message : String(error), tone: "error" });
     } finally {
@@ -189,8 +211,9 @@ export function MemeLibraryPanel({
       const res = await apiPost<{ restored: number; preview: NoisePreview }>("/api/memes/noise", { action: "restore", since: undoSince });
       setNoise(res.preview);
       setUndoSince(null);
+      notifyDataChanged("memes");
       toast({ title: tr("已恢复 {count} 条", { count: res.restored }), tone: "success" });
-      await load();
+      await Promise.all([load(), loadNoise()]);
     } catch (error) {
       toast({ title: tr("恢复失败"), description: error instanceof Error ? error.message : String(error), tone: "error" });
     } finally {
@@ -207,6 +230,7 @@ export function MemeLibraryPanel({
         {},
         { headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) },
       );
+      notifyDataChanged("memes");
       toast({ title: tr("已导入 {count} 条技法", { count: res.imported }), description: tr("已存在 {count} 条未重复导入", { count: res.skipped }), tone: "success" });
       await load();
     } catch (error) {
@@ -216,10 +240,58 @@ export function MemeLibraryPanel({
     }
   };
 
+  const handlePullTechniqueToBook = React.useCallback(
+    async (meme: Meme) => {
+      if (pullingId) return;
+      setPullingId(meme.id);
+      try {
+        await apiPost<Meme>("/api/memes", buildPullToBookPayload({ kind: "technique", meme }, novelId));
+        notifyDataChanged("memes");
+        await load();
+        toast({ title: tr("已拉入本书"), description: `${meme.phrase} · ${tr("入库待埋")}`, tone: "success" });
+      } catch (error) {
+        toast({ title: tr("拉入本书失败"), description: error instanceof Error ? error.message : String(error), tone: "error" });
+      } finally {
+        setPullingId(null);
+      }
+    },
+    [load, novelId, pullingId, toast, tr],
+  );
+
+  const handleUseInWriting = React.useCallback(
+    (source: WritableMemeSource) => {
+      handToAssistant(buildMemeWritingHandOff(source, { chapterId }));
+      toast({
+        title: tr("已带入写作助手"),
+        description: tr("仅预填参考上下文，补充要埋的段落或转译要求后再发送。"),
+        tone: "success",
+      });
+    },
+    [chapterId, toast, tr],
+  );
+
+  const handleInsertToEditor = React.useCallback(
+    (source: WritableMemeSource) => {
+      const snippet = buildMemeInsertSnippet(source);
+      if (bridge?.insertInlineText?.(snippet)) {
+        if (source.kind !== "dict") {
+          void apiPost(`/api/memes/${encodeURIComponent(source.meme.id)}/use`, { novelId, chapterId: chapterId ?? null }).catch(() => undefined);
+        }
+        onMemeInserted?.();
+        toast({ title: tr("已插入光标处"), description: snippet, tone: "success" });
+        return;
+      }
+      void copyText(snippet)
+        .then(() => toast({ title: tr("已复制词条备注"), description: tr("当前未聚焦正文编辑器，已复制为可粘贴备注。"), tone: "success" }))
+        .catch(() => toast({ title: tr("复制失败"), description: tr("请手动选中内容复制。"), tone: "error" }));
+    },
+    [bridge, chapterId, novelId, onMemeInserted, toast, tr],
+  );
+
   if (!enabled) {
     // 关闭态不调用任何梗库接口（含 /api/memes/noise，避免 400 误报错），只给清晰引导
     return (
-      <div className="space-y-1.5 px-3 py-4 text-[12.5px] text-ink-3">
+      <div data-yf-layout="memes" className="space-y-1.5 px-3 py-4 text-[12.5px] text-ink-3">
         <p>{tr("梗库未启用，请到「设置 → 梗库」开启。")}</p>
         <p className="text-[11.5px] text-ink-4">{tr("关闭状态下不会加载词条，也不会触发噪音清理；如需清理历史热搜噪音，请先开启梗库。")}</p>
       </div>
@@ -227,8 +299,8 @@ export function MemeLibraryPanel({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      {/* 存量热搜噪音清理条：仅在命中时展示 */}
+    <div data-yf-layout="memes" className="flex h-full min-h-0 flex-col">
+      {/* 存量热搜噪音清理条：仅在命中时展示；清理完毕后立即消失 */}
       {noise && noise.noiseCount > 0 ? (
         <div className="mx-2 mt-2 rounded border border-gold/30 bg-gold-soft/40 px-2.5 py-2 text-[11.5px] text-ink-2">
           <p>{tr("检测到 {count} 条外部热搜噪音，建议清理以免污染检索。", { count: noise.noiseCount })}</p>
@@ -249,6 +321,14 @@ export function MemeLibraryPanel({
               </div>
             </div>
           )}
+        </div>
+      ) : undoSince ? (
+        <div className="mx-2 mt-2 flex items-center justify-between gap-1.5 rounded border border-line/70 bg-surface-2/50 px-2.5 py-1.5 text-[11px] text-ink-3">
+          <span>{tr("本次热搜噪音已清理")}</span>
+          <div className="flex items-center gap-1">
+            <Button size="sm" variant="ghost" onClick={() => void handleUndoNoise()} disabled={noiseBusy}>{tr("撤销清理")}</Button>
+            <Button size="sm" variant="ghost" onClick={() => setUndoSince(null)}>{tr("关闭")}</Button>
+          </div>
         </div>
       ) : null}
 
@@ -288,10 +368,10 @@ export function MemeLibraryPanel({
           size="sm"
           variant="ghost"
           className="shrink-0 whitespace-nowrap px-1.5"
-          title={tr("打开词典设置与查梗")}
-          aria-label={tr("打开词典设置与查梗")}
+          title={tr("浏览本地梗词典")}
+          aria-label={tr("浏览本地梗词典")}
           icon={<BookOpen className="size-3.5" />}
-          onClick={() => openSettingsDialog("memeDict")}
+          onClick={() => setDictOpen(true)}
         />
       </div>
 
@@ -422,28 +502,81 @@ export function MemeLibraryPanel({
         {loading ? (
           <p className="px-1 py-4 text-[12px] text-ink-4">{tr("加载中…")}</p>
         ) : visible.length === 0 ? (
-          <p className="px-1 py-4 text-[12px] text-ink-4">
-            {view === "book" ? tr("本书还没有梗，点「新建」或从正文划词存入。") : tr("技法库还没有内容，可先导入技法种子。")}
+          <p className="px-1 py-4 text-[12px] leading-relaxed text-ink-4">
+            {view === "book"
+              ? tr("本书还没有梗，可点「新建」、正文划词存入，或从「技法」/「词典」拉入。")
+              : tr("技法库还没有内容，可先导入技法种子。")}
           </p>
         ) : (
-          <ul className="space-y-1">
-            {visible.map((meme) => (
-              <li key={meme.id}>
-                <button
-                  type="button"
-                  onClick={() => setDetail(meme)}
-                  className="w-full rounded border border-line/60 px-2 py-1.5 text-left hover:border-accent/40"
+          <ul className="space-y-1.5">
+            {visible.map((meme) => {
+              const sourceKind: WritableMemeSource["kind"] = view === "technique" ? "technique" : "book";
+              const alreadyInBook = view === "technique" && isMemeInBook({ phrase: meme.phrase, sourceEntryId: meme.id }, bookItems, novelId);
+              return (
+                <li
+                  key={meme.id}
+                  draggable
+                  onDragStart={(event) => {
+                    event.dataTransfer.setData("text/plain", buildMemeInsertSnippet({ kind: sourceKind, meme }));
+                    event.dataTransfer.effectAllowed = "copy";
+                  }}
+                  className="rounded border border-line/60 px-2 py-1.5 transition-colors hover:border-accent/40"
                 >
-                  <div className="flex items-center gap-1.5">
-                    <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink">{meme.phrase}</span>
-                    {warningCount.get(meme.id) ? <Badge tone="danger">{warningCount.get(meme.id)}</Badge> : null}
+                  <button
+                    type="button"
+                    onClick={() => setDetail(meme)}
+                    className="w-full text-left"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink">{meme.phrase}</span>
+                      {warningCount.get(meme.id) ? <Badge tone="danger">{warningCount.get(meme.id)}</Badge> : null}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                      <MemeTaxonomyBadges meme={meme} warningCount={warningCount.get(meme.id) ?? 0} />
+                    </div>
+                  </button>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-line/40 pt-1.5">
+                    {view === "technique" ? (
+                      alreadyInBook ? (
+                        <Button size="sm" variant="subtle" disabled className="h-6 px-1.5 text-[10.5px]" icon={<Check className="size-3" />}>
+                          {tr("已在本书")}
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="h-6 px-1.5 text-[10.5px]"
+                          icon={<BookPlus className="size-3" />}
+                          loading={pullingId === meme.id}
+                          onClick={() => void handlePullTechniqueToBook(meme)}
+                        >
+                          {tr("拉入本书")}
+                        </Button>
+                      )
+                    ) : null}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-1.5 text-[10.5px]"
+                      icon={<Sparkles className="size-3" />}
+                      onClick={() => handleUseInWriting({ kind: sourceKind, meme })}
+                    >
+                      {tr("带入写作")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-1.5 text-[10.5px]"
+                      aria-label={tr("插入光标处")}
+                      icon={<PenLine className="size-3" />}
+                      onClick={() => handleInsertToEditor({ kind: sourceKind, meme })}
+                    >
+                      {tr("插入正文")}
+                    </Button>
                   </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-1">
-                    <MemeTaxonomyBadges meme={meme} warningCount={warningCount.get(meme.id) ?? 0} />
-                  </div>
-                </button>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
@@ -451,8 +584,23 @@ export function MemeLibraryPanel({
       {detail ? (
         <div className="border-t border-line px-2 py-2">
           <MemeTaxonomyDetail meme={detail} occurrences={[]} warnings={[]} />
-          <div className="mt-1.5 flex gap-1.5">
-            <Button size="sm" variant="secondary" onClick={() => { setEditing(detail); setDetail(null); }}>{tr("编辑")}</Button>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {detail.novelId == null ? (
+              isMemeInBook({ phrase: detail.phrase, sourceEntryId: detail.id }, bookItems, novelId) ? (
+                <Button size="sm" variant="subtle" disabled icon={<Check className="size-3" />}>{tr("已在本书")}</Button>
+              ) : (
+                <Button size="sm" variant="secondary" icon={<BookPlus className="size-3" />} loading={pullingId === detail.id} onClick={() => void handlePullTechniqueToBook(detail)}>
+                  {tr("拉入本书")}
+                </Button>
+              )
+            ) : null}
+            <Button size="sm" variant="secondary" icon={<Sparkles className="size-3" />} onClick={() => handleUseInWriting({ kind: detail.novelId == null ? "technique" : "book", meme: detail })}>
+              {tr("带入写作")}
+            </Button>
+            <Button size="sm" variant="ghost" icon={<PenLine className="size-3" />} onClick={() => handleInsertToEditor({ kind: detail.novelId == null ? "technique" : "book", meme: detail })}>
+              {tr("插入正文")}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => { setEditing(detail); setDetail(null); }}>{tr("编辑")}</Button>
             <Button size="sm" variant="ghost" onClick={() => setDetail(null)}>{tr("收起")}</Button>
           </div>
           {warningCount.get(detail.id) ? (
@@ -461,13 +609,28 @@ export function MemeLibraryPanel({
         </div>
       ) : null}
 
+      <MemeDictDialog
+        open={dictOpen}
+        onClose={() => setDictOpen(false)}
+        novelId={novelId}
+        chapterId={chapterId}
+        bookItems={bookItems}
+        onPulledToBook={load}
+        onUseInWriting={handleUseInWriting}
+        onInsertToEditor={handleInsertToEditor}
+        onTranslateMeme={(meme) => setEditing(meme)}
+      />
+
       <MemeEditorDialog
         open={creating || Boolean(editing)}
         onClose={() => { setCreating(false); setEditing(null); }}
         novelId={novelId}
         chapterId={chapterId}
         meme={editing}
-        onSaved={() => void load()}
+        onSaved={() => {
+          notifyDataChanged("memes");
+          void load();
+        }}
       />
     </div>
   );

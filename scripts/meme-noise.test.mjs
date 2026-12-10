@@ -43,7 +43,12 @@ try {
         'export * as geng8 from "@/lib/memes/geng8"',
         'export * as chimeRoute from "@/app/api/memes/dict/chime/route"',
         'export * as geng8Route from "@/app/api/memes/dict/geng8/route"',
+        'export * as localDictRoute from "@/app/api/memes/dict/local/route"',
+        'export * as memesRoute from "@/app/api/memes/route"',
         'export * as dictStore from "@/lib/memes/dict-store"',
+        'export * as bookBridge from "@/lib/memes/book-bridge"',
+        'export * as taxonomy from "@/lib/memes/taxonomy"',
+        'export * as handOff from "@/lib/editor/hand-off"',
       ].join("\n"),
       resolveDir: root,
       sourcefile: "meme-noise-entry.ts",
@@ -473,7 +478,172 @@ try {
     console.log("[meme-noise] N12 passed (dict-store multi-source merge / dedupe / source filter / clear one source / hideSensitive / exact alreadyImported)");
   }
 
-  console.log("[meme-noise] ALL 12 GROUPS PASSED");
+  // N13: 词典 / 技法 → 拉入本书（绑定 novelId、默认入库待埋、保留释义用法、去重、进入筛选链路）
+  {
+    mod.repo.saveSettings({ memes: { ...mod.repo.getSettings().memes, enabled: true } });
+    const novel = mod.repo.createNovel({ title: "梗库联动测试书" });
+
+    // 1) 从本地词典拉入本书
+    const dictEntry = {
+      id: "chime:cuipi",
+      sourceId: "chime",
+      sourceName: "CHIME热梗词典",
+      phrase: "脆皮大学生",
+      meaning: "自嘲身体脆弱、一点小事就受伤",
+      origin: "2023 年高校短视频",
+      examples: ["伸个懒腰把脖子扭了，真是脆皮大学生。"],
+      tags: ["自嘲", "校园"],
+      category: "现象",
+    };
+    const dictPayload = mod.bookBridge.buildPullToBookPayload({ kind: "dict", item: dictEntry }, novel.id);
+    const postDictRes = await mod.memesRoute.POST(
+      new Request("http://127.0.0.1/api/memes", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(dictPayload),
+      }),
+    );
+    const postDictJson = await postDictRes.json();
+    assert.equal(postDictRes.status, 201, `词典拉入本书应返回 201，实际 ${postDictRes.status}`);
+    const savedDictMeme = postDictJson;
+    assert.equal(savedDictMeme.novelId, novel.id, "拉入后必须绑定当前 novelId");
+    assert.equal(savedDictMeme.fermentationStage, null, "拉入后默认发酵阶段应为 null（入库待埋）");
+    assert.ok(savedDictMeme.propagationPath.includes("自嘲身体脆弱"), "应保留原词条释义");
+    assert.ok(savedDictMeme.propagationPath.includes("2023 年高校短视频"), "应保留原词条出处");
+    assert.ok(savedDictMeme.propagationPath.includes("伸个懒腰把脖子扭了"), "应保留原词条例句");
+    assert.equal(savedDictMeme.source, "CHIME热梗词典", "应保留原词条来源");
+    assert.ok(savedDictMeme.tags.includes("自嘲"), "应保留原词条标签");
+    assert.equal(
+      mod.taxonomy.matchesMemeTaxonomy(savedDictMeme, { quick: "unplaced" }),
+      true,
+      "拉入后应能直接命中本书「入库待埋」筛选",
+    );
+
+    // 重复拉入去重（含首尾空白变体）
+    const dupRes = await mod.memesRoute.POST(
+      new Request("http://127.0.0.1/api/memes", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...dictPayload, phrase: "  脆皮大学生  " }),
+      }),
+    );
+    const dupJson = await dupRes.json();
+    assert.equal(dupJson.id, savedDictMeme.id, "重复拉入必须去重返回同一条词条 ID");
+    const bookRows = mod.memes.listMemes({ novelId: novel.id }).filter((m) => m.novelId === novel.id && m.phrase === "脆皮大学生");
+    assert.equal(bookRows.length, 1, "本书中同词条只能存在 1 条");
+
+    // /api/memes/dict/local?novelId=... 必须准确标记 inBook: true
+    const localRes = await mod.localDictRoute.GET(
+      new Request(`http://127.0.0.1/api/memes/dict/local?novelId=${encodeURIComponent(novel.id)}&q=${encodeURIComponent("脆皮大学生")}`),
+    );
+    const localJson = await localRes.json();
+    assert.equal(localRes.status, 200);
+    assert.ok(localJson.items.length >= 1, "本地词典应检索到脆皮大学生");
+    assert.equal(localJson.items[0].inBook, true, "已拉入当前书后 inBook 必须为 true");
+    assert.equal(mod.bookBridge.isMemeInBook({ phrase: "脆皮大学生", sourceEntryId: "chime:cuipi" }, bookRows), true);
+    assert.equal(mod.bookBridge.isMemeInBook({ phrase: "未拉入词条" }, bookRows), false);
+
+    // 2) 从通用技法拉入本书
+    await mod.techniquesRoute.POST();
+    const globalTechniques = mod.memes
+      .listMemes({ scope: "global", includeDisabled: false })
+      .filter((m) => m.novelId == null && (m.sourceKind === "allusion" || m.sourceKind === "trend_core"));
+    assert.ok(globalTechniques.length > 0, "应存在可用技法种子");
+    const tech = globalTechniques[0];
+    const techPayload = mod.bookBridge.buildPullToBookPayload({ kind: "technique", meme: tech }, novel.id);
+    const postTechRes = await mod.memesRoute.POST(
+      new Request("http://127.0.0.1/api/memes", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(techPayload),
+      }),
+    );
+    const postTechJson = await postTechRes.json();
+    assert.equal(postTechRes.status, 201, "技法拉入本书应返回 201");
+    assert.equal(postTechJson.novelId, novel.id, "技法拉入后必须绑定当前 novelId");
+    assert.equal(postTechJson.fermentationStage, null, "技法拉入后默认应为入库待埋");
+    assert.equal(postTechJson.phrase, tech.phrase);
+    assert.equal(
+      mod.taxonomy.matchesMemeTaxonomy(postTechJson, { quick: "unplaced" }),
+      true,
+      "拉入的技法应进入本书「入库待埋」筛选",
+    );
+
+    // 技法重复拉入去重
+    const postTechDup = await mod.memesRoute.POST(
+      new Request("http://127.0.0.1/api/memes", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(techPayload),
+      }),
+    );
+    const postTechDupJson = await postTechDup.json();
+    assert.equal(postTechDupJson.id, postTechJson.id, "重复拉入同一技法必须去重");
+    console.log("[meme-noise] N13 passed (dict & technique pull-to-book sets novelId + unplaced stage, preserves notes, dedupes, marks inBook)");
+
+    // N14: 「带入写作」预填上下文（绝不自动发送）+ 「插入正文」简明片段
+    const bookHandOff = mod.bookBridge.buildMemeWritingHandOff({ kind: "book", meme: savedDictMeme });
+    assert.equal(bookHandOff.autoSend, false, "带入写作严禁自动发送");
+    assert.equal(bookHandOff.patchOnly, false, "带入写作不应强制进入 patchOnly");
+    assert.ok(bookHandOff.taskLabel.includes("脆皮大学生"), "徽标应包含词条名");
+    assert.ok(bookHandOff.scenePackText && bookHandOff.scenePackText.includes("自嘲身体脆弱"), "参考上下文应携带释义/用法");
+    assert.ok(bookHandOff.prompt.includes("脆皮大学生"), "预填输入框应包含词条名供作者补充要求");
+    assert.deepEqual(bookHandOff.memes?.ids, [savedDictMeme.id], "本书词条带入写作应挂载手动选梗 ID");
+
+    const dictHandOff = mod.bookBridge.buildMemeWritingHandOff({ kind: "dict", item: dictEntry });
+    assert.equal(dictHandOff.autoSend, false, "词典带入写作严禁自动发送");
+    assert.ok(dictHandOff.scenePackText && dictHandOff.scenePackText.includes("伸个懒腰把脖子扭了"), "词典带入写作应附带释义与例句");
+
+    // 模拟点击「带入写作」→ handToAssistant → takeHandOff 消费，校验不自动发送
+    mod.handOff.handToAssistant(bookHandOff);
+    const consumed = mod.handOff.takeHandOff();
+    assert.ok(consumed, "应能消费刚挂载的带入写作交接包");
+    assert.equal(consumed.autoSend, false, "交接包必须保持 autoSend=false");
+    assert.equal(consumed.taskLabel, bookHandOff.taskLabel);
+    assert.equal(consumed.scenePackText, bookHandOff.scenePackText);
+    assert.equal(mod.handOff.takeHandOff(), null, "交接包消费一次后应清空");
+
+    const snippet = mod.bookBridge.buildMemeInsertSnippet({ kind: "dict", item: dictEntry });
+    assert.ok(snippet.includes("脆皮大学生"), "插入片段应包含词条名");
+    assert.ok(!snippet.includes("\n"), "行内插入片段不应含换行符以免破坏段落结构");
+    console.log("[meme-noise] N14 passed (bring-to-writing prefills context with autoSend=false & inline insert snippet safe)");
+  }
+
+  // N15: 噪音清理后 GET /api/memes/noise 实时归零，不再残留误导提示
+  {
+    mod.repo.saveSettings({ memes: { ...mod.repo.getSettings().memes, enabled: true } });
+    mod.memes.createMeme({
+      phrase: "残留热搜噪音条测试",
+      category: "微博热梗",
+      source: "微博热榜",
+      tags: [],
+      tone: "",
+      intensity: "medium",
+      adaptation: "auto",
+      cooldownDays: 0,
+    });
+    const beforeRes = await mod.noiseRoute.GET();
+    const beforeJson = await beforeRes.json();
+    assert.ok(beforeJson.noiseCount >= 1, "清理前应检测到噪音");
+
+    const cleanRes = await mod.noiseRoute.POST(
+      new Request("http://127.0.0.1/api/memes/noise", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "delete" }),
+      }),
+    );
+    const cleanJson = await cleanRes.json();
+    assert.equal(cleanRes.status, 200);
+    assert.equal(cleanJson.preview.noiseCount, 0, "清理接口返回的 preview.noiseCount 必须立即归零");
+
+    const afterRes = await mod.noiseRoute.GET();
+    const afterJson = await afterRes.json();
+    assert.equal(afterJson.noiseCount, 0, "清理后立即查询 GET /api/memes/noise 必须归零");
+    console.log("[meme-noise] N15 passed (noise cleanup immediately resets preview and GET noiseCount to 0)");
+  }
+
+  console.log("[meme-noise] ALL 15 GROUPS PASSED");
 } finally {
   try {
     fs.rmSync(dir, { recursive: true, force: true });

@@ -130,11 +130,17 @@ export function SettingsSectionContent({
   settings,
   update,
   saveSettings,
+  novelId,
+  chapterId,
+  onCloseDialog,
 }: {
   active: SettingsSectionKey;
   settings: AppSettings | undefined;
   update: (patch: Partial<AppSettings>) => void;
   saveSettings: () => Promise<void>;
+  novelId?: string | null;
+  chapterId?: string | null;
+  onCloseDialog?: () => void;
 }) {
   switch (active) {
     case "providers":
@@ -152,7 +158,15 @@ export function SettingsSectionContent({
     case "appearance":
       return <AppearanceSection settings={settings} update={update} />;
     case "memeDict":
-      return <MemeDictSection settings={settings} update={update} />;
+      return (
+        <MemeDictSection
+          settings={settings}
+          update={update}
+          novelId={novelId}
+          chapterId={chapterId}
+          onCloseDialog={onCloseDialog}
+        />
+      );
     case "data":
       return <DataSection saveSettings={saveSettings} />;
     case "about":

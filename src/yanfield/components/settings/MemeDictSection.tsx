@@ -8,11 +8,18 @@
  * - 下方：全本地秒搜浏览（无在线翻页等待），提供「收入梗库」与「拆壳转译」。
  */
 import * as React from "react";
-import { RefreshCw, Search, Trash2 } from "lucide-react";
+import { BookPlus, Check, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
 import { Badge, Button, Input, Switch, useToast } from "@/components/ui/kit";
-import { apiGet, apiPost } from "@/lib/client/api";
+import { apiGet, apiPost, notifyDataChanged } from "@/lib/client/api";
+import { handToAssistant } from "@/lib/editor/hand-off";
 import { useT } from "@/lib/i18n";
 import type { AppSettings, Meme } from "@/lib/types";
+import {
+  buildMemeWritingHandOff,
+  buildPullToBookPayload,
+  formatDictMeaningNote,
+  type LocalDictMemeEntry,
+} from "@/lib/memes/book-bridge";
 import { MemeEditorDialog } from "@/components/editor/MemeEditorDialog";
 
 interface DictSettings {
@@ -23,21 +30,7 @@ interface DictSettings {
   customSources?: Array<{ id: string; name: string; url: string }>;
 }
 
-interface LocalItem {
-  id: string;
-  sourceId: string;
-  sourceName: string;
-  phrase: string;
-  meaning: string;
-  origin?: string;
-  examples?: string[];
-  tags?: string[];
-  category?: string;
-  year?: string;
-  profanity?: boolean;
-  offense?: boolean;
-  alreadyImported: boolean;
-}
+type LocalItem = LocalDictMemeEntry & { alreadyImported: boolean };
 
 interface PullResult {
   ok: boolean;
@@ -64,9 +57,28 @@ const GENG8_CATEGORIES = [
   { value: "study", label: "学习" },
 ];
 
-export function MemeDictSection({ settings, update }: { settings: AppSettings | undefined; update: (patch: Partial<AppSettings>) => void }) {
+function inferActiveNovelIdFromPath(): string | null {
+  if (typeof window === "undefined") return null;
+  const match = /\/(?:yanfield\/)?(?:editor|novel)\/([^/?#]+)/.exec(window.location.pathname);
+  return match?.[1] ? decodeURIComponent(match[1]) : null;
+}
+
+export function MemeDictSection({
+  settings,
+  update,
+  novelId,
+  chapterId,
+  onCloseDialog,
+}: {
+  settings: AppSettings | undefined;
+  update: (patch: Partial<AppSettings>) => void;
+  novelId?: string | null;
+  chapterId?: string | null;
+  onCloseDialog?: () => void;
+}) {
   const tr = useT();
   const { toast } = useToast();
+  const activeNovelId = React.useMemo(() => novelId?.trim() || inferActiveNovelIdFromPath(), [novelId]);
   const memes = settings?.memes;
   const dict = ((memes as unknown as { dict?: DictSettings } | undefined)?.dict ?? {}) as DictSettings;
   const enabled = Boolean(memes?.enabled);
@@ -87,12 +99,14 @@ export function MemeDictSection({ settings, update }: { settings: AppSettings | 
   const [items, setItems] = React.useState<LocalItem[]>([]);
   const [stats, setStats] = React.useState<{ total: number; elapsedMs: number } | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const [pullingBookId, setPullingBookId] = React.useState<string | null>(null);
   const [editing, setEditing] = React.useState<Meme | null>(null);
 
   const loadLocal = React.useCallback(async () => {
     setBusy(true);
     try {
       const params = new URLSearchParams({ page: "1", pageSize: "30" });
+      if (activeNovelId) params.set("novelId", activeNovelId);
       if (query.trim()) params.set("q", query.trim());
       if (sourceFilter) params.set("sourceId", sourceFilter);
       if (categoryFilter) params.set("category", categoryFilter);
@@ -106,7 +120,7 @@ export function MemeDictSection({ settings, update }: { settings: AppSettings | 
     } finally {
       setBusy(false);
     }
-  }, [query, sourceFilter, categoryFilter, dict.hideSensitive]);
+  }, [activeNovelId, query, sourceFilter, categoryFilter, dict.hideSensitive]);
 
   React.useEffect(() => {
     if (!enabled) return;
@@ -157,6 +171,31 @@ export function MemeDictSection({ settings, update }: { settings: AppSettings | 
     setCustomUrl("");
   };
 
+  const pullToBook = async (item: LocalItem) => {
+    if (!activeNovelId || pullingBookId) return;
+    setPullingBookId(item.id);
+    try {
+      await apiPost<Meme>("/api/memes", buildPullToBookPayload({ kind: "dict", item }, activeNovelId));
+      setItems((prev) => prev.map((row) => (row.id === item.id ? { ...row, inBook: true } : row)));
+      notifyDataChanged("memes");
+      toast({ title: tr("已拉入本书"), description: `${item.phrase} · ${tr("入库待埋")}`, tone: "success" });
+    } catch (error) {
+      toast({ title: tr("拉入本书失败"), description: error instanceof Error ? error.message : String(error), tone: "error" });
+    } finally {
+      setPullingBookId(null);
+    }
+  };
+
+  const useInWriting = (item: LocalItem) => {
+    handToAssistant(buildMemeWritingHandOff({ kind: "dict", item }, { chapterId }));
+    onCloseDialog?.();
+    toast({
+      title: tr("已带入写作助手"),
+      description: tr("仅预填参考上下文，补充要埋的段落或转译要求后再发送。"),
+      tone: "success",
+    });
+  };
+
   const collect = async (item: LocalItem) => {
     try {
       await apiPost("/api/memes", {
@@ -164,8 +203,15 @@ export function MemeDictSection({ settings, update }: { settings: AppSettings | 
         category: item.category ?? item.sourceName,
         source: item.sourceName,
         tags: item.tags ?? [],
-        taxonomy: { sourceKind: "meme", vitalityTier: "T3", shellSwapReady: false },
+        taxonomy: {
+          sourceKind: "meme",
+          vitalityTier: "T3",
+          propagationPath: formatDictMeaningNote(item),
+          fermentationStage: null,
+          shellSwapReady: false,
+        },
       });
+      notifyDataChanged("memes");
       toast({ title: tr("已收入梗库"), description: item.phrase, tone: "success" });
       await loadLocal();
     } catch (error) {
@@ -175,13 +221,25 @@ export function MemeDictSection({ settings, update }: { settings: AppSettings | 
 
   const translate = async (item: LocalItem) => {
     try {
-      const created = await apiPost<Meme>("/api/memes", {
-        phrase: item.phrase,
-        category: item.category ?? item.sourceName,
-        source: item.sourceName,
-        tags: item.tags ?? [],
-        taxonomy: { sourceKind: "meme", vitalityTier: "T3", shellSwapReady: false },
-      });
+      const created = await apiPost<Meme>(
+        "/api/memes",
+        activeNovelId
+          ? buildPullToBookPayload({ kind: "dict", item }, activeNovelId)
+          : {
+              phrase: item.phrase,
+              category: item.category ?? item.sourceName,
+              source: item.sourceName,
+              tags: item.tags ?? [],
+              taxonomy: {
+                sourceKind: "meme",
+                vitalityTier: "T3",
+                propagationPath: formatDictMeaningNote(item),
+                fermentationStage: null,
+                shellSwapReady: false,
+              },
+            },
+      );
+      notifyDataChanged("memes");
       setEditing(created);
       await loadLocal();
     } catch (error) {
@@ -331,12 +389,25 @@ export function MemeDictSection({ settings, update }: { settings: AppSettings | 
                 {item.origin ? <p className="mt-0.5 whitespace-pre-line text-[10.5px] text-ink-3">{item.origin}</p> : null}
                 {(item.examples ?? []).map((example, index) => <p key={index} className="mt-0.5 text-[10.5px] text-ink-4">· {example}</p>)}
               </details>
-              <div className="mt-1.5 flex gap-1.5">
-                {item.alreadyImported ? (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                {activeNovelId ? (
+                  item.inBook ? (
+                    <Button size="sm" variant="subtle" disabled icon={<Check className="size-3" />}>{tr("已在本书")}</Button>
+                  ) : (
+                    <Button size="sm" variant="secondary" icon={<BookPlus className="size-3" />} loading={pullingBookId === item.id} onClick={() => void pullToBook(item)}>
+                      {tr("拉入本书")}
+                    </Button>
+                  )
+                ) : item.alreadyImported ? (
                   <span className="px-1.5 text-[11px] text-ink-4">{tr("已收入")}</span>
                 ) : (
                   <Button size="sm" variant="secondary" onClick={() => void collect(item)}>{tr("收入梗库")}</Button>
                 )}
+                {activeNovelId ? (
+                  <Button size="sm" variant="ghost" icon={<Sparkles className="size-3" />} onClick={() => useInWriting(item)}>
+                    {tr("带入写作")}
+                  </Button>
+                ) : null}
                 <Button size="sm" variant="ghost" onClick={() => void translate(item)}>{tr("拆壳转译")}</Button>
               </div>
             </div>
@@ -347,9 +418,14 @@ export function MemeDictSection({ settings, update }: { settings: AppSettings | 
       <MemeEditorDialog
         open={Boolean(editing)}
         onClose={() => setEditing(null)}
-        novelId=""
+        novelId={activeNovelId ?? ""}
+        chapterId={chapterId}
         meme={editing}
-        onSaved={() => setEditing(null)}
+        onSaved={() => {
+          notifyDataChanged("memes");
+          setEditing(null);
+          void loadLocal();
+        }}
       />
     </div>
   );

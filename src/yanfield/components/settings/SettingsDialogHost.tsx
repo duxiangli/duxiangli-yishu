@@ -16,27 +16,30 @@
 import * as React from "react";
 import { isSettingsSectionKey, type SettingsSectionKey } from "./sections";
 import { SettingsDialog } from "./SettingsDialog";
-import { OPEN_SETTINGS_EVENT, markSettingsHostReady, markSettingsHostUnready, takeQueuedSettingsSection, type OpenSettingsDetail } from "./open";
+import { OPEN_SETTINGS_EVENT, markSettingsHostReady, markSettingsHostUnready, takeQueuedSettingsSection, type OpenSettingsContext, type OpenSettingsDetail } from "./open";
 
 export { OPEN_SETTINGS_EVENT, openSettingsDialog } from "./open";
-export type { OpenSettingsDetail } from "./open";
+export type { OpenSettingsContext, OpenSettingsDetail } from "./open";
 
 /** 无 props，直接挂在根布局即可。 */
 export function SettingsDialogHost() {
   const [open, setOpen] = React.useState(false);
   const [section, setSection] = React.useState<SettingsSectionKey | undefined>(undefined);
+  const [context, setContext] = React.useState<OpenSettingsContext | undefined>(undefined);
 
   React.useEffect(() => {
     markSettingsHostReady();
     const queued = takeQueuedSettingsSection();
     if (queued) {
-      setSection(queued);
+      setSection(typeof queued.section === "string" && isSettingsSectionKey(queued.section) ? queued.section : undefined);
+      setContext(queued.context);
       setOpen(true);
     }
     const handler = (event: Event) => {
       const detail = (event as CustomEvent<OpenSettingsDetail | undefined>).detail;
       const next = detail?.section;
       setSection(typeof next === "string" && isSettingsSectionKey(next) ? next : undefined);
+      setContext(detail?.context);
       setOpen(true);
     };
     window.addEventListener(OPEN_SETTINGS_EVENT, handler);
@@ -46,7 +49,7 @@ export function SettingsDialogHost() {
     };
   }, []);
 
-  return <SettingsDialog open={open} onClose={() => setOpen(false)} section={section} />;
+  return <SettingsDialog open={open} onClose={() => setOpen(false)} section={section} context={context} />;
 }
 
 export default SettingsDialogHost;

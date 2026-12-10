@@ -16,6 +16,8 @@ export interface EditorBridge {
   getSelectionRange?(): Pick<import("./selection-reference").SelectionReference, "from" | "to" | "startLine" | "endLine"> | undefined;
   /** 在光标处插入（续写用） */
   insertText(text: string): void;
+  /** 在光标末尾安全插入纯文本（若当前有选区先折叠到选区末尾，绝不覆盖选区也不拆段） */
+  insertInlineText?(text: string): boolean;
   replaceSelection(text: string): void;
   appendText(text: string): void;
   focus(): void;

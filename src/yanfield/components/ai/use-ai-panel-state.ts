@@ -194,6 +194,7 @@ export function useAiPanelState({
         });
       }
       if (detail.autoSend) pendingAutoSendRef.current = detail.prompt;
+      setMode("chat");
       setFocusSignal((value) => value + 1);
     };
     apply();

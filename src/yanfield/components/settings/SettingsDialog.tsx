@@ -25,15 +25,18 @@ import {
   type SettingsSectionKey,
 } from "./sections";
 import { useSettingsEditor } from "./useSettingsEditor";
+import type { OpenSettingsContext } from "./open";
 
 export interface SettingsDialogProps {
   open: boolean;
   onClose: () => void;
   /** 打开时定位到某个分区；不传则保持上次位置。 */
   section?: SettingsSectionKey;
+  /** 可选：打开设置时携带的当前写作台上下文（如 novelId / chapterId）。 */
+  context?: OpenSettingsContext;
 }
 
-export function SettingsDialog({ open, onClose, section }: SettingsDialogProps) {
+export function SettingsDialog({ open, onClose, section, context }: SettingsDialogProps) {
   const tr = useT();
   const mounted = useMounted();
   const settingsApi = useApi<AppSettings>("/api/settings");
@@ -156,7 +159,15 @@ export function SettingsDialog({ open, onClose, section }: SettingsDialogProps) 
                   </Button>
                 </div>
               ) : (
-                <SettingsSectionContent active={active} settings={editor.settings} update={editor.update} saveSettings={editor.saveForBackup} />
+                <SettingsSectionContent
+                  active={active}
+                  settings={editor.settings}
+                  update={editor.update}
+                  saveSettings={editor.saveForBackup}
+                  novelId={context?.novelId ?? null}
+                  chapterId={context?.chapterId ?? null}
+                  onCloseDialog={onClose}
+                />
               )}
             </div>
           </div>

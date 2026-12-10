@@ -1,5 +1,5 @@
 import { ApiError, handle, ok } from "@/lib/api-utils";
-import { queryParam, readBody, requireString } from "@/app/api/_lib/http";
+import { isObject, queryParam, readBody, requireString } from "@/app/api/_lib/http";
 import { attachLiveMetaToMemes, setMemeLiveFlags } from "@/lib/memes/live-sync";
 import * as memes from "@/lib/memes/repo";
 
@@ -65,6 +65,7 @@ export const POST = handle(async (request) => {
       cooldownDays: body.cooldownDays,
       source: body.source,
       enabled: body.enabled !== false,
+      taxonomy: isObject(body.taxonomy) ? body.taxonomy : undefined,
     });
     return ok(item, { status: 201 });
   } catch (error) {
