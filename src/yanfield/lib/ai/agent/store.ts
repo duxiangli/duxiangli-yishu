@@ -3,7 +3,7 @@ import { all, get, run as sql, tx } from "@/lib/db";
 import { ApiError } from "@/lib/api-utils";
 import { countWords, stripHtml, uid } from "@/lib/ui/cn";
 import { sameFields, validatePatch } from "./schema";
-import { applyBlockDiff, diffBlocks } from "@/lib/diff/blocks";
+import { applyBlockDiff, diffBlocks, splitBlocks } from "@/lib/diff/blocks";
 import type { AgentChange, AgentRun, EntityKind, Fields } from "./types";
 import { agentLinkField, agentLinkKey, type AgentLinkKind } from "./links";
 import { applyChapterSplit, undoChapterSplit } from "./chapter-split";
@@ -306,7 +306,14 @@ function write(kind: EntityKind,id: string | null,novelId: string, patch: Fields
 
 export function applyChanges(
   id: string,
-  selections: { id: string; fields?: string[]; blocks?: string[]; blockOverrides?: Record<string, string> }[],
+  selections: {
+    id: string;
+    fields?: string[];
+    blocks?: string[];
+    blockOverrides?: Record<string, string>;
+    manualBlockOverrides?: Record<string, string | null>;
+    manualInsertAfter?: Record<string, string[]>;
+  }[],
 ): AgentRun {
   return tx(()=>{
     const value = getRun(id);
@@ -327,7 +334,13 @@ export function applyChanges(
       if (change.state==="applied") continue; // persistent idempotency
       if (change.state!=="pending") throw new ApiError("这项改动已结束",409);
       if (isChapterOperation(change)) {
-        if (choice.fields !== undefined || choice.blocks !== undefined || choice.blockOverrides !== undefined) {
+        if (
+          choice.fields !== undefined ||
+          choice.blocks !== undefined ||
+          choice.blockOverrides !== undefined ||
+          choice.manualBlockOverrides !== undefined ||
+          choice.manualInsertAfter !== undefined
+        ) {
           throw new ApiError("请整体应用章节操作候选", 400);
         }
         if (change.chapterSplit) {
@@ -375,20 +388,54 @@ export function applyChanges(
       if (choice.blockOverrides !== undefined && choice.blocks === undefined) {
         throw new ApiError("自定义段落微调必须指定对应的正文改动位置", 400);
       }
-      if (choice.blocks!==undefined) {
-        if(change.kind!=="chapter"||typeof patch.content!=="string") throw new ApiError("只有正文支持逐块审阅",400);
-        const before=String(change.before?.content||"");
-        const diff=diffBlocks(before,patch.content);
-        if(choice.blocks.some(id=>!diff.items.some(item=>item.id===id))) throw new ApiError("正文改动位置无效",400);
-        if(!choice.blocks.length) throw new ApiError("请至少保留一处改动",400);
+      const hasManualOverrides = Boolean(choice.manualBlockOverrides && Object.keys(choice.manualBlockOverrides).length > 0);
+      const hasManualInserts = Boolean(choice.manualInsertAfter && Object.keys(choice.manualInsertAfter).length > 0);
+      if (choice.blocks !== undefined || hasManualOverrides || hasManualInserts) {
+        if (change.kind !== "chapter" || typeof patch.content !== "string") throw new ApiError("只有正文支持逐块审阅", 400);
+        const before = String(change.before?.content || "");
+        const beforeBlockIds = new Set(splitBlocks(before).map((b) => b.id));
+        const diff = diffBlocks(before, patch.content);
+        const acceptedBlocks = choice.blocks ?? [];
+        if (acceptedBlocks.some((blockId) => !diff.items.some((item) => item.id === blockId))) {
+          throw new ApiError("正文改动位置无效", 400);
+        }
+        if (!acceptedBlocks.length && !hasManualOverrides && !hasManualInserts) {
+          throw new ApiError("请至少保留一处改动", 400);
+        }
+        const acceptedSet = new Set(acceptedBlocks);
         if (choice.blockOverrides) {
-          const acceptedSet = new Set(choice.blocks);
           const overrideKeys = Object.keys(choice.blockOverrides);
           if (overrideKeys.some((key) => !acceptedSet.has(key))) {
             throw new ApiError("正文微调位置不在已选改动范围内", 400);
           }
         }
-        patch.content=applyBlockDiff(before,diff,choice.blocks,choice.blockOverrides);
+        if (choice.manualBlockOverrides) {
+          const manualKeys = Object.keys(choice.manualBlockOverrides);
+          if (manualKeys.some((key) => !beforeBlockIds.has(key))) {
+            throw new ApiError("手动批改段落位置无效", 400);
+          }
+          if (manualKeys.some((key) => acceptedSet.has(key))) {
+            throw new ApiError("手动批改段落与已选 AI 改动位置冲突", 400);
+          }
+        }
+        if (choice.manualInsertAfter) {
+          const insertKeys = Object.keys(choice.manualInsertAfter);
+          if (insertKeys.some((key) => !beforeBlockIds.has(key))) {
+            throw new ApiError("手动新增段落锚点无效", 400);
+          }
+        }
+        patch.content = applyBlockDiff(
+          before,
+          diff,
+          acceptedBlocks,
+          choice.blockOverrides,
+          hasManualOverrides || hasManualInserts
+            ? {
+                manualBlockOverrides: choice.manualBlockOverrides,
+                manualInsertAfter: choice.manualInsertAfter,
+              }
+            : undefined,
+        );
       }
       if (change.kind === "chapter" && target && typeof patch.content === "string") {
         const violations = findLockViolations(String(current?.content ?? ""), patch.content, listChapterLocks(target));

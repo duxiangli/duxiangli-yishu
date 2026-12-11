@@ -12,6 +12,8 @@ export const POST=handle<{id:string}>(async(request,{params})=>{
     fields:z.array(z.string()).min(1).optional(),
     blocks:z.array(z.string()).optional(),
     blockOverrides:z.record(z.string(),z.string().max(20000)).optional(),
+    manualBlockOverrides:z.record(z.string(),z.string().max(20000).nullable()).optional(),
+    manualInsertAfter:z.record(z.string(),z.array(z.string().min(1).max(20000)).min(1).max(30)).optional(),
   })).min(1).max(100).safeParse(body.selections);
   if(!selection.success)throw new ApiError("改动选择无效",400);
   return ok(applyChanges(params.id,selection.data));

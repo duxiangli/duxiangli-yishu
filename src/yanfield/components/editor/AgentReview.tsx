@@ -1,14 +1,13 @@
 "use client";
 import * as React from "react";
-import { ArrowDown, ArrowUp, Check, FilePenLine, LocateFixed, LockKeyhole, Pencil, RotateCcw, TriangleAlert, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, FilePenLine, LocateFixed, LockKeyhole, Pencil, Plus, RotateCcw, Strikethrough, Trash2, TriangleAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/kit";
 import { cn } from "@/lib/ui/cn";
-import { splitBlocks } from "@/lib/diff/blocks";
+import { diffInline, splitBlocks } from "@/lib/diff/blocks";
 import { chapterReviewSections, reviewUnits, type AgentReviewFocus } from "@/lib/editor/agent-review";
 import {
   acceptWholeUnit,
   applyUnitCustomText,
-  buildReviewCommitPayload,
   getUnitInlineHunks,
   isHunkAccepted,
   resetUnitToAiSuggestion,
@@ -17,6 +16,19 @@ import {
   toggleUnitHunk,
   type UnitReviewDraft,
 } from "@/lib/editor/review-hunks";
+import {
+  addMarkupOp,
+  buildUnifiedReviewCommit,
+  createEmptyManualReviewState,
+  removeMarkupOp,
+  renderMarkupSegments,
+  resolveManualBlock,
+  stripBlockEdgeNewlines,
+  summarizeManualEdits,
+  type ManualBlockDraft,
+  type ManualReviewState,
+  type MarkupOp,
+} from "@/lib/editor/review-markup";
 import { useEditorBridge } from "@/lib/editor/bridge";
 import { ApiError, apiGet, apiPatch, notifyDataChanged, useApi } from "@/lib/client/api";
 import { AGENT_UPDATED, broadcastRun, commitAgent } from "@/lib/ai/agent/client";
@@ -30,15 +42,35 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
   const tr=useT();
   const [run,setRun]=React.useState(initial);
   const [drafts,setDrafts]=React.useState<Record<string,UnitReviewDraft>>({});
+  const [manualByScope,setManualByScope]=React.useState<Record<string,ManualReviewState>>({});
   const [editingKey,setEditingKey]=React.useState<string|null>(null);
   const [editValue,setEditValue]=React.useState("");
+  const [manualEditingBlock,setManualEditingBlock]=React.useState<number|null>(null);
+  const [manualEditValue,setManualEditValue]=React.useState("");
+  const [addingAfterBlock,setAddingAfterBlock]=React.useState<number|null>(null);
+  const [addAfterValue,setAddAfterValue]=React.useState("");
+  const [selectionPopup,setSelectionPopup]=React.useState<{
+    blockIndex: number;
+    start: number;
+    end: number;
+    selectedText: string;
+    top: number;
+    left: number;
+    mode: "menu" | "replace" | "insert";
+    insertSide: "before" | "after";
+    inputValue: string;
+  } | null>(null);
   const [busy,setBusy]=React.useState(false),[error,setError]=React.useState("");
   const [position,setPosition]=React.useState<{ key: string; index: number }>();
   const animateJump = React.useRef(false);
   const busyRef=React.useRef(false);
+  const opSeqRef = React.useRef(0);
   const bridge=useEditorBridge(),root=React.useRef<HTMLDivElement>(null);
   const toolbar = React.useRef<HTMLDivElement>(null);
   const editTextareaRef = React.useRef<HTMLTextAreaElement>(null);
+  const manualTextareaRef = React.useRef<HTMLTextAreaElement>(null);
+  const addAfterTextareaRef = React.useRef<HTMLTextAreaElement>(null);
+  const popupInputRef = React.useRef<HTMLInputElement>(null);
   React.useEffect(()=>{
     let live=true;
     const receive=(value:AgentRun)=>{if(live && value.id===initial.id)setRun(current=>value.updatedAt>=current.updatedAt?value:current);};
@@ -55,6 +87,40 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
       el.setSelectionRange(el.value.length, el.value.length);
     }
   }, [editingKey]);
+  React.useEffect(() => {
+    if (manualEditingBlock === null) return;
+    const el = manualTextareaRef.current;
+    if (el) {
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
+  }, [manualEditingBlock]);
+  React.useEffect(() => {
+    if (addingAfterBlock === null) return;
+    const el = addAfterTextareaRef.current;
+    if (el) el.focus();
+  }, [addingAfterBlock]);
+  React.useEffect(() => {
+    if (!selectionPopup || selectionPopup.mode === "menu") return;
+    popupInputRef.current?.focus();
+  }, [selectionPopup?.mode, selectionPopup?.blockIndex]);
+  React.useEffect(() => {
+    if (!selectionPopup) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("[data-markup-toolbar]")) return;
+      setSelectionPopup(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSelectionPopup(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [selectionPopup]);
   const initialChange = run.changes.find(change => change.id === changeId);
   const initialPending = initialChange?.state === "pending";
   const scopes = React.useMemo(() => run.changes
@@ -107,10 +173,92 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     [scope?.chapterId],
   );
   const chapterLocks = locksApi.data?.items ?? [];
-  const active = scope?.key === position?.key ? Math.min(position?.index ?? 0, Math.max(0, units.length - 1)) : 0;
   const pending = change?.state === "pending";
   const wholeBatch = Boolean(change?.chapterBatch);
   const scopeKey = scope?.key ?? "";
+  const canManualMarkup = pending && !wholeBatch;
+  const blocks = React.useMemo(() => splitBlocks(before), [before]);
+  const byId = React.useMemo(() => new Map(units.filter(c => c.type !== "added").map(c => [c.id, c])), [units]);
+  const aiBlockIds = React.useMemo(() => new Set(byId.keys()), [byId]);
+  const manualState = manualByScope[scopeKey] ?? createEmptyManualReviewState();
+  const updateManualState = (updater: (prev: ManualReviewState) => ManualReviewState) => {
+    setManualByScope((current) => ({
+      ...current,
+      [scopeKey]: updater(current[scopeKey] ?? createEmptyManualReviewState()),
+    }));
+  };
+  const updateManualBlock = (blockIndex: number, next: ManualBlockDraft | undefined) => {
+    updateManualState((prev) => {
+      const nextBlocks = { ...prev.blocks };
+      const empty = !next || (!next.deleteBlock && next.customText === undefined && !(next.ops && next.ops.length > 0));
+      if (empty) delete nextBlocks[blockIndex];
+      else nextBlocks[blockIndex] = next;
+      return { ...prev, blocks: nextBlocks };
+    });
+  };
+  const effectiveManualState = React.useMemo((): ManualReviewState => {
+    let nextBlocks = manualState.blocks;
+    let nextInsert = manualState.insertBlocksAfter;
+    if (manualEditingBlock !== null) {
+      nextBlocks = {
+        ...nextBlocks,
+        [manualEditingBlock]: { ...(nextBlocks[manualEditingBlock] ?? {}), customText: manualEditValue, deleteBlock: false },
+      };
+    }
+    if (addingAfterBlock !== null && addAfterValue.trim().length > 0) {
+      const existing = nextInsert[addingAfterBlock] ?? [];
+      nextInsert = {
+        ...nextInsert,
+        [addingAfterBlock]: [...existing, addAfterValue],
+      };
+    }
+    return { blocks: nextBlocks, insertBlocksAfter: nextInsert };
+  }, [manualState, manualEditingBlock, manualEditValue, addingAfterBlock, addAfterValue]);
+  const manualStats = React.useMemo(
+    () => summarizeManualEdits(blocks, effectiveManualState, aiBlockIds),
+    [blocks, effectiveManualState, aiBlockIds],
+  );
+  const hasManualEdits = manualStats.totalMarks > 0;
+  // 按正文自然顺序组合 AI 修订单元与手动批改段，供顶部「上一处 / 下一处」统一跳转
+  const navStops = React.useMemo(() => {
+    const stops: Array<{ kind: "unit"; unitIndex: number; key: string } | { kind: "manual"; blockIndex: number; key: string }> = [];
+    const touchedSet = new Set(manualStats.touchedBlockIndices);
+    const pushAdded = (anchor: string | null) => {
+      for (let i = 0; i < units.length; i += 1) {
+        if (units[i].type === "added" && units[i].anchorId === anchor) {
+          stops.push({ kind: "unit", unitIndex: i, key: `u:${i}` });
+        }
+      }
+    };
+    pushAdded(null);
+    for (let bi = 0; bi < blocks.length; bi += 1) {
+      const b = blocks[bi];
+      const u = byId.get(b.id);
+      if (u) {
+        const ui = units.indexOf(u);
+        if (ui >= 0) stops.push({ kind: "unit", unitIndex: ui, key: `u:${ui}` });
+      } else if (touchedSet.has(bi)) {
+        stops.push({ kind: "manual", blockIndex: bi, key: `m:${bi}` });
+      }
+      pushAdded(b.id);
+    }
+    return stops;
+  }, [blocks, byId, units, manualStats.touchedBlockIndices]);
+  const unitStopIndexMap = React.useMemo(() => {
+    const map = new Map<number, number>();
+    navStops.forEach((s, idx) => {
+      if (s.kind === "unit") map.set(s.unitIndex, idx);
+    });
+    return map;
+  }, [navStops]);
+  const manualStopIndexMap = React.useMemo(() => {
+    const map = new Map<number, number>();
+    navStops.forEach((s, idx) => {
+      if (s.kind === "manual") map.set(s.blockIndex, idx);
+    });
+    return map;
+  }, [navStops]);
+  const active = scope?.key === position?.key ? Math.min(position?.index ?? 0, Math.max(0, navStops.length - 1)) : 0;
   const choiceKey = (id: string) => scopeKey + ":" + id;
   const draftFor = (id: string) => drafts[choiceKey(id)];
   const updateDraft = (id: string, next: UnitReviewDraft | undefined) => {
@@ -130,12 +278,19 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     if (editingKey === key) return true;
     return resolveUnitReview(unit, drafts[key]).reviewed;
   }).length;
-  const total = scopes.reduce((count, section) => count + section.units.length, 0);
-  const offset = (scope ? scopes.slice(0, scopes.indexOf(scope)) : []).reduce((count, section) => count + section.units.length, 0);
+  const scopeStopCount = (sectionKey: string, unitCount: number) =>
+    sectionKey === scopeKey ? navStops.length : unitCount;
+  const total = scopes.reduce((count, section) => count + scopeStopCount(section.key, section.units.length), 0);
+  const offset = (scope ? scopes.slice(0, scopes.indexOf(scope)) : []).reduce(
+    (count, section) => count + scopeStopCount(section.key, section.units.length),
+    0,
+  );
   const firstUnitId = units[0]?.id;
   const scrollToChange = React.useCallback((index: number, animate: boolean) => {
     const review = root.current;
-    const section = review?.querySelector<HTMLElement>(`[data-change-index="${index}"]`);
+    const section =
+      review?.querySelector<HTMLElement>(`[data-review-stop="${index}"]`)
+      ?? review?.querySelector<HTMLElement>(`[data-change-index="${index}"]`);
     if (!section) return;
     const behavior = animate && !window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "smooth" : "auto";
     const viewport = review?.closest<HTMLElement>("[data-prose-scroll]");
@@ -158,12 +313,13 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     if (!total) return;
     let next = (index + total) % total;
     for (const section of scopes) {
-      if (next < section.units.length) {
+      const len = scopeStopCount(section.key, section.units.length);
+      if (next < len) {
         animateJump.current = section.key === scopeKey;
         setPosition({ key: section.key, index: next });
         return;
       }
-      next -= section.units.length;
+      next -= len;
     }
   };
   const startInlineEdit = (item: (typeof units)[number]) => {
@@ -181,9 +337,186 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     setEditingKey(null);
     setEditValue("");
   };
+  const nextOpId = () => `m_${++opSeqRef.current}`;
+  const applyOpToBlock = (blockIndex: number, newOp: MarkupOp) => {
+    const raw = blocks[blockIndex]?.text ?? "";
+    const original = stripBlockEdgeNewlines(raw);
+    const currentDraft = manualState.blocks[blockIndex];
+    const res = addMarkupOp(currentDraft?.ops ?? [], newOp, original.length);
+    if (!res.ok) {
+      setError(tr(res.reason ?? "选区与已有批改重叠，请先撤销重叠批改或改用整段微调"));
+      return false;
+    }
+    setError("");
+    updateManualBlock(blockIndex, { ops: res.ops });
+    return true;
+  };
+  const removeOpFromBlock = (blockIndex: number, opId: string) => {
+    const currentDraft = manualState.blocks[blockIndex];
+    if (!currentDraft?.ops?.length) return;
+    const nextOps = removeMarkupOp(currentDraft.ops, opId);
+    updateManualBlock(blockIndex, nextOps.length ? { ops: nextOps } : undefined);
+  };
+  const startManualBlockEdit = (blockIndex: number) => {
+    if (!canManualMarkup || busy) return;
+    setSelectionPopup(null);
+    const resolved = resolveManualBlock(blocks[blockIndex]?.text ?? "", manualState.blocks[blockIndex]);
+    setManualEditingBlock(blockIndex);
+    setManualEditValue(resolved.deleteBlock ? stripBlockEdgeNewlines(blocks[blockIndex]?.text ?? "") : resolved.effectiveText);
+  };
+  const cancelManualBlockEdit = () => {
+    setManualEditingBlock(null);
+    setManualEditValue("");
+  };
+  const commitManualBlockEdit = (blockIndex: number) => {
+    const original = stripBlockEdgeNewlines(blocks[blockIndex]?.text ?? "");
+    if (manualEditValue === original) {
+      updateManualBlock(blockIndex, undefined);
+    } else {
+      updateManualBlock(blockIndex, { customText: manualEditValue });
+    }
+    setManualEditingBlock(null);
+    setManualEditValue("");
+  };
+  const toggleDeleteManualBlock = (blockIndex: number) => {
+    if (!canManualMarkup || busy) return;
+    setSelectionPopup(null);
+    if (manualEditingBlock === blockIndex) cancelManualBlockEdit();
+    const cur = manualState.blocks[blockIndex];
+    if (cur?.deleteBlock) {
+      updateManualBlock(blockIndex, undefined);
+    } else {
+      updateManualBlock(blockIndex, { deleteBlock: true });
+    }
+  };
+  const startAddAfter = (blockIndex: number) => {
+    if (!canManualMarkup || busy) return;
+    setSelectionPopup(null);
+    setAddingAfterBlock(blockIndex);
+    setAddAfterValue("");
+  };
+  const cancelAddAfter = () => {
+    setAddingAfterBlock(null);
+    setAddAfterValue("");
+  };
+  const commitAddAfter = (blockIndex: number) => {
+    const text = stripBlockEdgeNewlines(addAfterValue);
+    if (text.trim()) {
+      updateManualState((prev) => ({
+        ...prev,
+        insertBlocksAfter: {
+          ...prev.insertBlocksAfter,
+          [blockIndex]: [...(prev.insertBlocksAfter[blockIndex] ?? []), text],
+        },
+      }));
+    }
+    setAddingAfterBlock(null);
+    setAddAfterValue("");
+  };
+  const removeInsertedParagraph = (blockIndex: number, idx: number) => {
+    updateManualState((prev) => {
+      const list = [...(prev.insertBlocksAfter[blockIndex] ?? [])];
+      list.splice(idx, 1);
+      const nextInsert = { ...prev.insertBlocksAfter };
+      if (list.length === 0) delete nextInsert[blockIndex];
+      else nextInsert[blockIndex] = list;
+      return { ...prev, insertBlocksAfter: nextInsert };
+    });
+  };
+  const handleContextSelection = (blockIndex: number, containerEl: HTMLElement) => {
+    if (!canManualMarkup || busy) return;
+    const draft = manualState.blocks[blockIndex];
+    if (draft?.deleteBlock || draft?.customText !== undefined || manualEditingBlock === blockIndex) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelectionPopup((cur) => (cur?.blockIndex === blockIndex && cur.mode === "menu" ? null : cur));
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    if (!containerEl.contains(range.startContainer) || !containerEl.contains(range.endContainer)) return;
+    const findPlainSpan = (node: Node): HTMLElement | null => {
+      const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+      return el?.closest<HTMLElement>('[data-seg-type="plain"][data-seg-start]') ?? null;
+    };
+    const startSpan = findPlainSpan(range.startContainer);
+    const endSpan = findPlainSpan(range.endContainer);
+    if (!startSpan || !endSpan) {
+      setError(tr("选区与已有批改重叠，请先撤销重叠批改或改用整段微调"));
+      return;
+    }
+    const startBase = Number(startSpan.dataset.segStart);
+    const endBase = Number(endSpan.dataset.segStart);
+    if (!Number.isFinite(startBase) || !Number.isFinite(endBase)) return;
+    const start = startBase + range.startOffset;
+    const end = endBase + range.endOffset;
+    if (end <= start) return;
+    const original = stripBlockEdgeNewlines(blocks[blockIndex]?.text ?? "");
+    const selectedText = original.slice(start, end);
+    if (!selectedText) return;
+    const rootRect = root.current?.getBoundingClientRect();
+    const rangeRect = range.getBoundingClientRect();
+    if (!rootRect) return;
+    const top = Math.max(8, rangeRect.top - rootRect.top - 44);
+    const rawLeft = rangeRect.left - rootRect.left + rangeRect.width / 2;
+    const left = Math.max(120, Math.min(rootRect.width - 120, rawLeft));
+    setError("");
+    setSelectionPopup({
+      blockIndex,
+      start,
+      end,
+      selectedText,
+      top,
+      left,
+      mode: "menu",
+      insertSide: "after",
+      inputValue: "",
+    });
+  };
+  const submitSelectionPopup = () => {
+    if (!selectionPopup) return;
+    if (selectionPopup.mode === "replace") {
+      const ok = applyOpToBlock(selectionPopup.blockIndex, {
+        id: nextOpId(),
+        type: "replace",
+        start: selectionPopup.start,
+        end: selectionPopup.end,
+        text: selectionPopup.inputValue,
+      });
+      if (ok) {
+        window.getSelection()?.removeAllRanges();
+        setSelectionPopup(null);
+      }
+      return;
+    }
+    if (selectionPopup.mode === "insert") {
+      if (!selectionPopup.inputValue) return;
+      const offset = selectionPopup.insertSide === "before" ? selectionPopup.start : selectionPopup.end;
+      const ok = applyOpToBlock(selectionPopup.blockIndex, {
+        id: nextOpId(),
+        type: "insert",
+        offset,
+        text: selectionPopup.inputValue,
+      });
+      if (ok) {
+        window.getSelection()?.removeAllRanges();
+        setSelectionPopup(null);
+      }
+    }
+  };
   const finish=async(mode:"reviewed"|"all"|"none")=>{
     if(!change||busyRef.current||!pending)return;
-    // 若作者正在微调输入框内未点「完成」就直接点顶部「确认审阅结果」，自动折入当前输入内容避免丢字
+    if (mode === "none") {
+      setManualByScope((current) => {
+        const copy = { ...current };
+        delete copy[scopeKey];
+        return copy;
+      });
+      setSelectionPopup(null);
+      cancelManualBlockEdit();
+      cancelAddAfter();
+      cancelInlineEdit();
+    }
+    // 若作者正在微调/新增输入框内未点「完成」就直接点顶部「确认审阅结果」，自动折入当前输入内容避免丢字
     const draftsByUnitId: Record<string, UnitReviewDraft | undefined> = {};
     for (const unit of units) {
       const key = choiceKey(unit.id);
@@ -193,29 +526,55 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
         draftsByUnitId[unit.id] = drafts[key];
       }
     }
-    const { blocks, blockOverrides } = mode === "none"
-      ? { blocks: [] as string[], blockOverrides: {} as Record<string, string> }
-      : buildReviewCommitPayload(units, draftsByUnitId, mode);
+    const unified = mode === "none"
+      ? {
+          blocks: [] as string[],
+          blockOverrides: {} as Record<string, string>,
+          manualBlockOverrides: {} as Record<string, string | null>,
+          manualInsertAfter: {} as Record<string, string[]>,
+          hasAnyChanges: false,
+        }
+      : buildUnifiedReviewCommit({
+          beforeBlocks: blocks,
+          units,
+          unitDrafts: draftsByUnitId,
+          manualState: effectiveManualState,
+          mode,
+        });
     if (mode !== "none") {
-      const acceptedBlockSet = new Set(blocks);
-      const blocked = units.some((unit) => {
+      const acceptedBlockSet = new Set(unified.blocks);
+      const aiBlocked = units.some((unit) => {
         if (!unit.ids.some((id) => acceptedBlockSet.has(id))) return false;
         const outcome = resolveUnitReview(unit, draftsByUnitId[unit.id]);
         const locks = chapterLocks.filter(lock => lock.status === "active" && (unit.beforeText ?? "").includes(lock.quote));
         return findLockViolations(unit.beforeText ?? "", outcome.effectiveText, locks).length > 0;
       });
-      if (blocked) {
+      const manualBlocked = blocks.some((b) => {
+        if (!Object.hasOwn(unified.manualBlockOverrides, b.id)) return false;
+        const afterVal = unified.manualBlockOverrides[b.id] ?? "";
+        const locks = chapterLocks.filter(lock => lock.status === "active" && b.text.includes(lock.quote));
+        return findLockViolations(b.text, afterVal, locks).length > 0;
+      });
+      if (aiBlocked || manualBlocked) {
         setError(tr("存在会修改锁定金句的段落，请先还原或解锁"));
         return;
       }
     }
     busyRef.current=true;setBusy(true);setError("");
-    const hasOverrides = Object.keys(blockOverrides).length > 0;
+    const hasOverrides = Object.keys(unified.blockOverrides).length > 0;
+    const hasManualOverrides = Object.keys(unified.manualBlockOverrides).length > 0;
+    const hasManualInserts = Object.keys(unified.manualInsertAfter).length > 0;
     try {
-      if (mode !== "none" && (wholeBatch || blocks.length)) {
+      if (mode !== "none" && (wholeBatch || unified.hasAnyChanges)) {
         const selection = wholeBatch
           ? { id: change.id }
-          : { id: change.id, blocks, ...(hasOverrides ? { blockOverrides } : {}) };
+          : {
+              id: change.id,
+              blocks: unified.blocks,
+              ...(hasOverrides ? { blockOverrides: unified.blockOverrides } : {}),
+              ...(hasManualOverrides ? { manualBlockOverrides: unified.manualBlockOverrides } : {}),
+              ...(hasManualInserts ? { manualInsertAfter: unified.manualInsertAfter } : {}),
+            };
         const result=await commitAgent(run,{selections:[selection]},bridge);
         const saved=result.changes.find(c=>c.id===change.id);
         const id=scope?.chapterId || saved?.appliedId || saved?.targetId;
@@ -269,7 +628,8 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     const canEdit = pending && !wholeBatch && item.type !== "removed";
     const hasFineTuning = outcome.isCustomized || Boolean(draft?.hunkChoices);
 
-    if(pending && draft?.decision!==undefined && !isEditing)return <section key={item.id} data-change-index={index} className={cn("my-5 border-l-2 pl-4", draft.decision?"border-jade/50":"border-danger/40")}>
+    const stopIdx = unitStopIndexMap.get(index);
+    if(pending && draft?.decision!==undefined && !isEditing)return <section key={item.id} data-change-index={index} data-review-stop={stopIdx} className={cn("my-5 border-l-2 pl-4", draft.decision?"border-jade/50":"border-danger/40")}>
       <button type="button" disabled={busy} className={cn("mb-1 font-sans text-[10px]", draft.decision?"text-jade":"text-danger/80")} onClick={()=>reopenCollapsed(item.id)}>
         {draft.decision?(outcome.isCustomized?tr("已微调保留 · 重新审阅"):tr("已保留 · 重新审阅")):tr("已还原 · 重新审阅")}
       </button>
@@ -277,7 +637,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
       <p className={cn("whitespace-pre-wrap", draft.decision?"":"text-ink-3")}>{draft.decision?outcome.effectiveText:item.beforeText}</p>
     </section>;
 
-    return <section key={item.id} data-change-index={index} className="my-7 border-t border-line/70 pt-3">
+    return <section key={item.id} data-change-index={index} data-review-stop={stopIdx} className="my-7 border-t border-line/70 pt-3">
       <div className="mb-4 flex flex-wrap items-center gap-2 font-sans text-[11px]">
         <span className="mr-1 font-mono text-accent">{String(index+1).padStart(2,"0")}</span>
         <span className="text-ink-4">{item.beforeText?(item.afterText?tr("文字修订"):tr("删去段落")):tr("新增正文")}</span>
@@ -438,14 +798,267 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
       </div>:null}
     </section>;
   };
-  const blocks=splitBlocks(before),byId=new Map(units.filter(c=>c.type!=="added").map(c=>[c.id,c]));
+  const renderContextBlock = (block: (typeof blocks)[number], blockIndex: number) => {
+    const original = stripBlockEdgeNewlines(block.text);
+    const draft = manualState.blocks[blockIndex];
+    const isEditing = manualEditingBlock === blockIndex;
+    const isAddingAfter = addingAfterBlock === blockIndex;
+    const resolved = resolveManualBlock(block.text, isEditing ? { customText: manualEditValue } : draft);
+    const insertedAfter = manualState.insertBlocksAfter[blockIndex] ?? [];
+    const blockLocks = chapterLocks.filter(lock => lock.status === "active" && block.text.includes(lock.quote));
+    const blockViolated = resolved.modified && findLockViolations(block.text, resolved.deleteBlock ? "" : resolved.effectiveText, blockLocks).length > 0;
+    const stopIdx = manualStopIndexMap.get(blockIndex);
+    const segments = renderMarkupSegments(original, draft?.ops ?? []);
+
+    return (
+      <div
+        key={block.id}
+        data-context-block-index={blockIndex}
+        data-review-stop={stopIdx}
+        className={cn(
+          "group relative my-5 rounded-lg transition-colors",
+          resolved.modified && "border-l-2 border-sky-500/50 bg-sky-500/[0.025] py-1.5 pl-3.5 pr-2",
+          resolved.deleteBlock && "border-danger/50 bg-danger/[0.03]",
+        )}
+      >
+        {canManualMarkup ? (
+          <div
+            className={cn(
+              "mb-1 flex flex-wrap items-center gap-1.5 font-sans text-[10.5px] transition-opacity",
+              resolved.modified || isEditing || isAddingAfter
+                ? "opacity-100"
+                : "opacity-0 group-hover:opacity-100 focus-within:opacity-100",
+            )}
+          >
+            {resolved.deleteBlock ? (
+              <span className="inline-flex items-center rounded-full border border-danger/25 bg-danger/10 px-2 py-0.5 text-[10px] text-danger">
+                {tr("已标记删段")}
+              </span>
+            ) : resolved.mode === "customText" ? (
+              <span className="inline-flex items-center rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] text-sky-700 dark:text-sky-300">
+                {tr("手动微调")}
+              </span>
+            ) : resolved.mode === "markup" ? (
+              <span className="inline-flex items-center rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] tabular-nums text-sky-700 dark:text-sky-300">
+                {tr("手动批改 {count} 处", { count: resolved.opCount })}
+              </span>
+            ) : null}
+            {blockViolated ? (
+              <span className="inline-flex items-center gap-1 rounded-full border border-danger/25 bg-danger/10 px-2 py-0.5 text-[10px] text-danger">
+                <TriangleAlert className="size-3" />{tr("违反锁金句")}
+              </span>
+            ) : null}
+            <div className="ml-auto flex flex-wrap items-center gap-1">
+              {!isEditing ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink disabled:opacity-40"
+                  onClick={() => startManualBlockEdit(blockIndex)}
+                >
+                  <Pencil className="size-3" />{tr("微调")}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                disabled={busy}
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink disabled:opacity-40"
+                onClick={() => startAddAfter(blockIndex)}
+              >
+                <Plus className="size-3" />{tr("段后加段")}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-full px-2 py-0.5 transition-colors disabled:opacity-40",
+                  resolved.deleteBlock
+                    ? "bg-surface-2 text-ink hover:bg-surface-3"
+                    : "text-ink-3 hover:bg-danger/10 hover:text-danger",
+                )}
+                onClick={() => toggleDeleteManualBlock(blockIndex)}
+              >
+                {resolved.deleteBlock ? <><RotateCcw className="size-3" />{tr("还原")}</> : <><Trash2 className="size-3" />{tr("删此段")}</>}
+              </button>
+              {resolved.modified && !resolved.deleteBlock && !isEditing ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink disabled:opacity-40"
+                  onClick={() => updateManualBlock(blockIndex, undefined)}
+                >
+                  <RotateCcw className="size-3" />{tr("还原")}
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        {isEditing ? (
+          <div className="space-y-2">
+            <textarea
+              ref={manualTextareaRef}
+              value={manualEditValue}
+              onChange={(e) => setManualEditValue(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  commitManualBlockEdit(blockIndex);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  cancelManualBlockEdit();
+                }
+              }}
+              rows={Math.max(3, Math.min(10, Math.ceil(manualEditValue.length / 34)))}
+              aria-label={tr("微调上下文段落")}
+              className="w-full resize-y rounded-lg border border-sky-500/40 bg-paper px-3 py-2 font-serif text-[16px] leading-[1.9] text-ink outline-none focus:border-sky-500"
+            />
+            <div className="flex flex-wrap items-center gap-2 font-sans text-[11px]">
+              <span className="text-ink-4">{tr("Ctrl+Enter 完成 · Esc 取消")}</span>
+              <div className="ml-auto flex items-center gap-1.5">
+                <Button size="sm" variant="ghost" className="h-7 px-2.5 text-[11px]" onClick={cancelManualBlockEdit}>{tr("取消")}</Button>
+                <Button size="sm" variant="primary" className="h-7 px-3 text-[11px]" icon={<Check className="size-3" />} onClick={() => commitManualBlockEdit(blockIndex)}>{tr("完成")}</Button>
+              </div>
+            </div>
+          </div>
+        ) : resolved.deleteBlock ? (
+          <p className="whitespace-pre-wrap text-danger/80 line-through decoration-danger/60 decoration-[1.5px]">
+            {original}
+          </p>
+        ) : resolved.mode === "customText" ? (
+          <p
+            className={cn("whitespace-pre-wrap", canManualMarkup && "cursor-text")}
+            title={canManualMarkup ? tr("双击继续微调") : undefined}
+            onDoubleClick={() => canManualMarkup && startManualBlockEdit(blockIndex)}
+          >
+            {diffInline(original, resolved.effectiveText).map((seg, i) => {
+              if (seg.type === "same") return <span key={i}>{seg.text}</span>;
+              if (seg.type === "del") {
+                return <del key={i} className="rounded-[3px] bg-danger/10 px-0.5 text-danger decoration-danger/60">{seg.text}</del>;
+              }
+              return <ins key={i} className="rounded-[3px] bg-sky-500/15 px-0.5 text-sky-700 no-underline underline decoration-sky-500/50 underline-offset-4 dark:text-sky-300">{seg.text}</ins>;
+            })}
+          </p>
+        ) : (
+          <p
+            className="whitespace-pre-wrap"
+            onMouseUp={(e) => handleContextSelection(blockIndex, e.currentTarget)}
+            onKeyUp={(e) => handleContextSelection(blockIndex, e.currentTarget)}
+            onDoubleClick={() => canManualMarkup && startManualBlockEdit(blockIndex)}
+          >
+            {segments.map((seg, i) => {
+              if (seg.type === "plain") {
+                return (
+                  <span key={`p_${i}_${seg.start}`} data-seg-type="plain" data-seg-start={seg.start} data-seg-end={seg.end}>
+                    {seg.text}
+                  </span>
+                );
+              }
+              if (seg.type === "deleted") {
+                return (
+                  <button
+                    key={`d_${seg.opId}_${i}`}
+                    type="button"
+                    data-markup-op={seg.opId}
+                    data-markup-kind="deleted"
+                    title={tr("点击撤销此批改")}
+                    className="inline cursor-pointer rounded-[3px] bg-danger/10 px-0.5 align-baseline text-danger line-through decoration-danger/60 decoration-[1.5px] transition-colors hover:bg-danger/20"
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onClick={() => removeOpFromBlock(blockIndex, seg.opId)}
+                  >
+                    {seg.text}
+                  </button>
+                );
+              }
+              return (
+                <button
+                  key={`i_${seg.opId}_${i}`}
+                  type="button"
+                  data-markup-op={seg.opId}
+                  data-markup-kind="inserted"
+                  title={tr("点击撤销此批改")}
+                  className="inline cursor-pointer rounded-[3px] bg-sky-500/15 px-0.5 align-baseline text-sky-700 underline decoration-sky-500/50 underline-offset-4 transition-colors hover:bg-sky-500/25 dark:text-sky-300"
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={() => removeOpFromBlock(blockIndex, seg.opId)}
+                >
+                  {seg.text}
+                </button>
+              );
+            })}
+          </p>
+        )}
+
+        {insertedAfter.length > 0 ? (
+          <div className="mt-2.5 space-y-2 border-l-2 border-sky-500/40 pl-3.5">
+            {insertedAfter.map((para, idx) => (
+              <div key={idx} className="rounded-md bg-sky-500/[0.06] px-2.5 py-1.5">
+                <div className="mb-1 flex items-center gap-2 font-sans text-[10px]">
+                  <span className="text-sky-700 dark:text-sky-300">{tr("新增段落")}</span>
+                  {canManualMarkup ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      className="ml-auto text-ink-3 transition-colors hover:text-danger"
+                      onClick={() => removeInsertedParagraph(blockIndex, idx)}
+                    >
+                      {tr("撤销此批改")}
+                    </button>
+                  ) : null}
+                </div>
+                <p className="whitespace-pre-wrap text-ink">{para}</p>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        {isAddingAfter ? (
+          <div className="mt-2.5 space-y-2 rounded-lg border border-sky-500/35 bg-paper p-2.5">
+            <textarea
+              ref={addAfterTextareaRef}
+              value={addAfterValue}
+              onChange={(e) => setAddAfterValue(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  commitAddAfter(blockIndex);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  cancelAddAfter();
+                }
+              }}
+              rows={3}
+              placeholder={tr("输入要插入此段之后的新段落正文…")}
+              aria-label={tr("段后新增段落")}
+              className="w-full resize-y rounded border border-line/70 bg-surface px-2.5 py-1.5 font-serif text-[16px] leading-[1.9] text-ink outline-none focus:border-sky-500"
+            />
+            <div className="flex flex-wrap items-center gap-2 font-sans text-[11px]">
+              <span className="text-ink-4">{tr("Ctrl+Enter 添加 · Esc 取消")}</span>
+              <div className="ml-auto flex items-center gap-1.5">
+                <Button size="sm" variant="ghost" className="h-7 px-2.5 text-[11px]" onClick={cancelAddAfter}>{tr("取消")}</Button>
+                <Button size="sm" variant="primary" className="h-7 px-3 text-[11px]" disabled={!addAfterValue.trim()} icon={<Plus className="size-3" />} onClick={() => commitAddAfter(blockIndex)}>{tr("添加段落")}</Button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    );
+  };
   const additions=(anchor:string|null)=>units.filter(c=>c.type==="added"&&c.anchorId===anchor).map(renderChange);
-  return <div ref={root} data-testid="agent-inline-review" className="ai-surface pb-8">
+  return <div ref={root} data-testid="agent-inline-review" className="ai-surface relative pb-8">
     <div ref={toolbar} className="sticky top-2 z-20 mb-7 overflow-hidden rounded-xl border border-line/80 bg-surface/95 shadow-sm backdrop-blur">
       <div className="flex items-start gap-3 px-4 pt-4">
         <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent"><FilePenLine className="size-4"/></span>
         <div className="min-w-0 flex-1 font-sans">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="text-[13px] font-medium text-ink">{pending?tr("审阅修订"):tr("修订存档")}</span><span className="text-[10px] tabular-nums text-ink-4">{pending?tr("{reviewed} / {total} 已审阅",{reviewed,total:units.length}):tr("{n} 处改动",{n:units.length,count:units.length})}</span></div>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="text-[13px] font-medium text-ink">{pending?tr("审阅修订"):tr("修订存档")}</span>
+            <span className="text-[10px] tabular-nums text-ink-4">
+              {pending
+                ? hasManualEdits
+                  ? tr("AI 修订 {reviewed}/{total} · 手动批改 {manual} 处", { reviewed, total: units.length, manual: manualStats.totalMarks })
+                  : tr("{reviewed} / {total} 已审阅", { reviewed, total: units.length })
+                : tr("{n} 处改动", { n: units.length, count: units.length })}
+            </span>
+          </div>
           <p className="mt-1 truncate text-[11px] text-ink-3">{scope?.title}</p>
         </div>
         <button type="button" className="flex size-7 shrink-0 items-center justify-center rounded-full text-ink-4 transition-colors hover:bg-surface-2 hover:text-ink" aria-label={tr("返回正文编辑")} disabled={busy} onClick={onClose}><X className="size-3.5"/></button>
@@ -453,16 +1066,120 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
       <div className="flex flex-wrap items-center gap-1 px-3 pb-3 pt-3">
         {total>1?<div className="mr-auto flex items-center gap-1"><Button size="sm" variant="ghost" className="h-7 px-2 text-[11px]" icon={<ArrowUp className="size-3"/>} onClick={()=>jump(offset+active-1)}>{tr("上一处")}</Button><span className="px-1 font-mono text-[10px] tabular-nums text-ink-4">{offset+active+1}/{total}</span><Button size="sm" variant="ghost" className="h-7 px-2 text-[11px]" icon={<ArrowDown className="size-3"/>} onClick={()=>jump(offset+active+1)}>{tr("下一处")}</Button></div>:null}
         {total===1?<Button size="sm" variant="ghost" className="mr-auto h-7 px-2 text-[11px]" icon={<LocateFixed className="size-3"/>} onClick={()=>jump(0)}>{tr("定位改动")}</Button>:null}
-        {pending?<><Button size="sm" variant="ghost" className="h-7 px-2 text-[11px]" disabled={busy} onClick={()=>void finish("none")}>{tr("全部还原")}</Button><Button size="sm" variant="secondary" className="ml-auto h-7 border-accent/20 bg-accent/10 px-3 text-[11px] text-accent shadow-none hover:bg-accent/20" loading={busy} disabled={!units.length} icon={<Check className="size-3"/>} onClick={()=>void finish(wholeBatch || !reviewed ? "all" : "reviewed")}>{wholeBatch ? tr("应用此项") : reviewed ? tr("确认审阅结果") : tr("全部保留")}</Button></>:null}
+        {pending?<><Button size="sm" variant="ghost" className="h-7 px-2 text-[11px]" disabled={busy} onClick={()=>void finish("none")}>{tr("全部还原")}</Button><Button size="sm" variant="secondary" className="ml-auto h-7 border-accent/20 bg-accent/10 px-3 text-[11px] text-accent shadow-none hover:bg-accent/20" loading={busy} disabled={!units.length && !hasManualEdits} icon={<Check className="size-3"/>} onClick={()=>void finish(wholeBatch || (!reviewed && !hasManualEdits) ? "all" : "reviewed")}>{wholeBatch ? tr("应用此项") : (reviewed || hasManualEdits) ? tr("确认审阅结果") : tr("全部保留")}</Button></>:null}
       </div>
       <div className="border-t border-line/60 bg-paper/40 px-4 py-2">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] leading-relaxed text-ink-4">
-          {pending?<><span className="inline-flex items-center gap-1"><span aria-hidden className="size-2 rounded-[2px] bg-jade-soft ring-1 ring-jade/40"/><span className="text-jade">{tr("新增")}</span></span><span className="inline-flex items-center gap-1"><span aria-hidden className="size-2 rounded-[2px] bg-danger/15 ring-1 ring-danger/40"/><span className="text-danger/80">{tr("删除（划线）")}</span></span><span className="inline-flex items-center gap-1"><span aria-hidden className="size-2 rounded-[2px] border border-dashed border-ink-4/60 bg-surface-2"/><span className="text-ink-3">{tr("已退回原文")}</span></span></>:null}
-          <span>{pending?wholeBatch?tr("此候选会整体应用，包含正文和其他章节改动。"):tr("「全部保留」会直接写入修订。可点击高亮片段逐处开关、点「微调」或双击修订稿原地修改，最后点「确认审阅结果」落盘。"):tr("本轮修改的历史快照，关闭即可返回当前正文。")}</span>
+          {pending?<><span className="inline-flex items-center gap-1"><span aria-hidden className="size-2 rounded-[2px] bg-jade-soft ring-1 ring-jade/40"/><span className="text-jade">{tr("新增")}</span></span><span className="inline-flex items-center gap-1"><span aria-hidden className="size-2 rounded-[2px] bg-danger/15 ring-1 ring-danger/40"/><span className="text-danger/80">{tr("删除（划线）")}</span></span><span className="inline-flex items-center gap-1"><span aria-hidden className="size-2 rounded-[2px] bg-sky-500/20 ring-1 ring-sky-500/40"/><span className="text-sky-700 dark:text-sky-300">{tr("手动批改")}</span></span><span className="inline-flex items-center gap-1"><span aria-hidden className="size-2 rounded-[2px] border border-dashed border-ink-4/60 bg-surface-2"/><span className="text-ink-3">{tr("已退回原文")}</span></span></>:null}
+          <span>{pending?wholeBatch?tr("此候选会整体应用，包含正文和其他章节改动。"):tr("「全部保留」会直接写入修订。可点击高亮片段逐处开关、划选未改动段落进行划线删除/替换/插入或双击微调，最后点「确认审阅结果」原子落盘。"):tr("本轮修改的历史快照，关闭即可返回当前正文。")}</span>
         </div>
         {error?<p role="alert" className="mt-2 text-[11px] text-danger">{error}</p>:null}
       </div>
     </div>
-    <div className="font-serif text-[17px] leading-[2.1] text-ink-2">{additions(null)}{blocks.map(b=><React.Fragment key={b.id}>{byId.has(b.id)?renderChange(byId.get(b.id)!):<p className="my-5 whitespace-pre-wrap">{b.text}</p>}{additions(b.id)}</React.Fragment>)}{!units.length?<p>{tr("内容没有变化。")}</p>:null}</div>
+    {selectionPopup && canManualMarkup ? (
+      <div
+        data-markup-toolbar
+        style={{ top: selectionPopup.top, left: selectionPopup.left }}
+        className="absolute z-30 -translate-x-1/2 rounded-lg border border-line-strong bg-surface px-1.5 py-1 font-sans text-[11px] shadow-md"
+      >
+        {selectionPopup.mode === "menu" ? (
+          <div className="flex items-center gap-1 whitespace-nowrap">
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 rounded px-2 py-1 text-danger transition-colors hover:bg-danger/10"
+              onClick={() => {
+                const ok = applyOpToBlock(selectionPopup.blockIndex, {
+                  id: nextOpId(),
+                  type: "delete",
+                  start: selectionPopup.start,
+                  end: selectionPopup.end,
+                });
+                if (ok) {
+                  window.getSelection()?.removeAllRanges();
+                  setSelectionPopup(null);
+                }
+              }}
+            >
+              <Strikethrough className="size-3" />{tr("划线删除")}
+            </button>
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 rounded px-2 py-1 text-ink transition-colors hover:bg-surface-2"
+              onClick={() => setSelectionPopup({ ...selectionPopup, mode: "replace", inputValue: selectionPopup.selectedText })}
+            >
+              {tr("替换")}
+            </button>
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 rounded px-2 py-1 text-sky-700 transition-colors hover:bg-sky-500/10 dark:text-sky-300"
+              onClick={() => setSelectionPopup({ ...selectionPopup, mode: "insert", inputValue: "" })}
+            >
+              {tr("前/后插入")}
+            </button>
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 rounded px-2 py-1 text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
+              onClick={() => startManualBlockEdit(selectionPopup.blockIndex)}
+            >
+              <Pencil className="size-3" />{tr("整段微调")}
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5 whitespace-nowrap">
+            {selectionPopup.mode === "insert" ? (
+              <div className="inline-flex rounded border border-line bg-surface-2 p-0.5 text-[10px]">
+                <button
+                  type="button"
+                  className={cn("rounded px-1.5 py-0.5", selectionPopup.insertSide === "before" ? "bg-surface text-ink shadow-xs" : "text-ink-3")}
+                  onClick={() => setSelectionPopup({ ...selectionPopup, insertSide: "before" })}
+                >
+                  {tr("前插")}
+                </button>
+                <button
+                  type="button"
+                  className={cn("rounded px-1.5 py-0.5", selectionPopup.insertSide === "after" ? "bg-surface text-ink shadow-xs" : "text-ink-3")}
+                  onClick={() => setSelectionPopup({ ...selectionPopup, insertSide: "after" })}
+                >
+                  {tr("后插")}
+                </button>
+              </div>
+            ) : null}
+            <input
+              ref={popupInputRef}
+              type="text"
+              value={selectionPopup.inputValue}
+              onChange={(e) => setSelectionPopup({ ...selectionPopup, inputValue: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  submitSelectionPopup();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setSelectionPopup(null);
+                }
+              }}
+              placeholder={selectionPopup.mode === "replace" ? tr("输入替换文本…") : tr("输入插入文本…")}
+              className="h-7 w-44 rounded border border-line-strong bg-paper px-2 text-[12px] text-ink outline-none focus:border-accent"
+            />
+            <button
+              type="button"
+              disabled={selectionPopup.mode === "insert" && !selectionPopup.inputValue}
+              className="inline-flex h-7 items-center rounded bg-accent px-2 text-[11px] text-white disabled:opacity-40"
+              onClick={submitSelectionPopup}
+            >
+              {tr("确定")}
+            </button>
+            <button
+              type="button"
+              className="inline-flex h-7 items-center rounded px-1.5 text-ink-3 hover:bg-surface-2"
+              onClick={() => setSelectionPopup(null)}
+            >
+              <X className="size-3" />
+            </button>
+          </div>
+        )}
+      </div>
+    ) : null}
+    <div className="font-serif text-[17px] leading-[2.1] text-ink-2">{additions(null)}{blocks.map((b,bi)=><React.Fragment key={b.id}>{byId.has(b.id)?renderChange(byId.get(b.id)!):renderContextBlock(b,bi)}{additions(b.id)}</React.Fragment>)}{!units.length?<p>{tr("内容没有变化。")}</p>:null}</div>
   </div>;
 }

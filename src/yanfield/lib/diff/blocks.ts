@@ -328,9 +328,17 @@ export function diffBlocks(beforeHtml: string, afterHtml: string): BlockDiff {
   return { items, ...counts };
 }
 
+export interface ApplyBlockDiffManualOptions {
+  /** 未改动段落的手动覆盖：key = beforeBlock.id；string 为替换纯文本，null 为删除整段 */
+  manualBlockOverrides?: Readonly<Record<string, string | null>>;
+  /** 在指定块后手动新增段落：key = beforeBlock.id；value 为新段纯文本列表 */
+  manualInsertAfter?: Readonly<Record<string, readonly string[]>>;
+}
+
 /**
  * 应用 diff：acceptedIds 中列出的变化被接受，其余保持原文。
  * 可选 blockOverrides 支持为指定改动块写入逐处合并或原地微调后的最终纯文本，
+ * 可选 manualOptions 支持在同一次原子提交中落盘未改动上下文段落的手动批改与段后新增段落，
  * 通过 rebuildBlockHtml 完整保留原块外壳标签与块间空白。
  * 返回更新后的正文 HTML。
  */
@@ -339,6 +347,7 @@ export function applyBlockDiff(
   diff: BlockDiff,
   acceptedIds: string[],
   blockOverrides?: Readonly<Record<string, string>>,
+  manualOptions?: ApplyBlockDiffManualOptions,
 ): string {
   const accepted = new Set(acceptedIds);
   const beforeBlocks = splitBlocks(beforeHtml);
@@ -384,12 +393,32 @@ export function applyBlockDiff(
     }
   }
 
+  const manualBlockOverrides = manualOptions?.manualBlockOverrides;
+  const manualInsertAfter = manualOptions?.manualInsertAfter;
+
   const out: string[] = [];
   for (const html of additions.get(null) ?? []) out.push(html);
   for (const block of beforeBlocks) {
-    const removedHere = removed.has(block.id);
-    if (!removedHere) out.push(replacements.get(block.id) ?? block.html);
+    const hasManualOverride = Boolean(manualBlockOverrides && Object.hasOwn(manualBlockOverrides, block.id));
+    const manualValue = hasManualOverride ? manualBlockOverrides![block.id] : undefined;
+    const removedHere = removed.has(block.id) || (hasManualOverride && manualValue === null);
+    if (!removedHere) {
+      if (replacements.has(block.id)) {
+        out.push(replacements.get(block.id)!);
+      } else if (hasManualOverride && typeof manualValue === "string") {
+        out.push(rebuildBlockHtml(block.html, manualValue));
+      } else {
+        out.push(block.html);
+      }
+    }
     for (const html of additions.get(block.id) ?? []) out.push(html);
+    if (manualInsertAfter && Object.hasOwn(manualInsertAfter, block.id)) {
+      const extraParagraphs = manualInsertAfter[block.id] ?? [];
+      for (const para of extraParagraphs) {
+        if (!para.trim()) continue;
+        out.push(rebuildBlockHtml("<p></p>", para));
+      }
+    }
   }
   return out.filter(Boolean).join("");
 }
