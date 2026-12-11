@@ -106,6 +106,10 @@ export interface AgentRun {
   truncated?: boolean;
   /** 上游流式结束原因（如 stop / length / max_tokens） */
   finishReason?: string;
+  /** 全能主编多阶段流水线状态记录 */
+  chiefEditorStages?: import("./v2/types").ChiefEditorStageUpdate[];
+  /** 全能主编因重大分歧暂停时的断点状态（用于回复拍板后直接衔接阶段 3–5） */
+  chiefEditorPaused?: import("./v2/types").ChiefEditorPausedState;
   references: AgentReference[]; usage: AiUsage; model: string; provider: string;
   preview: string; createdAt: string; updatedAt: string;
 }
@@ -139,6 +143,12 @@ export interface AgentRequest {
   model?: string;
   /** A-2 / A-3 写作 Agent 2.0 & 3.0 技能、节拍规划、一致性终审、逐拍编排与工具循环参数（全可选，向后兼容）。 */
   skill?: import("./v2/types").AgentSkillId;
+  /** 全能主编预设模式（auto / full_refine / deep_audit / rewrite_polish） */
+  chiefEditorPreset?: import("./v2/types").ChiefEditorPreset;
+  /** 全能主编遇重大分歧时先暂停征询作者拍板（默认 true） */
+  pauseOnMajorFork?: boolean;
+  /** 从全能主编暂停态续跑时指向原暂停 runId，直接衔接阶段 3–5 */
+  resumeFromRunId?: string;
   /** 仅允许通过 propose_text_patch 产出正文补丁（按诊断修改）：严禁纯文本章末续写兜底 */
   patchOnly?: boolean;
   /** 跳过只读查证阶段，首步即进入专属补丁提交阶段（仅开放 propose_text_patch / propose_memory_patch） */

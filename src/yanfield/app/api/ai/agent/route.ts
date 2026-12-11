@@ -132,8 +132,11 @@ export const POST = handle(async (request) => {
       profileId: z.string().trim().min(1).max(200).optional(),
       model: z.string().trim().min(1).max(160).optional(),
       skill: z
-        .enum(["scene_writer", "continuity_auditor", "character_polish", "plot_architect", "research_qa"])
+        .enum(["chief_editor", "scene_writer", "continuity_auditor", "character_polish", "plot_architect", "research_qa"])
         .optional(),
+      chiefEditorPreset: z.enum(["auto", "full_refine", "deep_audit", "rewrite_polish"]).optional(),
+      pauseOnMajorFork: z.boolean().optional(),
+      resumeFromRunId: z.string().trim().min(1).max(120).optional(),
       patchOnly: z.boolean().optional(),
       skipReadTools: z.boolean().optional(),
       enableBeatPlan: z.boolean().optional(),

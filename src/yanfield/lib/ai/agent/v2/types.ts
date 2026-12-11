@@ -4,11 +4,47 @@
 import type { ModelTaskRole } from "@/lib/ai/providers/types";
 
 export type AgentSkillId =
+  | "chief_editor"
   | "scene_writer"
   | "continuity_auditor"
   | "character_polish"
   | "plot_architect"
   | "research_qa";
+
+export type TextPatchOrigin = "logic_fix" | "rewrite" | "polish";
+
+export type ChiefEditorPreset = "auto" | "full_refine" | "deep_audit" | "rewrite_polish";
+
+export type ChiefEditorStageId =
+  | "plan"
+  | "audit"
+  | "critic"
+  | "logic_fix"
+  | "rewrite"
+  | "polish"
+  | "memory_sync"
+  | "self_verify";
+
+export type ChiefEditorStageStatus = "pending" | "running" | "done" | "skipped" | "paused" | "failed";
+
+export interface ChiefEditorStageUpdate {
+  stage: ChiefEditorStageId;
+  status: ChiefEditorStageStatus;
+  role?: ModelTaskRole;
+  modelLabel?: string;
+  summary?: string;
+  filteredFalsePositives?: number;
+  retryCount?: number;
+  rejectedPatches?: number;
+}
+
+export interface ChiefEditorPausedState {
+  auditReport: string;
+  verifiedProseDefects: string[];
+  majorForks: string[];
+  plannedStages: ChiefEditorStageId[];
+  preset: ChiefEditorPreset;
+}
 
 export type AgentToolPermission = "read" | "propose";
 
@@ -46,6 +82,8 @@ export interface TextPatchProposal {
   anchorQuote: string;
   replacementText: string;
   reason: string;
+  /** 可选：全能主编多阶段编排的补丁来源标记（逻辑修复 / 改写 / 文风润色） */
+  origin?: TextPatchOrigin;
   lockConflict: boolean;
   conflictingLocks?: Array<{ id: string; text: string }>;
 }

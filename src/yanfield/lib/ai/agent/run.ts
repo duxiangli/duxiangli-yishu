@@ -18,6 +18,7 @@ import { displayAgentReply } from "./reply"
 import { getRun, propose, saveRun } from "./store"
 import { editProse, writerPlainText } from "./prose-edit"
 import { canFallbackFinalTextToChapterProse, guardCandidateProseForReview } from "./prose-purity-gate"
+import { mergePatchIntoParagraph } from "./patch-merge"
 import { proseHtml } from "./schema"
 import { splitBlocks, rebuildBlockHtml } from "@/lib/diff/blocks"
 import type { TextPatchProposal } from "./v2/types"
@@ -35,6 +36,7 @@ import {
 import { getAiProfilesState } from "@/lib/ai/providers/store"
 import { encodeModelSelection, type ModelTaskRole } from "@/lib/ai/providers/types"
 import { runAgentV2Loop } from "./v2/loop"
+import { runChiefEditorOrchestrator } from "./v2/chief-editor"
 import { buildAuditPreflightBlock } from "./audit-preflight"
 import { getAgentSkill, MEME_REVIEW_INSTRUCTION, OUTLINE_DISCIPLINE_INSTRUCTION } from "./v2/skills"
 import { MAX_SINGLE_TOOL_RESULT_CHARS } from "./v2/context-compactor"
@@ -342,32 +344,78 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
         .filter((s) => Boolean(s && s.trim()))
         .join("\n\n")
 
-      for await (const ev of runAgentV2Loop({
-        novelId: novel.id,
-        chapterId: request.chapterId ?? null,
-        skill: skillSpec.id,
-        message: request.message,
-        selection,
-        history: request.history,
-        castEntityIds: request.castEntityIds,
-        profileId: resolvedGatewaySelection ?? activeGatewayProfile.profile.id,
-        enableBeatPlan: request.enableBeatPlan,
-        approvedBeats: request.approvedBeats,
-        composeMode: request.composeMode,
-        enableCritic: request.enableCritic,
-        enableSemanticCritic: request.enableSemanticCritic,
-        povCharacterName: request.povCharacterName,
-        maxSteps: request.maxSteps ?? (patchOnly ? 8 : undefined),
-        allowMcp: request.allowMcp,
-        patchOnly,
-        skipReadTools,
-        maxReadToolCalls: skipReadTools ? 0 : 6,
-        zoneAPrefix,
-        dynamicSystemContext,
-        signal,
-      })) {
+      const streamSource =
+        skillSpec.id === "chief_editor"
+          ? runChiefEditorOrchestrator({
+              novelId: novel.id,
+              chapterId: request.chapterId ?? null,
+              message: request.message,
+              selection,
+              history: request.history,
+              castEntityIds: request.castEntityIds,
+              userOverrideProfileId: request.profileId ?? null,
+              userOverrideModel: request.model ?? null,
+              preset: request.chiefEditorPreset ?? "auto",
+              pauseOnMajorFork: request.pauseOnMajorFork ?? true,
+              resumeState: request.resumeFromRunId ? getRun(request.resumeFromRunId).chiefEditorPaused ?? null : null,
+              scenePackText: request.scenePackText,
+              allowMcp: request.allowMcp,
+              zoneAPrefix,
+              baseDynamicContext: [
+                memoryContext?.systemConstraintBlock,
+                memoryContext?.contextBlocksMarkdown,
+                outlineConstraintBlock,
+                ragText ? `【语义检索参考】\n${ragText}` : "",
+                memeContextBlock,
+                memeReviewInstruction,
+                outlineDiscipline,
+                styleAssetsPrompt(repo.getSettings()),
+              ]
+                .filter((s) => Boolean(s && s.trim()))
+                .join("\n\n"),
+              signal,
+            })
+          : runAgentV2Loop({
+              novelId: novel.id,
+              chapterId: request.chapterId ?? null,
+              skill: skillSpec.id,
+              message: request.message,
+              selection,
+              history: request.history,
+              castEntityIds: request.castEntityIds,
+              profileId: resolvedGatewaySelection ?? activeGatewayProfile.profile.id,
+              enableBeatPlan: request.enableBeatPlan,
+              approvedBeats: request.approvedBeats,
+              composeMode: request.composeMode,
+              enableCritic: request.enableCritic,
+              enableSemanticCritic: request.enableSemanticCritic,
+              povCharacterName: request.povCharacterName,
+              maxSteps: request.maxSteps ?? (patchOnly ? 8 : undefined),
+              allowMcp: request.allowMcp,
+              patchOnly,
+              skipReadTools,
+              maxReadToolCalls: skipReadTools ? 0 : 6,
+              zoneAPrefix,
+              dynamicSystemContext,
+              signal,
+            })
+
+      for await (const ev of streamSource) {
         signal?.throwIfAborted()
-        if (ev.type === "reasoning_delta") {
+        if (ev.type === "stage_update") {
+          const stages = [...(run.chiefEditorStages ?? [])]
+          const existingIdx = stages.findIndex((s) => s.stage === ev.update.stage)
+          if (existingIdx >= 0) stages[existingIdx] = ev.update
+          else stages.push(ev.update)
+          run.chiefEditorStages = stages
+          checkpoint()
+          yield ev
+          yield { type: "agent", run }
+        } else if (ev.type === "chief_editor_paused") {
+          run.chiefEditorPaused = ev.paused
+          checkpoint()
+          yield { type: "agent", run }
+        } else if (ev.type === "reasoning_delta") {
           yield { type: "reasoning", text: ev.text }
         } else if (ev.type === "text_delta") {
           if (!receivedV2Text) {
@@ -421,7 +469,9 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
       }
 
       // 将 Agent 3.0 可写改稿结果转为标准 pending 章节候选（不静默写库），以自动唤起主写作区 AgentReview 上下文对照审阅
-      const isProseWriteSkill = !skillSpec.readOnly && (skillSpec.id === "scene_writer" || skillSpec.id === "character_polish")
+      const isProseWriteSkill =
+        !skillSpec.readOnly &&
+        (skillSpec.id === "chief_editor" || skillSpec.id === "scene_writer" || skillSpec.id === "character_polish")
       if (isProseWriteSkill && !v2EmittedBeatPlan && request.chapterId) {
         const chapter = repo.getChapter(request.chapterId)
         if (chapter) {
@@ -494,25 +544,16 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
                   ? patch.paragraphIndex - 1
                   : -1
               if (pIdx >= 0) {
-                const targetText = blocks[pIdx]
-                if (targetText.includes(orig) && orig.length < targetText.length * 0.85) {
-                  setBlock(pIdx, targetText.replace(orig, repl))
-                } else {
-                  setBlock(pIdx, repl)
-                }
+                setBlock(pIdx, mergePatchIntoParagraph(blocks[pIdx], orig, repl))
                 mergedFlags.push(true)
                 changed = true
                 continue
               }
 
-              // 2) 精确子串匹配某一段
+              // 2) 精确子串匹配某一段（局部 anchorQuote 严格保留未命中的前后文，严禁截断后半段）
               const exactIdx = blocks.findIndex((text) => text.includes(orig))
               if (exactIdx >= 0) {
-                const targetText = blocks[exactIdx]
-                setBlock(
-                  exactIdx,
-                  orig.length < targetText.length * 0.85 ? targetText.replace(orig, repl) : repl,
-                )
+                setBlock(exactIdx, mergePatchIntoParagraph(blocks[exactIdx], orig, repl))
                 mergedFlags.push(true)
                 changed = true
                 continue
@@ -530,7 +571,7 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
                 }
               }
               if (bestIdx >= 0 && bestScore >= 0.55) {
-                setBlock(bestIdx, repl)
+                setBlock(bestIdx, mergePatchIntoParagraph(blocks[bestIdx], orig, repl))
                 mergedFlags.push(true)
                 changed = true
               } else {
@@ -549,10 +590,10 @@ export async function* runAgent(request: AgentRequest, signal?: AbortSignal): As
               if (candidateHtml !== sourceHtml) workingHtml = candidateHtml
             }
           } else if (run.summary.trim()) {
-            // INVARIANT: chat reports / 0-patch runs must never enter revisedText or AgentReview
+            // INVARIANT: chat reports / 0-patch runs / chief_editor briefs must never enter revisedText or AgentReview
             const revised = writerPlainText(run.summary)
             const fallbackGate = canFallbackFinalTextToChapterProse({
-              patchOnly,
+              patchOnly: patchOnly || skillSpec.id === "chief_editor",
               readOnlySkill: skillSpec.readOnly,
               toolCallCount: v2ToolCallCount,
               memoryPatchCount: v2MemoryPatchCount,

@@ -275,7 +275,60 @@ try {
     console.log("[agent-review-hunks] Case 4 passed (server applyChanges blockOverrides + lock reanchor + undo + prose-purity-gate intact)");
   }
 
-  console.log("[agent-review-hunks] ALL 4 CASES PASSED");
+  // =========================================================================
+  // Case 5: 实测高危回归 —— 部分保留 1/2 后点击卡片「确认当前/保留」与顶部「全部保留/确认审阅结果」绝不重置为全采纳
+  // =========================================================================
+  {
+    const tail80 =
+      "，却认得那枚印信上的纹路，当年在运河码头亲眼见过官差拿着一模一样的铜牌把人拖上官船，那夜寒风刮得芦苇哗哗作响，至今想起来他后背还直发凉，手心里全是冷汗。";
+    const beforeReal = `<p>赵铁柱听完这番话，高大如铁塔般的身躯微微一颤，他不识字${tail80}</p>`;
+    const afterTruncated = `<p>赵铁柱听完这番话，他不识字</p>`;
+    const realDiff = mod.blocksMod.diffBlocks(beforeReal, afterTruncated);
+    const realUnits = mod.reviewMod.reviewUnits(beforeReal, afterTruncated);
+    assert.equal(realUnits.length, 1);
+    const realUnit = realUnits[0];
+    const { hunks: realHunks } = mod.hunksMod.getUnitInlineHunks(realUnit);
+    assert.equal(realHunks.length, 2, `应拆出 2 个删除 hunk，实际 ${realHunks.length}`);
+    assert.ok(realHunks[0].beforeText.includes("高大如铁塔般的身躯微微一颤"));
+    assert.equal(realHunks[1].beforeText, tail80);
+
+    // 1) 用户点击退回 Hunk 2（保留后半段 80 字）-> 部分保留 1/2
+    const partialDraft = mod.hunksMod.toggleUnitHunk(realUnit, undefined, realHunks[1].id);
+    const partialOutcome = mod.hunksMod.resolveUnitReview(realUnit, partialDraft);
+    assert.equal(partialOutcome.isPartial, true);
+    assert.equal(partialOutcome.acceptedHunks, 1);
+    assert.equal(partialOutcome.effectiveText, `赵铁柱听完这番话，他不识字${tail80}`);
+
+    // 2) 用户点击卡片右上角「确认当前/保留」（acceptWholeUnit）收起卡片 -> 绝不得清空 hunkChoices！
+    const confirmedDraft = mod.hunksMod.acceptWholeUnit(partialDraft);
+    assert.equal(confirmedDraft.decision, true);
+    assert.deepEqual(confirmedDraft.hunkChoices, partialDraft.hunkChoices, "确认收起后必须保留用户的局部 hunkChoices");
+    const collapsedOutcome = mod.hunksMod.resolveUnitReview(realUnit, confirmedDraft);
+    assert.equal(collapsedOutcome.isPartial, true);
+    assert.equal(collapsedOutcome.willApply, true);
+    assert.equal(collapsedOutcome.needsOverride, true);
+    assert.equal(
+      collapsedOutcome.effectiveText,
+      `赵铁柱听完这番话，他不识字${tail80}`,
+      "收起态展示文本必须严格保留后半段 80 字，仅删去「，高大如铁塔般的身躯微微一颤」",
+    );
+
+    // 3) 无论点顶部「确认审阅结果」(reviewed) 还是「全部保留」(all)，blockOverrides 都必须精准保留后半段全文
+    for (const mode of ["reviewed", "all"]) {
+      const payload = mod.hunksMod.buildReviewCommitPayload(realUnits, { [realUnit.id]: confirmedDraft }, mode);
+      assert.deepEqual(payload.blocks, [realUnit.id]);
+      assert.equal(
+        payload.blockOverrides[realUnit.id],
+        `赵铁柱听完这番话，他不识字${tail80}`,
+        `mode=${mode} 落盘载荷必须严格保留后半段全文，绝不重置为全采纳`,
+      );
+      const merged = mod.blocksMod.applyBlockDiff(beforeReal, realDiff, payload.blocks, payload.blockOverrides);
+      assert.equal(merged, `<p>赵铁柱听完这番话，他不识字${tail80}</p>`);
+    }
+    console.log("[agent-review-hunks] Case 5 passed (partial-keep confirm/collapse & keep-all preserve hunkChoices and tail text)");
+  }
+
+  console.log("[agent-review-hunks] ALL 5 CASES PASSED");
 } finally {
   try {
     fs.rmSync(tmpDir, { recursive: true, force: true });

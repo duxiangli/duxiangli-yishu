@@ -1,10 +1,10 @@
 "use client";
 import * as React from "react";
-import {BookmarkCheck,ChevronDown,Compass,Eraser,Gauge,Layers,ListTree,PenLine,ShieldCheck,Sparkles} from "lucide-react";
-import {Button,Dropdown} from "@/components/ui/kit";
+import {BookmarkCheck,ChevronDown,Compass,Eraser,Gauge,Layers,ListTree,PenLine,ShieldCheck,Sparkles,Wand2} from "lucide-react";
+import {Button,Dropdown,type DropdownItem} from "@/components/ui/kit";
 import type {AgentSkillId} from "@/lib/ai/agent/v2/types";
 import {useEditorBridge} from "@/lib/editor/bridge";
-import {handToAssistant} from "@/lib/editor/hand-off";
+import {buildChiefEditorShortcutHandOff,handToAssistant} from "@/lib/editor/hand-off";
 import {useT} from "@/lib/i18n";
 import type {AiFeature,ContextConfig} from "@/lib/types";
 import {cn} from "@/lib/ui/cn";
@@ -148,5 +148,23 @@ export function AiTaskBar({chapterId,selection,className}:AiTaskBarProps) {
       autoSend:true,
     });
   };
-  return <Dropdown align="start" width={248} trigger={<Button className={cn("h-7 gap-1 px-1.5 text-accent",className)} size="sm" variant="ghost" aria-label={tr("AI 快捷任务")} title={tr("AI 快捷任务")} aria-haspopup="menu" disabled={!chapterId} icon={<Sparkles className="size-3.5"/>}><ChevronDown className="size-3" aria-hidden /></Button>} items={TASKS.map(task=>({label:tr(task.label),icon:task.icon,disabled:!chapterId,onSelect:()=>run(task)}))}/>;
+  const items: DropdownItem[] = [
+    {
+      label: tr("全能助手"),
+      icon: <Wand2 className="size-3.5 text-accent" />,
+      disabled: !chapterId,
+      onSelect: () => {
+        const selected = (selection ?? bridge?.getSelectionText() ?? "").trim();
+        handToAssistant(buildChiefEditorShortcutHandOff({ chapterId, selection: selected }));
+      },
+    },
+    { separator: true },
+    ...TASKS.map((task) => ({
+      label: tr(task.label),
+      icon: task.icon,
+      disabled: !chapterId,
+      onSelect: () => run(task),
+    })),
+  ];
+  return <Dropdown align="start" width={248} trigger={<Button className={cn("h-7 gap-1 px-1.5 text-accent",className)} size="sm" variant="ghost" aria-label={tr("AI 快捷任务")} title={tr("AI 快捷任务")} aria-haspopup="menu" disabled={!chapterId} icon={<Sparkles className="size-3.5"/>}><ChevronDown className="size-3" aria-hidden /></Button>} items={items}/>;
 }

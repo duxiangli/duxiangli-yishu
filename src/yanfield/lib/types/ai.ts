@@ -132,6 +132,7 @@ export type AiStreamEvent =
   | { type: "text_patch"; proposal: import("@/lib/ai/agent/v2/types").TextPatchProposal }
   | { type: "memory_patch_proposal"; proposal: import("@/lib/ai/agent/v2/types").MemoryPatchProposal }
   | { type: "critic_report"; report: import("@/lib/ai/agent/v2/types").CriticReport }
+  | { type: "stage_update"; update: import("@/lib/ai/agent/v2/types").ChiefEditorStageUpdate }
   | { type: "action"; action: AiAction }
   | { type: "done"; usage: AiUsage; messageId?: ID; finishReason?: string; truncated?: boolean }
   | { type: "error"; message: string; code?: string };

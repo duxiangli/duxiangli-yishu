@@ -58,6 +58,31 @@ export function referenceCardInAssistant(kind:"character"|"world"|"location"|"fo
   handToAssistant({reference:id?{type:kind,id,label}:null,referenceOnly:true,taskId:"reference-card",taskLabel:`未保存资料 · ${label}`,prompt:"",snapshot:{kind,id,fields}});
 }
 
+/**
+ * 构造编辑器顶栏「全能助手」快捷菜单的交接载荷：
+ * - 切至 chief_editor，默认 autoSend: false（仅预填不盲发），由作者按需选工序或补要求后回车发送；
+ * - 自动感知编辑器选区：有选区时挂载 selection 并预填局部精修提示，无选区时面向当前整章。
+ */
+export function buildChiefEditorShortcutHandOff(input: {
+  chapterId?: string | null;
+  selection?: string | null;
+}): HandOffDetail {
+  const selected = (input.selection ?? "").trim();
+  const hasSelection = selected.length > 0;
+  return {
+    reference: input.chapterId ? { type: "chapter", id: input.chapterId, label: "当前章节" } : null,
+    taskId: "shortcut-chief_editor",
+    taskLabel: "全能助手",
+    skillId: "chief_editor",
+    prompt: hasSelection
+      ? "对选中片段执行全面精修：核查逻辑漏洞、去 AI 味减法润色并做改后回检。"
+      : "对当前章节执行全面精修：深度审计、修复逻辑漏洞、减法润色并做改后回检。",
+    selection: hasSelection ? selected : undefined,
+    autoSend: false,
+    patchOnly: false,
+  };
+}
+
 export const WORLD_HANDOFF_TASKS = [
   {
     id: "derive-world",

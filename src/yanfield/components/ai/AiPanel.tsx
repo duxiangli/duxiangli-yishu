@@ -24,6 +24,7 @@ import type {
   BeatPlanItem,
   BeatPlanPayload,
   BeatProgressState,
+  ChiefEditorPreset,
   CriticReport,
   MemoryPatchProposal,
   TextPatchProposal,
@@ -211,6 +212,8 @@ export function AiPanel({
   const [conflictQueueOpen, setConflictQueueOpen] = React.useState(false);
   const [switchingModel, setSwitchingModel] = React.useState(false);
   const [activeSkill, setActiveSkill] = React.useState<AgentSkillId>("scene_writer");
+  const [chiefEditorPreset, setChiefEditorPreset] = React.useState<ChiefEditorPreset>("auto");
+  const [pauseOnMajorFork, setPauseOnMajorFork] = React.useState(true);
   const [enableBeatPlan, setEnableBeatPlan] = React.useState(false);
   const [enableCritic, setEnableCritic] = React.useState(true);
   const [allowMcp, setAllowMcp] = React.useState(false);
@@ -497,7 +500,7 @@ export function AiPanel({
         context: requestContext.context,
         profileId: sessionModelOverride
           ? sessionModelOverride.profileId
-          : !retryMessage && panel.task?.id.startsWith("archive-conflict")
+          : !retryMessage && (panel.task?.id.startsWith("archive-conflict") || ((!panel.task?.skillId && activeSkill === "chief_editor") || panel.task?.skillId === "chief_editor"))
             ? undefined
             : activeGatewayProfile?.id,
         ...(sessionModelOverride?.model ? { model: sessionModelOverride.model } : {}),
@@ -510,8 +513,19 @@ export function AiPanel({
             (!retryMessage && panel.task?.skillId) || routedSkillId !== activeSkill
               ? getAgentSkill(routedSkillId)
               : null;
+          const lastPausedRun =
+            routedSkillId === "chief_editor" && !retryMessage
+              ? [...chat.activeTab.messages].reverse().find((m) => Boolean(m.agentRun?.chiefEditorPaused))?.agentRun
+              : undefined;
           return {
             skill: routedSkillId,
+            ...(routedSkillId === "chief_editor"
+              ? {
+                  chiefEditorPreset,
+                  pauseOnMajorFork,
+                  ...(lastPausedRun?.chiefEditorPaused ? { resumeFromRunId: lastPausedRun.id } : {}),
+                }
+              : {}),
             enableBeatPlan: routedSpec ? routedSpec.defaultEnableBeatPlan : enableBeatPlan,
             approvedBeats: approvedBeatsRef.current,
             composeMode: approvedBeatsRef.current && approvedBeatsRef.current.length >= 2 ? v2ComposeMode : undefined,
@@ -1138,6 +1152,44 @@ export function AiPanel({
             </button>
           ))}
         </div>
+        {activeSkill === "chief_editor" ? (
+          <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 text-[10.5px] text-ink-3">
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { id: "auto", label: "智能判断（默认）" },
+                  { id: "full_refine", label: "全面精修（审→修→润→检）" },
+                  { id: "deep_audit", label: "深度审计" },
+                  { id: "rewrite_polish", label: "改写+润色" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={chat.streaming || compareStreaming}
+                  onClick={() => setChiefEditorPreset(opt.id)}
+                  className={`shrink-0 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[10px] transition-colors ${
+                    chiefEditorPreset === opt.id
+                      ? "border-accent/40 bg-accent/10 font-medium text-accent"
+                      : "border-line/70 bg-surface text-ink-3 hover:text-ink"
+                  }`}
+                >
+                  {tr(opt.label)}
+                </button>
+              ))}
+            </div>
+            <label className="ml-auto inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap text-[10px] text-ink-3 hover:text-ink">
+              <input
+                type="checkbox"
+                className="size-3 accent-accent"
+                checked={pauseOnMajorFork}
+                disabled={chat.streaming || compareStreaming}
+                onChange={(e) => setPauseOnMajorFork(e.target.checked)}
+              />
+              <span>{tr("遇重大分歧先暂停问我")}</span>
+            </label>
+          </div>
+        ) : null}
         {novelId ? (
           <PlaybookModal open={playbookOpen} novelId={novelId} onClose={() => setPlaybookOpen(false)} />
         ) : null}

@@ -2277,7 +2277,56 @@ try {
     console.log("[ai-agent-v3] Group 16 passed (read budget cap + Patch-Commit Phase + skipReadTools + anti-stickiness + route schema)");
   }
 
-  console.log("[ai-agent-v3] ALL 19 GROUPS PASSED (Group 1-16 + 3b/5b/7b)");} finally {
+  // ========================================================================
+  // Group 17: propose_text_patch 局部前半句 anchorQuote 严禁截断吞掉后半段全文
+  // ========================================================================
+  {
+    const tail80 =
+      "，却认得那枚印信上的纹路，当年在运河码头亲眼见过官差拿着一模一样的铜牌把人拖上官船，那夜寒风刮得芦苇哗哗作响，至今想起来他后背还直发凉，手心里全是冷汗。";
+    const fullPara = `赵铁柱听完这番话，高大如铁塔般的身躯微微一颤，他不识字${tail80}`;
+    const chPartial = mod.repo.createChapter(novel.id, {
+      title: "第六章 局部锚点防吞字",
+      volumeId: vol.id,
+      content: `<p>${fullPara}</p>`,
+    });
+
+    // 模拟模型仅传前半句（截至「他不识字」，不含逗号与后半段 80 余字）作为 anchorQuote 与 replacementText
+    scenario.multiPatches = [
+      {
+        paragraphIndex: 1,
+        anchorQuote: "赵铁柱听完这番话，高大如铁塔般的身躯微微一颤，他不识字",
+        replacementText: "赵铁柱听完这番话，他不识字",
+        reason: "删去「高大如铁塔般的身躯微微一颤」，保留后文",
+      },
+    ];
+    scenario.mode = "patch_only_single_patch";
+    scenario.step = 0;
+    scenario.requests = [];
+
+    let partialRun;
+    for await (const ev of mod.agentRunMod.runAgent({
+      novelId: novel.id,
+      chapterId: chPartial.id,
+      message: "按诊断删去冗余动作，保留后文",
+      skill: "scene_writer",
+      patchOnly: true,
+      enableCritic: false,
+      profileId,
+    })) {
+      if (ev.type === "agent") partialRun = ev.run;
+    }
+
+    const chChange = partialRun.changes.find((c) => c.kind === "chapter");
+    assert.ok(chChange, "应生成章节修订候选");
+    assert.equal(
+      chChange.after.content,
+      `<p>赵铁柱听完这番话，他不识字${tail80}</p>`,
+      "前半句局部 anchorQuote 替换必须精准保留逗号及后半段 80 余字全文，严禁截断吞字",
+    );
+    console.log("[ai-agent-v3] Group 17 passed (partial prefix anchorQuote preserves trailing comma and 80+ char tail)");
+  }
+
+  console.log("[ai-agent-v3] ALL 20 GROUPS PASSED (Group 1-17 + 3b/5b/7b)");} finally {
   mockServer.close();
   try {
     mod.memDb.closeAllBookMemoryDbs();

@@ -186,12 +186,24 @@ export function resetUnitToAiSuggestion(): UnitReviewDraft {
   return {};
 }
 
-/** 整段一键「保留」：无微调时全采纳 AI 并清逐处开关；已有微调时保留微调稿并折叠确认。 */
+/**
+ * 整段确认/保留：
+ * - 若已有原地微调（customText）或段内逐处开关（hunkChoices），锁定并保留作者当前的生效选择并收起卡片，
+ *   严禁清空局部退回或重置为全采纳；
+ * - 仅当尚无局部开关/微调（或此前为已还原态）时执行全采纳。
+ */
 export function acceptWholeUnit(draft?: UnitReviewDraft): UnitReviewDraft {
-  if (draft?.customText !== undefined) {
+  if (draft?.decision !== false && draft?.customText !== undefined) {
     return {
       decision: true,
+      ...(draft.hunkChoices ? { hunkChoices: { ...draft.hunkChoices } } : {}),
       customText: draft.customText,
+    };
+  }
+  if (draft?.decision !== false && draft?.hunkChoices && Object.keys(draft.hunkChoices).length > 0) {
+    return {
+      decision: true,
+      hunkChoices: { ...draft.hunkChoices },
     };
   }
   return { decision: true };
@@ -248,12 +260,7 @@ export function resolveUnitReview(
     const composed = hasHunkChoices ? composeHunkText(tokens, draft?.hunkChoices) : afterText;
     const reviewed = draft?.decision === true || hasHunkChoices;
     const isPartial = hasHunkChoices && acceptedHunks > 0 && acceptedHunks < totalHunks;
-    const willApply =
-      draft?.decision === true
-        ? true
-        : hasHunkChoices
-          ? composed !== beforeText
-          : false;
+    const willApply = hasHunkChoices ? composed !== beforeText : draft?.decision === true;
     const needsOverride = willApply && composed !== afterText;
     return {
       reviewed,

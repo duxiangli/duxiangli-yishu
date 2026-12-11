@@ -37,6 +37,20 @@ const READ_TOOLS = [
 
 export const AGENT_SKILLS: readonly AgentSkillSpec[] = [
   {
+    id: "chief_editor",
+    label: "全能助手",
+    shortLabel: "全能",
+    description: "多阶段主编编排：自动规划深度审计、证伪分流、逻辑修复/改写、减法润色与改后回检，各阶段自动调度最强模型。",
+    role: "audit",
+    allowedTools: [...READ_TOOLS, "propose_text_patch", "propose_memory_patch"],
+    allowMcpByDefault: false,
+    defaultEnableBeatPlan: false,
+    defaultEnableCritic: false,
+    readOnly: false,
+    systemInstruction:
+      "你是全能工作助手（全能主编）多阶段编排 Agent：按作者意图自动衔接深度审计、双边铁证复核、档案分流、逻辑修复/改写、减法润色与改后自动回检，所有正文改动严格通过 propose_text_patch 合并为单次可审阅提案。",
+  },
+  {
     id: "scene_writer",
     label: "场景续写",
     shortLabel: "续写",

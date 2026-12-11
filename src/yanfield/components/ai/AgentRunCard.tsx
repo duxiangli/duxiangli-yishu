@@ -354,6 +354,77 @@ export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,
       <span className="break-words">{tr(run.ragWarning.message)}</span>
     </div> : null}
     <AgentProgress run={run} compact={!running || run.answering} renderTargets={step=>step.targets?.length?<div className="mt-1.5 flex flex-wrap gap-1.5">{step.targets.map(chip)}</div>:null}/>
+    {run.chiefEditorStages && run.chiefEditorStages.length > 0 ? (() => {
+      const stageLabels: Record<string, string> = {
+        plan: "意图规划",
+        audit: "深度审计",
+        critic: "证伪复核",
+        logic_fix: "逻辑修复",
+        rewrite: "定向改写",
+        polish: "减法润色",
+        memory_sync: "档案同步",
+        self_verify: "改后回检",
+      };
+      const paused = run.chiefEditorStages.some((s) => s.status === "paused");
+      const filteredTotal = run.chiefEditorStages.reduce((acc, s) => acc + (s.filteredFalsePositives ?? 0), 0);
+      const retryTotal = run.chiefEditorStages.reduce((acc, s) => acc + (s.retryCount ?? 0), 0);
+      return (
+        <details
+          open={!settled || paused}
+          className="mx-1 my-2 rounded-lg border border-line/70 bg-surface-2/40 px-2.5 py-2 text-[11px]"
+        >
+          <summary className="flex cursor-pointer flex-wrap items-center gap-1.5 font-medium text-ink-2">
+            <span>{tr("主编执行流水线")}</span>
+            <span className="text-[10px] font-normal tabular-nums text-ink-4">
+              {tr("{count} 阶段", { count: run.chiefEditorStages.length })}
+            </span>
+            {filteredTotal > 0 ? (
+              <span className="shrink-0 whitespace-nowrap rounded-full bg-sky-500/12 px-1.5 py-0.5 text-[10px] font-normal text-sky-700 dark:text-sky-300">
+                {tr("过滤误报 {count}", { count: filteredTotal })}
+              </span>
+            ) : null}
+            {retryTotal > 0 ? (
+              <span className="shrink-0 whitespace-nowrap rounded-full bg-gold-soft px-1.5 py-0.5 text-[10px] font-normal text-gold">
+                {tr("回炉修正 {count} 次", { count: retryTotal })}
+              </span>
+            ) : null}
+            {paused ? (
+              <span className="shrink-0 whitespace-nowrap rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-normal text-amber-700 dark:text-amber-300">
+                {tr("等待拍板")}
+              </span>
+            ) : null}
+          </summary>
+          <ol className="mt-2 space-y-1.5 border-l border-line pl-2.5">
+            {run.chiefEditorStages.map((st) => (
+              <li key={st.stage} className="flex flex-wrap items-start gap-1.5 text-[11px] leading-snug">
+                <span className="mt-0.5 shrink-0">
+                  {st.status === "running" ? (
+                    <Loader2 className="size-3 animate-spin text-accent" />
+                  ) : st.status === "paused" ? (
+                    <CircleAlert className="size-3 text-amber-600 dark:text-amber-300" />
+                  ) : st.status === "failed" ? (
+                    <CircleAlert className="size-3 text-danger" />
+                  ) : (
+                    <Check className={`size-3 ${st.status === "skipped" ? "text-ink-4" : "text-jade"}`} />
+                  )}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium text-ink">{tr(stageLabels[st.stage] ?? st.stage)}</span>
+                    {st.modelLabel ? (
+                      <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 font-mono text-[9.5px] text-ink-3">
+                        {st.modelLabel}
+                      </span>
+                    ) : null}
+                  </div>
+                  {st.summary ? <p className="mt-0.5 break-words text-[10.5px] text-ink-3">{st.summary}</p> : null}
+                </div>
+              </li>
+            ))}
+          </ol>
+        </details>
+      );
+    })() : null}
     {running && run.references.length?<details className="px-1 py-1 text-[11px] text-ink-3"><summary className="cursor-pointer">{tr("已读取资料 · {count}",{count:run.references.length})}</summary><div className="my-2 flex flex-wrap gap-1.5">{run.references.map(chip)}</div></details>:null}
     {reply.trim()?<AgentReply text={reply} streaming={Boolean(streaming && liveText)}/>:null}
     {settled && Boolean(run.incomplete)?<p className="px-1 py-1 text-[12px] text-danger" role="status">{tr("有 {count} 项操作未完成，详情见执行记录。",{count:run.incomplete!})}</p>:null}
@@ -539,6 +610,7 @@ export function AgentRunCard({runId,novelId,initial,thought,liveReply,streaming,
     {settled && discussion && reply.trim().length > 0 ? (() => {
       const nonProseSkill =
         Boolean(run.readOnlySkill) ||
+        run.skillId === "chief_editor" ||
         run.skillId === "continuity_auditor" ||
         run.skillId === "research_qa" ||
         run.skillId === "plot_architect";

@@ -156,6 +156,17 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     ],
     [patches, patchHitsUnit],
   );
+  const originsFor = React.useCallback(
+    (unit: (typeof units)[number]) => [
+      ...new Set(
+        patches
+          .filter((patch) => patchHitsUnit(patch, unit))
+          .map((patch) => patch.origin)
+          .filter((o): o is NonNullable<typeof o> => Boolean(o)),
+      ),
+    ],
+    [patches, patchHitsUnit],
+  );
   const appliedFocusRef = React.useRef<number | null>(null);
   React.useEffect(() => {
     const patchIndex = focus?.patchIndex;
@@ -602,8 +613,11 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
   const reopenCollapsed=(id:string)=>{
     const prev = draftFor(id);
     if (!prev) return;
-    if (prev.decision === true && prev.customText !== undefined) {
-      updateDraft(id, { customText: prev.customText });
+    if (prev.decision === true && (prev.customText !== undefined || prev.hunkChoices)) {
+      updateDraft(id, {
+        ...(prev.hunkChoices ? { hunkChoices: { ...prev.hunkChoices } } : {}),
+        ...(prev.customText !== undefined ? { customText: prev.customText } : {}),
+      });
     } else {
       updateDraft(id, undefined);
     }
@@ -631,7 +645,13 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     const stopIdx = unitStopIndexMap.get(index);
     if(pending && draft?.decision!==undefined && !isEditing)return <section key={item.id} data-change-index={index} data-review-stop={stopIdx} className={cn("my-5 border-l-2 pl-4", draft.decision?"border-jade/50":"border-danger/40")}>
       <button type="button" disabled={busy} className={cn("mb-1 font-sans text-[10px]", draft.decision?"text-jade":"text-danger/80")} onClick={()=>reopenCollapsed(item.id)}>
-        {draft.decision?(outcome.isCustomized?tr("已微调保留 · 重新审阅"):tr("已保留 · 重新审阅")):tr("已还原 · 重新审阅")}
+        {draft.decision
+          ? (outcome.isCustomized
+              ? tr("已微调保留 · 重新审阅")
+              : outcome.isPartial
+                ? tr("已部分保留 {accepted}/{total} · 重新审阅", { accepted: outcome.acceptedHunks, total: outcome.totalHunks })
+                : tr("已保留 · 重新审阅"))
+          : tr("已还原 · 重新审阅")}
       </button>
       {renderReasons(item)}
       <p className={cn("whitespace-pre-wrap", draft.decision?"":"text-ink-3")}>{draft.decision?outcome.effectiveText:item.beforeText}</p>
@@ -641,6 +661,22 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
       <div className="mb-4 flex flex-wrap items-center gap-2 font-sans text-[11px]">
         <span className="mr-1 font-mono text-accent">{String(index+1).padStart(2,"0")}</span>
         <span className="text-ink-4">{item.beforeText?(item.afterText?tr("文字修订"):tr("删去段落")):tr("新增正文")}</span>
+        {originsFor(item).map((origin) => {
+          const badge =
+            origin === "logic_fix"
+              ? { label: tr("逻辑修复"), cls: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300" }
+              : origin === "rewrite"
+                ? { label: tr("改写"), cls: "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300" }
+                : { label: tr("文风润色"), cls: "border-jade/30 bg-jade-soft text-jade" };
+          return (
+            <span
+              key={origin}
+              className={cn("inline-flex shrink-0 whitespace-nowrap items-center rounded-full border px-2 py-0.5 text-[10px]", badge.cls)}
+            >
+              {badge.label}
+            </span>
+          );
+        })}
         {outcome.isCustomized?<span className="inline-flex items-center rounded-full border border-accent/25 bg-accent/10 px-2 py-0.5 text-[10px] text-accent">{tr("已微调")}</span>:null}
         {!outcome.isCustomized && outcome.isPartial?<span className="inline-flex items-center rounded-full border border-gold/25 bg-gold-soft px-2 py-0.5 text-[10px] tabular-nums text-gold">{tr("部分保留 {accepted}/{total}",{accepted:outcome.acceptedHunks,total:outcome.totalHunks})}</span>:null}
         {!outcome.isCustomized && Boolean(draft?.hunkChoices) && outcome.acceptedHunks===0 && outcome.totalHunks>0?<span className="inline-flex items-center rounded-full border border-line-strong bg-surface-2 px-2 py-0.5 text-[10px] tabular-nums text-ink-3">{tr("已全退回 0/{total}",{total:outcome.totalHunks})}</span>:null}
@@ -649,7 +685,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
         {pending && !wholeBatch?<div className="ml-auto flex flex-wrap items-center gap-1">
           {canEdit && !isEditing?<button type="button" disabled={busy} className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-ink-2 transition-colors hover:bg-surface-2 disabled:opacity-40" onClick={()=>startInlineEdit(item)}><Pencil className="size-3"/>{tr("微调")}</button>:null}
           {hasFineTuning && !isEditing?<button type="button" disabled={busy} className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink disabled:opacity-40" onClick={()=>resetToAi(item.id)}>{tr("重置为 AI 建议")}</button>:null}
-          <button type="button" disabled={busy||violated} title={violated?tr("此段会修改锁定金句，请先还原或解锁"):undefined} className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-3 py-1 text-accent transition-colors hover:bg-accent/20 disabled:opacity-40" onClick={()=>choose(item.id,true)}><Check className="size-3"/>{tr("保留")}</button>
+          <button type="button" disabled={busy||violated} title={violated?tr("此段会修改锁定金句，请先还原或解锁"):undefined} className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-3 py-1 text-accent transition-colors hover:bg-accent/20 disabled:opacity-40" onClick={()=>choose(item.id,true)}><Check className="size-3"/>{hasFineTuning?tr("确认当前"):tr("保留")}</button>
           <button type="button" disabled={busy} className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-ink-3 transition-colors hover:bg-surface-2 disabled:opacity-40" onClick={()=>choose(item.id,false)}><RotateCcw className="size-3"/>{tr("还原")}</button>
         </div>:!pending?<span className="ml-auto text-ink-4">{tr("历史快照")}</span>:null}
       </div>

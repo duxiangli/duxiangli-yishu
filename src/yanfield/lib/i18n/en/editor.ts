@@ -663,4 +663,8 @@ export const editor: Record<string, TranslateValue> = {
   "后插": "After",
   "输入替换文本…": "Replacement text…",
   "输入插入文本…": "Text to insert…",
+  "逻辑修复": "Logic Fix",
+  "文风润色": "Style Polish",
+  "已部分保留 {accepted}/{total} · 重新审阅": "Partially kept {accepted}/{total} · review again",
+  "确认当前": "Confirm current",
 }

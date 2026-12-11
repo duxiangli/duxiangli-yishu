@@ -106,6 +106,7 @@ const FORBIDDEN_BROWSER_FILES = new Set([
   path.join(yanfieldRoot, "lib", "ai", "agent", "v2", "mcp-bridge.ts"),
   path.join(yanfieldRoot, "lib", "ai", "agent", "v2", "critic.ts"),
   path.join(yanfieldRoot, "lib", "ai", "agent", "v2", "loop.ts"),
+  path.join(yanfieldRoot, "lib", "ai", "agent", "v2", "chief-editor.ts"),
   path.join(yanfieldRoot, "lib", "import", "zip-reader.ts"),
   path.join(yanfieldRoot, "lib", "import", "zip-ai-analyzer.ts"),
   path.join(yanfieldRoot, "lib", "import", "zip-apply.ts"),
