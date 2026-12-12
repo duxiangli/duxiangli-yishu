@@ -1,0 +1,13 @@
+node_modules/
+www/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/captures/
+*.keystore
+*.jks
+.DS_Store
+# Gradle updateDaemonJvm 生成的本机 daemon JVM 判据（含 foojay 下载地址），不入库
+android/gradle/gradle-daemon-jvm.properties

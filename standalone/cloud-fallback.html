@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>云端中枢不可达 · 砚田</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #f5f1e8;
+    color: #201d18;
+    font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  main {
+    width: min(92vw, 520px);
+    padding: 28px;
+    border-radius: 14px;
+    background: #fbf8f1;
+    border: 1px solid #e3dccb;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  }
+  h1 { font-size: 18px; margin: 0 0 10px; }
+  p { font-size: 13px; line-height: 1.8; margin: 0 0 12px; color: #4a453c; }
+  .reason {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: #f1ece0;
+    font-size: 12px;
+    word-break: break-word;
+  }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+  button {
+    font: inherit;
+    font-size: 13px;
+    padding: 8px 14px;
+    border-radius: 8px;
+    border: 1px solid #d6cdb8;
+    background: #ffffff;
+    color: #201d18;
+    cursor: pointer;
+  }
+  button.primary { background: #8c2f25; border-color: #8c2f25; color: #ffffff; }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+  .status { margin-top: 12px; font-size: 12px; color: #6b6459; min-height: 1.2em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>云端中枢暂时不可达</h1>
+  <p>砚田桌面端当前处于「已连云端中枢」模式，但没能连上配置的云端地址。本机书稿与本地镜像都没有被改动。</p>
+  <p class="reason" id="reason">正在读取失败原因…</p>
+  <div class="actions">
+    <button class="primary" id="retry" type="button">重试连接</button>
+    <button id="mirrors" type="button">查看本地镜像目录</button>
+    <button id="local" type="button">一键切回本机离线模式</button>
+  </div>
+  <p class="status" id="status"></p>
+</main>
+<script src="/cloud-fallback.js"></script>
+</body>
+</html>

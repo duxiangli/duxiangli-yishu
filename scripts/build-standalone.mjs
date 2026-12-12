@@ -105,6 +105,8 @@ await build({
 
 await copyFile(path.join(root, "standalone", "index.html"), path.join(outDir, "index.html"))
 await copyFile(path.join(root, "standalone", "theme-init.js"), path.join(outDir, "theme-init.js"))
+await copyFile(path.join(root, "standalone", "cloud-fallback.html"), path.join(outDir, "cloud-fallback.html"))
+await copyFile(path.join(root, "standalone", "cloud-fallback.js"), path.join(outDir, "cloud-fallback.js"))
 await copyFile(path.join(root, "icon.svg"), path.join(outDir, "icon.svg"))
 await assertOfflineArtifacts(outDir, root)
 console.log("[yanfield] built dist/standalone (server.mjs + app.js + index.html; offline resource gate ok)")

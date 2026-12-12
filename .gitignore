@@ -17,3 +17,9 @@ src/generated/
 
 # ACL recovery backups from the Windows sandbox fix
 .acl-recovery/
+
+# 本机部署配置与临时备份：不入库（保留本地文件）
+.env
+.env.*
+*.bak-*
+mobile/cleartext-hosts.json

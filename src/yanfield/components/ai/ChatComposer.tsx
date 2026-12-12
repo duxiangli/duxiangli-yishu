@@ -322,7 +322,7 @@ export function ChatComposer({
   return (
     <div
       className={cn("relative border-t border-line/60 bg-surface px-4 pb-4 pt-3", className)}
-      style={{ paddingBottom: "max(1rem, env(safe-area-inset-bottom, 0px), var(--yf-keyboard-inset, 0px))" }}
+      style={{ paddingBottom: "max(1rem, var(--yf-bottom-pad, 0px), env(safe-area-inset-bottom, 0px))" }}
     >
       {mention.open ? (
         <MentionPicker

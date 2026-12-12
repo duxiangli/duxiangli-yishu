@@ -11,6 +11,7 @@ import { ArrowLeft, ArrowRight, Check, Cloud, Server, Sparkles, Zap } from "luci
 import { Badge, Button, Input, Spinner, useToast } from "@/components/ui/kit";
 import { apiGet, apiPatch, apiPost } from "@/lib/client/api";
 import { useT } from "@/lib/i18n";
+import { openSettingsDialog } from "@/components/settings/open";
 import { yanfieldPortal } from "@/lib/ui/portal";
 import { isStandaloneApp } from "@/lib/app-mode";
 import type { AppSettings, ModelOption, ProviderConfig } from "@/lib/types";
@@ -28,7 +29,7 @@ interface ProbeResult {
 }
 
 const SOURCES: Array<{ id: Source; icon: React.ReactNode; title: string; description: string }> = [
-  { id: "deepseek", icon: <Cloud className="size-5" aria-hidden />, title: "DeepSeek 官方 API", description: "填写官方 API Key，支持完整工具调用、余额与费用估算。" },
+  { id: "deepseek", icon: <Cloud className="size-5" aria-hidden />, title: "混合模型连接", description: "DeepSeek、Qwen 等官方 API 与 OpenAI 兼容本地服务，统一在多平台模型档位添加与管理。" },
   { id: "local", icon: <Server className="size-5" aria-hidden />, title: "本地推理服务", description: "连接 LM Studio、vLLM、llama.cpp 或任意 OpenAI 兼容接口。" },
   { id: "demo", icon: <Sparkles className="size-5" aria-hidden />, title: "离线演示", description: "无需 Key，先体验书架、编辑器和审阅流程。" },
 ];
@@ -48,13 +49,16 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
   const [error, setError] = React.useState("");
 
   const choose = (next: Source) => {
-    setSource(next);
     setProbe(null);
     setError("");
     if (next === "deepseek") {
-      setBaseUrl("https://api.deepseek.com");
-      setModel("deepseek-chat");
-    } else if (next === "local") {
+      // 收敛：不再进入独立 DeepSeek 表单，直接打开设置里的多平台协议网关
+      onComplete();
+      openSettingsDialog("providers");
+      return;
+    }
+    setSource(next);
+    if (next === "local") {
       setBaseUrl("http://127.0.0.1:1234/v1");
       setModel("");
     }

@@ -1,6 +1,7 @@
 "use client";
 
-import { apiUrl, parseResponse } from "@/lib/client/api";
+import { parseResponse } from "@/lib/client/api";
+import { hubFetch } from "@/lib/mobile/hub-connection";
 import { yanfieldPortal } from "@/lib/ui/portal";
 
 function responseFileName(response: Response, fallback: string): string {
@@ -18,7 +19,7 @@ function responseFileName(response: Response, fallback: string): string {
 
 /** Download a generated file through the plugin prefix without exposing server paths. */
 export async function downloadFile(url: string, fallbackName: string): Promise<void> {
-  const response = await fetch(apiUrl(url), { cache: "no-store" });
+  const response = await hubFetch(url, { cache: "no-store" });
   if (!response.ok) await parseResponse<never>(response);
   const blob = await response.blob();
   const objectUrl = URL.createObjectURL(blob);

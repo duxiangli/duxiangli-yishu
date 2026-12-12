@@ -327,4 +327,20 @@ export const common: Record<string, TranslateValue> = {
   "口述识别失败，请重试": "Dictation failed. Try again.",
   "无法启动口述识别": "Could not start dictation",
   "无法启动氛围音，请检查系统音频设备": "Could not start ambient audio. Check the system audio device.",
+
+  // 云端会话解锁门禁（CloudUnlockGate / CloudSessionSection）
+  "解锁云端砚田": "Unlock cloud Yanfield",
+  "这台设备需要访问令牌才能打开云端砚田。": "This device needs an access token to open cloud Yanfield.",
+  "请输入访问令牌": "Enter the access token",
+  "解锁中…": "Unlocking…",
+  "访问令牌不正确，请核对后重试": "The access token is incorrect. Check it and try again.",
+  "连续输错次数过多，请在 {minutes} 分钟后再试": "Too many failed attempts. Try again in {minutes} minute(s).",
+  "连续输错次数过多，请在 {seconds} 秒后再试": "Too many failed attempts. Try again in {seconds} second(s).",
+  "网络不可达，无法连接云端砚田": "Network unreachable. Could not connect to cloud Yanfield.",
+  "无法连接云端砚田，请检查网络后重试": "Could not reach cloud Yanfield. Check your network and retry.",
+  "解锁失败，请稍后重试": "Unlock failed. Please try again later.",
+  "云端会话": "Cloud session",
+  "退出登录后需要重新输入访问令牌。": "You will need to enter the access token again after signing out.",
+  "退出登录": "Sign out",
+  "已退出登录": "Signed out",
 }

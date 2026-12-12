@@ -10,7 +10,8 @@ import {
   Spinner,
   useToast,
 } from "@/components/ui/kit";
-import { apiPost, apiUrl, notifyDataChanged, parseResponse, useApi } from "@/lib/client/api";
+import { apiPost, notifyDataChanged, parseResponse, useApi } from "@/lib/client/api";
+import { hubFetch } from "@/lib/mobile/hub-connection";
 import { useT } from "@/lib/i18n";
 import type { ImportPreviewChapter, ImportPreviewResult } from "@/lib/import/types";
 import { MAX_IMPORT_APPLY_TEXT, MAX_IMPORT_FILE } from "@/lib/import/limits";
@@ -197,7 +198,7 @@ export function ImportDialog({
     try {
       const form = new FormData();
       form.append("file", file);
-      const response = await fetch(apiUrl("/api/import/preview"), { method: "POST", body: form });
+      const response = await hubFetch("/api/import/preview", { method: "POST", body: form });
       const data = await parseResponse<ImportPreviewResult>(response);
       setPreview(data);
       setSelected(new Set(data.chapters.map((_, index) => index)));

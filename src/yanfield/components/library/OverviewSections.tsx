@@ -102,20 +102,23 @@ export function OverviewStats({
   ];
 
   return (
-    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+    <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
       {items.map(({ label, value, unit, hint, icon: Icon, tone }) => (
-        <Card key={label} className="p-3.5 sm:p-4" hover>
-          <div className="flex items-center justify-between">
-            <span className="text-[11.5px] text-ink-3">{label}</span>
-            <span className={cn("flex size-6 items-center justify-center rounded-sm", STAT_TONE[tone])}>
-              <Icon className="size-3.5" aria-hidden />
+        <Card key={label} className="rounded-[12px] p-3 sm:rounded-[14px] sm:p-4" hover>
+          {/* 窄屏：图标+标签+数字挤一行；sm 起还原「标签/图标 → 数字 → 副文案」的原版三段式 */}
+          <div className="flex items-center justify-between gap-2 sm:block">
+            <span className="flex min-w-0 items-center gap-1 sm:justify-between">
+              <span className={cn("order-1 flex size-5 shrink-0 items-center justify-center rounded-sm sm:order-2 sm:size-6", STAT_TONE[tone])}>
+                <Icon className="size-3 sm:size-3.5" aria-hidden />
+              </span>
+              <span className="order-2 truncate text-[11px] text-ink-3 sm:order-1 sm:text-[11.5px]">{label}</span>
+            </span>
+            <span className="shrink-0 font-serif text-[19px] leading-none text-ink sm:mt-2 sm:block sm:text-[28px]">
+              {value}
+              {unit ? <span className="ml-0.5 text-[11px] font-normal text-ink-3 sm:text-[12px]">{unit}</span> : null}
             </span>
           </div>
-          <p className="mt-2 font-serif text-[24px] leading-none text-ink sm:text-[28px]">
-            {value}
-            {unit ? <span className="ml-0.5 text-[12px] font-normal text-ink-3">{unit}</span> : null}
-          </p>
-          <p className="mt-2 truncate text-[11px] text-ink-3">{hint}</p>
+          <p className="mt-1.5 truncate text-[10.5px] text-ink-3 sm:mt-2 sm:text-[11px]">{hint}</p>
         </Card>
       ))}
     </div>
@@ -314,12 +317,13 @@ const QUICK_LINKS: { href: (id: string) => string; icon: LucideIcon; title: stri
 export function QuickLinks({ novelId }: { novelId: string }) {
   const tr = useT();
   return (
-    <div className="grid grid-cols-2 gap-3">
+    <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
       {QUICK_LINKS.map(({ href, icon: Icon, title, description }) => (
         <Link
           key={title}
           href={href(novelId)}
-          className="group rounded-lg border border-line bg-surface p-3.5 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-line-strong hover:shadow-card"
+          // 7 张卡为奇数：窄屏让最后一张跨两列，消灭孤儿半行；sm 起恢复单列宽
+          className="group rounded-lg border border-line bg-surface p-3 shadow-xs transition-all duration-200 last:col-span-2 hover:-translate-y-0.5 hover:border-line-strong hover:shadow-card sm:p-3.5 sm:last:col-span-1"
         >
           <span className="flex items-center justify-between">
             <span className="flex size-7 items-center justify-center rounded-sm bg-surface-2 text-ink-2 transition-colors group-hover:bg-accent-soft group-hover:text-accent">

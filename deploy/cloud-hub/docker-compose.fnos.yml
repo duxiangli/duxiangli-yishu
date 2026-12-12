@@ -1,0 +1,46 @@
+# 砚田 24 小时云端中枢 · 飞牛 fnOS 专用编排（仅 yanfield 容器 + Tailscale HTTPS 反代，不启 Caddy）
+#
+# 与 docker-compose.yml 的差异：
+#  - 不启 Caddy：TLS 与对外暴露交给 `tailscale serve`；
+#  - 端口发布到宿主回环 127.0.0.1 与局域网 IP 192.168.31.2 两条通道（不绑 0.0.0.0，不出公网）；
+#  - 数据用绑定挂载 ./data:/data，备份与迁移直接对宿主目录操作；
+#  - 环境变量走 .env（deploy-fnos.sh 生成，含访问令牌，已被 .gitignore 排除）。
+#
+# 注意：容器内 YANFIELD_HOST 仍必须是 0.0.0.0，否则 Docker 的端口发布无法把流量转进容器；
+# 「只暴露回环」是靠宿主侧 ports 绑定 127.0.0.1 实现的，不是靠容器内监听地址。
+# 令牌模式下服务端 Fail-Closed：YANFIELD_ACCESS_TOKEN 缺失或短于 16 位会直接拒绝启动。
+
+services:
+  yanfield:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud-hub/Dockerfile
+    image: yanfield-cloud-hub:fnos
+    container_name: yanfield-cloud-hub
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      YANFIELD_HOST: 0.0.0.0
+      YANFIELD_PORT: "4780"
+      YANFIELD_DB_PATH: /data/yanfield.db
+      YANFIELD_TRUST_PROXY: "true"
+    ports:
+      # 回环：tailscale serve 反代与容器/宿主自检走这条，行为与原来完全一致
+      - "127.0.0.1:4780:4780"
+      # 局域网：同网段手机直连（明文 HTTP + 令牌鉴权），不绑 0.0.0.0 以免听在公网/IPv6 接口
+      - "192.168.31.2:4780:4780"
+    volumes:
+      - ./data:/data
+      # 运行镜像只含 dist/standalone；每日热备直接复用仓库脚本，故只读挂载它和它的依赖
+      - ../../scripts/backup-db.mjs:/app/scripts/backup-db.mjs:ro
+      - ../../src/yanfield/lib/db/data-path.mjs:/app/src/yanfield/lib/db/data-path.mjs:ro
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:'+(process.env.YANFIELD_PORT||4780)+'/yanfield/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s

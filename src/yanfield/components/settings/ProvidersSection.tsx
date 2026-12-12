@@ -16,7 +16,6 @@ import {
 } from "@/components/ui/kit";
 import { apiDelete, apiPatch, apiPost, notifyDataChanged, useApi, useDataChanged } from "@/lib/client/api";
 import type { AiProfilesStatePublic } from "@/lib/ai/providers/types";
-import { getProviderPreset } from "@/lib/defaults";
 import type { AppSettings, ProviderConfig } from "@/lib/types";
 import { providerShowsBalance, type ProviderBalance } from "@/lib/ai/balance";
 import { cn } from "@/lib/ui/cn";
@@ -55,6 +54,7 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
     void gatewayApi.refresh();
   }, ["providers"]);
 
+  const gatewayRef = React.useRef<HTMLDivElement>(null);
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<ProviderConfig | null>(null);
   const [removing, setRemoving] = React.useState<ProviderConfig | null>(null);
@@ -74,9 +74,9 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
     finally{setBalanceLoading(prev=>({...prev,[key]:false}));}
   };
   const items = providersApi.data?.items ?? [];
-  const openCreate = () => {
-    setEditing(null);
-    setDialogOpen(true);
+  // 新增一律走混合模型网关；本组件只保留历史记录的编辑 / 删除
+  const openGateway = () => {
+    gatewayRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   const openEdit = (provider: ProviderConfig) => {
@@ -235,13 +235,11 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
         <div className="min-w-0">
           <h2 className="font-serif text-lg text-ink">{tr("模型服务")}</h2>
           <p className="mt-1 max-w-[62ch] text-[12px] leading-6 text-ink-3">
-            {isStandaloneApp()
-              ? tr("添加 DeepSeek 官方 API Key，或把服务地址指向本地推理服务（OpenAI 兼容接口）。")
-              : tr("自动读取 DSH 中配置的模型。你也可以添加 DeepSeek 官方 API Key。")}
+            {tr("统一走混合模型连接方式：多平台模型档位支持 DeepSeek、Qwen 与 OpenAI 兼容服务；历史模型服务记录仍可编辑、删除。")}
           </p>
         </div>
-        <Button variant="primary" size="sm" className="shrink-0" icon={<Plus className="size-3.5" />} onClick={() => openCreate()}>
-          {isStandaloneApp() ? tr("添加模型服务") : tr("添加 DeepSeek")}
+        <Button variant="primary" size="sm" className="shrink-0" icon={<Plus className="size-3.5" />} onClick={openGateway}>
+          {tr("新增模型档位")}
         </Button>
       </div>
 
@@ -249,7 +247,7 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
         <div className="flex items-start justify-between gap-3">
           <p className="max-w-[72ch] text-[11px] leading-relaxed text-ink-3">
             {isStandaloneApp()
-              ? tr("使用 LM Studio、vLLM、llama.cpp 或其他 OpenAI 兼容接口？添加模型服务时把地址填成本地服务（如 http://127.0.0.1:1234/v1），再填写模型 ID 与上下文窗口。")
+              ? tr("使用 LM Studio、vLLM、llama.cpp 或其他 OpenAI 兼容接口？在「多平台协议网关」新增 OpenAI 兼容档位，把地址填成本地服务（如 http://127.0.0.1:1234/v1），再填写模型 ID 与上下文窗口。")
               : tr("使用 LM Studio、vLLM、llama.cpp 或其他 OpenAI 兼容接口？在 DSH 的「设置 → 模型」添加自定义模型 API，协议选择「OpenAI Chat Completions」，再回到砚田刷新模型列表。")}
           </p>
           <Button size="sm" variant="secondary" className="shrink-0" icon={<RefreshCw className="size-3.5" />}
@@ -338,10 +336,10 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
         <EmptyState
           icon={<Server className="size-5" />}
           title={tr("还没有接入模型服务")}
-          description={tr("先用内置的离线演示模式跑通流程，之后随时填入 DeepSeek 官方 API Key。")}
+          description={tr("还没有历史模型服务记录。新接入请在「多平台协议网关」新增模型档位并启用。")}
           action={
-            <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => openCreate()}>
-              {isStandaloneApp() ? tr("添加模型服务") : tr("添加 DeepSeek")}
+            <Button variant="primary" icon={<Plus className="size-4" />} onClick={openGateway}>
+              {tr("新增模型档位")}
             </Button>
           }
         />
@@ -453,17 +451,20 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
         </div>
       )}
 
-      <MultiProviderGatewayCard />
+      <div ref={gatewayRef}>
+        <MultiProviderGatewayCard />
+      </div>
 
       <details className="text-[11px] text-ink-3">
         <summary className="cursor-pointer">{tr("环境变量配置")}</summary>
-        <p className="mt-1">{tr("也可在启动环境设置")}{" "}<code>DEEPSEEK_API_KEY</code>{tr("。")}</p>
+        <p className="mt-1">{tr("历史 DeepSeek 渠道仍兼容启动环境变量 DEEPSEEK_API_KEY；新档位请在多平台协议网关中填写密钥。")}</p>
       </details>
 
+      {/* 仅用于编辑历史模型服务记录；新增入口已收敛到多平台协议网关 */}
       <ProviderDialog
         open={dialogOpen}
         provider={editing}
-        preset={editing ? null : getProviderPreset("deepseek")}
+        preset={null}
         onClose={closeDialog}
         onSaved={(provider) => void onSaved(provider)}
       />

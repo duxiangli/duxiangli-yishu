@@ -8,11 +8,13 @@
 import * as React from "react";
 import { X } from "lucide-react";
 import { localizedAgentName } from "@/lib/ai/agent-display";
-import { openAgentReview, requestAutoReview } from "@/lib/ai/agent/client";
+import { broadcastRun, openAgentReview, requestAutoReview } from "@/lib/ai/agent/client";
+import { useAgentRunResume } from "@/lib/ai/agent/use-run-resume";
 import { resolvePatchOnlyRequest } from "@/lib/ai/agent/patch-only-request";
 import { displayAgentReply } from "@/lib/ai/agent/reply";
 import { isChapterOperation, type AgentRequest, type AgentRun } from "@/lib/ai/agent/types";
-import { apiGet, apiPatch, apiPost, apiUrl, notifyDataChanged, streamAiAgent, useApi, useDataChanged } from "@/lib/client/api";
+import { apiGet, apiPatch, apiPost, notifyDataChanged, streamAiAgent, useApi, useDataChanged } from "@/lib/client/api";
+import { hubFetch } from "@/lib/mobile/hub-connection";
 import { textToInsertHtml, useEditorBridge } from "@/lib/editor/bridge";
 import { useT } from "@/lib/i18n";
 import type { AgentId, AiAction, AppSettings, ChatSession, DashboardStats, ProviderConfig } from "@/lib/types";
@@ -346,6 +348,61 @@ export function AiPanel({
   const agentRunIdRef = React.useRef(0);
   const continuation = React.useRef<{ tab: string; runId: string; prefix: string; patchOnly?: boolean; skipReadTools?: boolean; scenePackText?: string; chapterId?: string | null; originalPrompt?: string } | null>(null);
   const agentRunTabKeyRef = React.useRef<string | null>(null);
+  /** 当前轮次在云端的 runId 与对应气泡：断线续接与显式取消都靠它。 */
+  const activeCloudRunRef = React.useRef<{ runId: string; assistantId: string; tabKey: string } | null>(null);
+  const resume = useAgentRunResume(
+    {
+      onProgress: ({ snapshot, run, live }) => {
+        const active = activeCloudRunRef.current;
+        if (!live || !active) return;
+        chat.patchExchange(active.assistantId, {
+          agentRun: run,
+          content: snapshot.finalText || run.summary || tr("已重新连接，正在同步云端进度…"),
+          status: snapshot.finished ? (run.status === "error" ? "error" : "complete") : "streaming",
+          ...(snapshot.error ? { error: snapshot.error } : {}),
+        });
+      },
+      onSettled: ({ run, live }) => {
+        const active = activeCloudRunRef.current;
+        if (live && active) {
+          chat.patchExchange(active.assistantId, {
+            agentRun: run,
+            content: run.summary || tr("云端进度已同步"),
+            status: run.status === "error" ? "error" : run.status === "aborted" ? "aborted" : "complete",
+            ...(run.error ? { error: run.error } : {}),
+          });
+        } else {
+          // 页面已重载、没有可回填的气泡：广播 + 提示，让左侧 AgentReview 接手。
+          broadcastRun(run);
+          toast({ title: tr("云端进度已同步"), tone: "success" });
+        }
+        const pendingChapter = run.changes.find((change) => change.kind === "chapter" && change.state === "pending");
+        if (pendingChapter) setV2ReviewTarget({ run, changeId: pendingChapter.id });
+        activeCloudRunRef.current = null;
+      },
+      onFailed: (message) => {
+        toast({ title: tr("云端进度同步失败"), description: message, tone: "error" });
+      },
+    },
+    { novelId, chapterId: chapterId ?? null },
+  );
+
+  // 刷新重载 / 切回前台：检测未完结的 runId 并自动续接云端进度。
+  React.useEffect(() => {
+    const tryResume = () => {
+      if (activeCloudRunRef.current || resume.isResuming()) return;
+      const slot = resume.readSlot();
+      if (!slot || slot.novelId !== novelId) return;
+      toast({ title: tr("已重新连接，正在同步云端进度…") });
+      resume.resume(slot, false);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") tryResume();
+    };
+    tryResume();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [novelId, resume, toast, tr]);
 
   React.useEffect(() => {
     setPreparing(false);
@@ -467,6 +524,7 @@ export function AiPanel({
     panel.setReferenceSnapshots((prev) => ({ ...prev, [originalKey]: undefined }));
 
     let currentRun: AgentRun | undefined;
+    let streamDone = false;
     let agentThought: UIMessage["agentThought"];
     let agentReply = "";
     let action: AiAction | undefined;
@@ -543,7 +601,20 @@ export function AiPanel({
         signal: controller.signal,
         onEvent: (event) => {
           if (runId !== agentRunIdRef.current) return;
-          if (event.type === "meta") chat.patchExchange(assistantId, { provider: event.provider, model: event.model });
+          if (event.type === "meta") {
+            chat.patchExchange(assistantId, { provider: event.provider, model: event.model });
+            // 拿到 runId 立刻写恢复槽：锁屏 / 断网 / 刷新后靠它把云端进度接回来。
+            if (event.runId) {
+              activeCloudRunRef.current = { runId: event.runId, assistantId, tabKey: originalKey };
+              resume.track({
+                runId: event.runId,
+                novelId,
+                chapterId: requestContext.chapterId ?? null,
+                tabKey: originalKey,
+                assistantId,
+              });
+            }
+          }
           if (event.type === "action") {
             const payload = isRecord(event.action.payload) ? event.action.payload : {};
             action = { ...event.action, payload: { ...payload, requestContext: payload.requestContext ?? requestContext } };
@@ -639,8 +710,29 @@ export function AiPanel({
           if (event.type === "done") chat.patchExchange(assistantId, { usage: event.usage });
         },
       });
+      streamDone = true;
     } catch (e) {
-      if (runId === agentRunIdRef.current) {
+      const cloudRun = activeCloudRunRef.current;
+      const unexpectedBreak = !controller.signal.aborted && runId === agentRunIdRef.current && Boolean(cloudRun);
+      if (unexpectedBreak && cloudRun) {
+        // SSE 意外中断（手机锁屏 / 切微信 / 网络抖动）：不报错，直接轮询续接云端进度。
+        chat.patchExchange(assistantId, {
+          agentThought: undefined,
+          content: tr("已重新连接，正在同步云端进度…"),
+          status: "streaming",
+        });
+        resume.resume(
+          {
+            runId: cloudRun.runId,
+            novelId,
+            chapterId: requestContext.chapterId ?? null,
+            at: Date.now(),
+            tabKey: cloudRun.tabKey,
+            assistantId: cloudRun.assistantId,
+          },
+          true,
+        );
+      } else if (runId === agentRunIdRef.current) {
         const aborted = controller.signal.aborted;
         const content = aborted && !currentRun?.answering ? "" : currentRun?.summary || tr("任务未完成");
         const error = aborted
@@ -649,7 +741,7 @@ export function AiPanel({
         const agentRun = aborted && currentRun ? { ...currentRun, status: "aborted" as const, summary: content, error } : currentRun;
         chat.patchExchange(assistantId, { agentRun, agentThought: undefined, agentReply: "", status: aborted ? "aborted" : "error", content, error });
       }
-      if (action && runId === agentRunIdRef.current) {
+      if (action && !unexpectedBreak && runId === agentRunIdRef.current) {
         const savedRunId = (action.payload as { runId: string }).runId;
         try {
           const saved = await apiGet<AgentRun>(`/api/ai/agent/${savedRunId}?novelId=${encodeURIComponent(novelId)}`);
@@ -660,6 +752,11 @@ export function AiPanel({
         } catch {}
       }
     } finally {
+      // 流正常收尾：清掉恢复槽，别让下一次刷新误续接一个已完结的 run。
+      if (streamDone && !resume.isResuming()) {
+        resume.release(activeCloudRunRef.current?.runId);
+        activeCloudRunRef.current = null;
+      }
       if (currentRun?.changes.some((change) => change.kind === "blueprint")) notifyDataChanged("blueprint-review");
       if (runId === agentRunIdRef.current) {
         sendingRef.current = false;
@@ -668,7 +765,7 @@ export function AiPanel({
         await chat.endExchange({ persist: !sessionId });
       }
     }
-  }, [bridge, chat, compareStreaming, novelId, chapterId, chapterTitle, panel, tr]);
+  }, [bridge, chat, compareStreaming, novelId, chapterId, chapterTitle, panel, tr, resume]);
 
   React.useEffect(() => {
     if (!panel.task?.skillId) return;
@@ -1026,7 +1123,7 @@ export function AiPanel({
                       setCriticRepairing(true);
                       void (async () => {
                         try {
-                          const res = await fetch(apiUrl("/api/ai/agent"), {
+                          const res = await hubFetch("/api/ai/agent", {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
@@ -1215,6 +1312,12 @@ export function AiPanel({
             editAbortRef.current?.abort();
             compareAbortRef.current?.abort();
             chat.stop();
+            // 「停止生成」必须真正中止服务端后台任务，否则云端会继续空烧 Token。
+            const cloudRun = activeCloudRunRef.current;
+            if (cloudRun) {
+              activeCloudRunRef.current = null;
+              void resume.cancelRemote(cloudRun.runId);
+            }
           }}
           streaming={chat.streaming || compareStreaming}
           sending={preparing}

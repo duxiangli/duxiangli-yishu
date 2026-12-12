@@ -9,7 +9,7 @@
  * consumer is idempotent and also listens for hashchange. The settings open
  * helper queues the request if SettingsDialogHost has not mounted yet.
  */
-import { apiUrl } from "@/lib/client/api";
+import { hubFetch } from "@/lib/mobile/hub-connection";
 import { BACKUP_EXTENSION } from "@/lib/backup-format";
 import { openSettingsDialog } from "@/components/settings/open";
 
@@ -30,7 +30,7 @@ async function consume(id: string): Promise<void> {
   inFlight = id;
   consumed.add(id);
   try {
-    const response = await fetch(apiUrl(`/api/backup/staged/${id}`), { cache: "no-store" });
+    const response = await hubFetch(`/api/backup/staged/${id}`, { cache: "no-store" });
     if (!response.ok) return;
     const blob = await response.blob();
     const rawName = response.headers.get("x-backup-name");

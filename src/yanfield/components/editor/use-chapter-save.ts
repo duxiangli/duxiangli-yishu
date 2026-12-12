@@ -10,6 +10,11 @@ import type { AppSettings, Chapter } from "@/lib/types";
 import type { EditorSaveGuard } from "@/lib/editor/navigation";
 import { useT } from "@/lib/i18n";
 import { useToast } from "@/components/ui/kit";
+import { getActiveHubConnection, hubOrigin } from "@/lib/mobile/hub-connection";
+import { draftKey, saveOfflineDraft } from "@/lib/mobile/offline-drafts";
+import { getDraftStatus, markOfflineStashed } from "@/lib/mobile/draft-status";
+import { settlePushedDraft } from "@/lib/mobile/draft-sync";
+import { getDraftStorage, isNetworkError, refreshPendingCount } from "@/lib/mobile/draft-runtime";
 
 interface UseChapterSaveOptions {
   chapter: Chapter | null;
@@ -38,6 +43,8 @@ export function useChapterSave({
 
   const onSaveError = React.useCallback(
     (message: string) => {
+      // 断网已降级为本地暂存：只让状态胶囊提示「离线暂存中（已保本地）」，不弹报错打断码字。
+      if (getDraftStatus().offline) return;
       toast({ title: tr("保存失败"), description: message, tone: "error", duration: 6000 });
     },
     [toast, tr],
@@ -49,6 +56,10 @@ export function useChapterSave({
     [toast, tr],
   );
 
+  // 草稿分桶要 bookId；用 ref 避免 persistChapter 随 chapter 变化重建而打乱自动保存节奏。
+  const novelIdRef = React.useRef("");
+  novelIdRef.current = chapter?.novelId ?? "";
+
   /** 真正落库：PATCH 成功后把结果同步回目录树（不整树刷新，避免打断写作） */
   const persistChapter = React.useCallback(
     async (id: string, patch: ChapterPatch, expectedUpdatedAt: string | null, baseline: ChapterDraft | null): Promise<Chapter> => {
@@ -57,19 +68,50 @@ export function useChapterSave({
       if (title !== undefined && !trimmedTitle) throw new Error(tr("章节标题不能为空，请填写标题后保存。"));
       const safePatch: ChapterPatch = trimmedTitle === undefined ? rest : { ...rest, title: trimmedTitle };
       const url = `/api/chapters/${id}`;
-      const updated = await saveGuard.runExclusive(id, async () => {
-        try {
-          return await apiPatch<Chapter>(url, { ...safePatch, expectedUpdatedAt });
-        } catch (error) {
-          if (!(error instanceof ApiError) || error.status !== 409 || !baseline) throw error;
-          const latest = await apiGet<Chapter>(url);
-          // A directory move can change the timestamp without changing the draft.
-          if (!sameChapterDraft(baseline, { ...latest, chapterId: latest.id })) throw error;
-          return apiPatch<Chapter>(url, { ...safePatch, expectedUpdatedAt: latest.updatedAt });
+
+      // 移动壳：先实时双写本地草稿（按 hubOrigin + bookId + chapterId 分桶），再尝试回写云端。
+      const draftStore = getDraftStorage();
+      const connection = getActiveHubConnection();
+      const origin = connection ? hubOrigin(connection.hubUrl) : "";
+      const stashKey = draftStore && connection ? draftKey(origin, novelIdRef.current, id) : null;
+      if (draftStore && connection && stashKey) {
+        await saveOfflineDraft(draftStore, {
+          hubOrigin: origin,
+          bookId: novelIdRef.current,
+          chapterId: id,
+          title: safePatch.title ?? baseline?.title ?? "",
+          content: safePatch.content ?? baseline?.content ?? "",
+          baseUpdatedAt: expectedUpdatedAt ?? "",
+        }).catch(() => undefined);
+      }
+
+      try {
+        const updated = await saveGuard.runExclusive(id, async () => {
+          try {
+            return await apiPatch<Chapter>(url, { ...safePatch, expectedUpdatedAt });
+          } catch (error) {
+            if (!(error instanceof ApiError) || error.status !== 409 || !baseline) throw error;
+            const latest = await apiGet<Chapter>(url);
+            // A directory move can change the timestamp without changing the draft.
+            if (!sameChapterDraft(baseline, { ...latest, chapterId: latest.id })) throw error;
+            return apiPatch<Chapter>(url, { ...safePatch, expectedUpdatedAt: latest.updatedAt });
+          }
+        });
+        if (draftStore && stashKey) {
+          // 云端已回写：删本地暂存草稿的同时必须清掉该章的冲突卡片，
+          // 否则保存成功后页面仍残留「云端这一章已被电脑端改过」。
+          await settlePushedDraft(draftStore, stashKey);
+          void refreshPendingCount();
         }
-      });
-      actions.patchChapterLocal(id, updated);
-      return updated;
+        actions.patchChapterLocal(id, updated);
+        return updated;
+      } catch (error) {
+        if (draftStore && isNetworkError(error)) {
+          // 断网降级：内容已保本地，不弹报错打断码字，由状态胶囊提示「离线暂存中（已保本地）」。
+          markOfflineStashed();
+        }
+        throw error;
+      }
     },
     [actions, saveGuard, tr],
   );

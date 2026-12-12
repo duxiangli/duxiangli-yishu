@@ -98,7 +98,8 @@ export function FormatToolbar({ editor, className, children }: FormatToolbarProp
 
   return (
     <div role="toolbar" aria-label={tr("格式工具栏")} className={cn("flex min-w-0 items-center gap-1", className)}>
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
+      {/* 窄屏单行横向滚动（隐藏滚动条），AI 入口留在右侧固定槽位不随折行上下浮动 */}
+      <div className="yf-scroll-x flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-x-auto overflow-y-hidden">
         <ToolbarButton label="撤销" disabled={!editor.can().undo()} onClick={() => editor.chain().focus().undo().run()}>
           <Undo2 className="size-3.5" />
         </ToolbarButton>

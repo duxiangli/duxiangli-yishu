@@ -6,7 +6,7 @@
  * 原档案是作者手动校订的会被保留，只补充正文里的新事实。
  * 这里负责消费流、返回结果，调用方拿到结果后刷新档案列表即可。
  */
-import { apiUrl } from "@/lib/client/api";
+import { hubFetch } from "@/lib/mobile/hub-connection";
 import type { AiStreamEvent, StoryArchive } from "@/lib/types";
 
 export interface ArchiveExtractResult {
@@ -34,7 +34,7 @@ export async function extractChapterArchive({
 }): Promise<ArchiveExtractResult> {
   let response: Response;
   try {
-    response = await fetch(apiUrl("/api/ai/archives/extract"), {
+    response = await hubFetch("/api/ai/archives/extract", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

@@ -24,7 +24,22 @@ import { MAX_BACKUP_FILE } from "../src/yanfield/lib/backup-format"
 import * as repo from "../src/yanfield/lib/repo"
 import { getDb, getDbPath } from "../src/yanfield/lib/db"
 import { assetDirectory, copyAssetDirectory } from "../src/yanfield/lib/universe/asset-transfer"
-import { desktopPreferencesPath, readDesktopUpdatePreferences, writeDesktopUpdatePreferences } from "./preferences"
+import { desktopPreferencesPath, readDesktopPreferences, writeDesktopPreferences, type DesktopPreferences } from "./preferences"
+import {
+  DEFAULT_DESKTOP_CLOUD_PREFERENCES,
+  DEFAULT_PREFLIGHT_TIMEOUT_MS,
+  decodeCloudToken,
+  encodeCloudToken,
+  injectCloudAuthHeader,
+  normalizeHubUrl,
+  testCloudConnection,
+  type CloudConnectionResult,
+  type CloudTokenCodec,
+  type DesktopCloudSettings,
+} from "./cloud-config"
+import { listMirrorFiles, mirrorDirectory, pullCloudMirror, type MirrorPullResult } from "./cloud-mirror"
+import { encodePairing } from "../src/yanfield/lib/pairing"
+import type { DesktopCloudState } from "../src/yanfield/lib/app-mode"
 import {
   createAutoUpdateScheduler,
   performUpdateCheck,
@@ -53,23 +68,196 @@ let server: LocalServerHandle | null = null
 let win: BrowserWindow | null = null
 let tray: Tray | null = null
 let quitting = false
-let updatePreferences: DesktopUpdatePreferences | undefined
+let preferencesCache: DesktopPreferences | null = null
 let autoUpdateScheduler: AutoUpdateScheduler | null = null
 let autoUpdateSchedulerArmed = false
 let updateCheckCalls = 0
+let cloudConnected = false
+let fallbackShown = false
+let lastConnection: CloudConnectionResult | null = null
+let lastMirror: (MirrorPullResult & { at: string; trigger: "auto" | "manual" }) | null = null
 
 function updatePreferencesFile(): string {
   return desktopPreferencesPath(app.getPath("userData"));
 }
 
+function getPreferences(): DesktopPreferences {
+  if (!preferencesCache) preferencesCache = readDesktopPreferences(updatePreferencesFile());
+  return preferencesCache;
+}
+
+function savePreferences(preferences: DesktopPreferences): void {
+  preferencesCache = preferences;
+  writeDesktopPreferences(updatePreferencesFile(), preferences);
+}
+
+/** 仅内存覆盖（冒烟模式用）：不读写用户真实的偏好文件。 */
+function setPreferencesInMemory(preferences: DesktopPreferences): void {
+  preferencesCache = preferences;
+}
+
 function getUpdatePreferences(): DesktopUpdatePreferences {
-  if (!updatePreferences) updatePreferences = readDesktopUpdatePreferences(updatePreferencesFile());
-  return updatePreferences;
+  return getPreferences().update;
 }
 
 function saveUpdatePreferences(preferences: DesktopUpdatePreferences): void {
-  updatePreferences = preferences;
-  writeDesktopUpdatePreferences(updatePreferencesFile(), preferences);
+  savePreferences({ ...getPreferences(), update: preferences });
+}
+
+/* ------------------------------ cloud hub ------------------------------ */
+
+function cloudTokenCodec(): CloudTokenCodec {
+  return {
+    available: secretEncryptionAvailable,
+    encrypt: (value) => safeStorage.encryptString(value).toString("base64"),
+    decrypt: (ciphertext) => {
+      try {
+        return safeStorage.decryptString(Buffer.from(ciphertext, "base64"))
+      } catch {
+        // 另一台机器/另一个用户留下的密文：直接丢弃，绝不回显垃圾。
+        return ""
+      }
+    },
+  }
+}
+
+function cloudSettings(): DesktopCloudSettings {
+  return getPreferences().cloud;
+}
+
+function currentCloudToken(): string {
+  return decodeCloudToken(cloudSettings(), cloudTokenCodec());
+}
+
+/** 只有处于云端模式时才允许注入令牌；本机模式下恒为空串。 */
+function activeHubUrl(): string {
+  const settings = cloudSettings();
+  return settings.mode === "cloud" ? settings.hubUrl : "";
+}
+
+function isAllowedAppUrl(target: string): boolean {
+  try {
+    const origin = new URL(target).origin;
+    if (server && origin === new URL(server.url).origin) return true;
+    const hub = activeHubUrl();
+    return Boolean(hub) && origin === new URL(hub).origin;
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 严格限源令牌注入：只有请求 origin 与 new URL(hubUrl).origin 完全相等时
+ * 才附加 Authorization: Bearer，任何其他域名/子域一律不注入。
+ */
+function installCloudTokenInjection(target: Electron.Session): void {
+  target.webRequest.onBeforeSendHeaders((details, callback) => {
+    const hub = activeHubUrl();
+    const token = hub ? currentCloudToken() : "";
+    if (!hub || !token) {
+      callback({ requestHeaders: details.requestHeaders })
+      return
+    }
+    callback({
+      requestHeaders: injectCloudAuthHeader({
+        hubUrl: hub,
+        token,
+        requestUrl: details.url,
+        requestHeaders: details.requestHeaders,
+      }),
+    })
+  })
+}
+
+function cloudStateSnapshot(): DesktopCloudState {
+  const settings = cloudSettings();
+  const directory = mirrorDirectory(app.getPath("userData"));
+  const files = listMirrorFiles(directory);
+  const newest = files[0];
+  return {
+    mode: settings.mode,
+    hubUrl: settings.hubUrl,
+    hasToken: Boolean(currentCloudToken()),
+    tokenStorage: settings.tokenStorage,
+    autoMirrorOnStartup: settings.autoMirrorOnStartup,
+    mirrorKeepCount: settings.mirrorKeepCount,
+    mirrorDirectory: directory,
+    mirrorCount: files.length,
+    lastMirrorAt: lastMirror?.at ?? (newest ? new Date(newest.modifiedAt).toISOString() : null),
+    lastMirrorBytes: newest?.sizeBytes ?? null,
+    lastMirrorStatus: lastMirror?.status ?? null,
+    lastMirrorReason: lastMirror?.reason ?? null,
+    connected: cloudConnected,
+    lastConnectionMessage: lastConnection?.message ?? null,
+  }
+}
+
+const CLOUD_FALLBACK_PATH = "/cloud-fallback.html"
+
+function fallbackUrl(reason: string): string {
+  return `${server?.url ?? ""}${CLOUD_FALLBACK_PATH}?reason=${encodeURIComponent(reason)}`
+}
+
+async function showCloudFallback(reason: string): Promise<void> {
+  if (!win || win.isDestroyed() || !server || fallbackShown) return
+  fallbackShown = true
+  cloudConnected = false
+  try {
+    await win.loadURL(fallbackUrl(reason))
+  } catch {
+    /* 兜底页自身加载失败时保持现状，至少不会白屏卡死 */
+  }
+}
+
+async function runCloudMirror(trigger: "auto" | "manual"): Promise<MirrorPullResult> {
+  const settings = cloudSettings();
+  const result = await pullCloudMirror({
+    hubUrl: normalizeHubUrl(settings.hubUrl) ?? "",
+    token: currentCloudToken(),
+    mirrorDir: mirrorDirectory(app.getPath("userData")),
+    keepCount: settings.mirrorKeepCount,
+  })
+  lastMirror = { ...result, at: new Date().toISOString(), trigger }
+  return result
+}
+
+/** 决定窗口该加载什么：云端外壳 / 本地兜底页 / 本机离线应用。 */
+async function loadAppWindow(): Promise<void> {
+  if (!win || win.isDestroyed() || !server) return
+  const hub = activeHubUrl();
+  const token = hub ? currentCloudToken() : "";
+  if (!hub || !token) {
+    cloudConnected = false;
+    fallbackShown = false
+    try {
+      await win.loadURL(server.url)
+    } catch {
+      /* 本机外壳加载失败时保持现状，不阻塞启动 */
+    }
+    return
+  }
+  const result = await testCloudConnection({ hubUrl: hub, token, timeoutMs: DEFAULT_PREFLIGHT_TIMEOUT_MS })
+  lastConnection = result
+  if (!result.ok) {
+    await showCloudFallback(result.message)
+    return
+  }
+  cloudConnected = true
+  fallbackShown = false
+  // 只对云端外壳自身的加载失败兜底；-3 = ERR_ABORTED 属于正常跳转。
+  const onFailLoad = (_event: unknown, errorCode: number, errorDescription: string, failedUrl: string) => {
+    if (errorCode === -3 || !failedUrl.startsWith(hub)) return
+    void showCloudFallback(`云端中枢加载失败：${errorDescription}`)
+  }
+  win.webContents.on("did-fail-load", onFailLoad)
+  try {
+    await win.loadURL(`${hub}/`)
+  } catch {
+    /* onFailLoad 会接手兜底 */
+  } finally {
+    win.webContents.removeListener("did-fail-load", onFailLoad)
+  }
+  if (cloudSettings().autoMirrorOnStartup) void runCloudMirror("auto")
 }
 
 /* ------------------------------ portable mode ------------------------------ */
@@ -127,9 +315,10 @@ async function migratePortable(enabled: boolean): Promise<void> {
   }
 }
 
+/** 只信任本机回环源与已配置 hubUrl 的精确源；任意外站一律拒绝响应 IPC。 */
 function trustedIpcSender(event: { senderFrame?: { url: string } | null }): boolean {
   if (!server || !event.senderFrame) return false;
-  try { return new URL(event.senderFrame.url).origin === new URL(server.url).origin } catch { return false }
+  return isAllowedAppUrl(event.senderFrame.url);
 }
 
 const TITLEBAR_OVERLAY_DEFAULT_HEIGHT = 44
@@ -208,6 +397,117 @@ function registerDesktopIpc(): void {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
   })
+  registerCloudIpc()
+}
+
+/* ------------------------------ cloud hub IPC ------------------------------ */
+
+function registerCloudIpc(): void {
+  ipcMain.handle("yanfield:cloud:get-state", (event) => {
+    if (!trustedIpcSender(event)) return null
+    return cloudStateSnapshot()
+  })
+  ipcMain.handle("yanfield:cloud:save-config", (event, raw: unknown) => {
+    if (!trustedIpcSender(event)) return { ok: false, error: "untrusted sender" }
+    const input = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
+    const next: DesktopCloudSettings = { ...cloudSettings() }
+
+    if (input.hubUrl !== undefined) {
+      const normalized = normalizeHubUrl(input.hubUrl)
+      if (!normalized) return { ok: false, error: "中枢地址不合法：仅支持 http:// 或 https:// 地址" }
+      next.hubUrl = normalized
+    }
+    if (input.token !== undefined) {
+      const value = typeof input.token === "string" ? input.token : ""
+      delete next.encryptedToken
+      delete next.token
+      Object.assign(next, encodeCloudToken(value, cloudTokenCodec()))
+    }
+    if (input.autoMirrorOnStartup !== undefined) {
+      if (typeof input.autoMirrorOnStartup !== "boolean") return { ok: false, error: "自动镜像开关必须是布尔值" }
+      next.autoMirrorOnStartup = input.autoMirrorOnStartup
+    }
+    if (input.mirrorKeepCount !== undefined) {
+      const count = Number(input.mirrorKeepCount)
+      if (!Number.isInteger(count) || count < 1 || count > 60) return { ok: false, error: "保留份数必须是 1–60 的整数" }
+      next.mirrorKeepCount = count
+    }
+    // 地址或令牌缺失时不得停留在云端模式，避免下次启动直接进兜底页。
+    if (next.mode === "cloud" && (!next.hubUrl || !decodeCloudToken(next, cloudTokenCodec()))) next.mode = "local"
+
+    savePreferences({ ...getPreferences(), cloud: next })
+    return { ok: true, state: cloudStateSnapshot() }
+  })
+  ipcMain.handle("yanfield:cloud:test-connection", async (event, raw: unknown) => {
+    if (!trustedIpcSender(event)) return { ok: false, status: "unexpected", message: "untrusted sender" }
+    const input = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
+    const hubUrl = typeof input.hubUrl === "string" && input.hubUrl.trim() ? input.hubUrl : cloudSettings().hubUrl
+    const token = typeof input.token === "string" && input.token.trim() ? input.token : currentCloudToken()
+    const result = await testCloudConnection({ hubUrl, token, timeoutMs: DEFAULT_PREFLIGHT_TIMEOUT_MS })
+    return {
+      ok: result.ok,
+      status: result.status,
+      message: result.message,
+      detail: result.detail,
+      httpStatus: result.httpStatus,
+      schemaVersion: result.schemaVersion,
+    }
+  })
+  ipcMain.handle("yanfield:cloud:set-mode", (event, raw: unknown) => {
+    if (!trustedIpcSender(event)) return { ok: false, error: "untrusted sender" }
+    if (raw !== "local" && raw !== "cloud") return { ok: false, error: "模式只能是 local 或 cloud" }
+    const settings = cloudSettings()
+    if (raw === "cloud") {
+      if (!settings.hubUrl) return { ok: false, error: "请先填写中枢地址" }
+      if (!currentCloudToken()) return { ok: false, error: "请先填写访问令牌" }
+    }
+    savePreferences({ ...getPreferences(), cloud: { ...settings, mode: raw } })
+    const smoke = process.argv.includes("--yanfield-smoke")
+    if (!smoke) setTimeout(() => { void loadAppWindow() }, 120)
+    return { ok: true, reloading: !smoke }
+  })
+  ipcMain.handle("yanfield:cloud:mirror-now", async (event) => {
+    if (!trustedIpcSender(event)) return { ok: false, status: "unexpected", error: "untrusted sender" }
+    const result = await runCloudMirror("manual")
+    return { ok: result.ok, status: result.status, reason: result.reason, state: cloudStateSnapshot() }
+  })
+  ipcMain.handle("yanfield:cloud:open-mirror-directory", async (event) => {
+    if (!trustedIpcSender(event)) return { ok: false, error: "untrusted sender" }
+    const directory = mirrorDirectory(app.getPath("userData"))
+    try {
+      fs.mkdirSync(directory, { recursive: true })
+    } catch {
+      /* 目录建不出来时交给 openPath 报错 */
+    }
+    const error = await shell.openPath(directory)
+    return error ? { ok: false, error } : { ok: true }
+  })
+  ipcMain.handle("yanfield:cloud:get-pairing", (event) => {
+    if (!trustedIpcSender(event)) return { ok: false, error: "untrusted sender" }
+    const hubUrl = cloudSettings().hubUrl
+    const token = currentCloudToken()
+    if (!hubUrl || !token) return { ok: false, error: "请先填写中枢地址与访问令牌" }
+    return { ok: true, pairing: encodePairing({ v: 1, url: hubUrl, token }) }
+  })
+  ipcMain.handle("yanfield:cloud:retry-connection", async (event) => {
+    if (!trustedIpcSender(event)) return { ok: false, error: "untrusted sender" }
+    await loadAppWindow()
+    return { ok: cloudConnected }
+  })
+  ipcMain.handle("yanfield:cloud:switch-to-local", async (event) => {
+    if (!trustedIpcSender(event)) return { ok: false, error: "untrusted sender" }
+    savePreferences({ ...getPreferences(), cloud: { ...cloudSettings(), mode: "local" } })
+    if (win && server && !win.isDestroyed()) {
+      fallbackShown = false
+      cloudConnected = false
+      try {
+        await win.loadURL(server.url)
+      } catch {
+        /* 保持现状 */
+      }
+    }
+    return { ok: true }
+  })
 }
 
 /* ------------------------------ OS keychain ------------------------------ */
@@ -241,6 +541,14 @@ function installSecretCodec(): boolean {
 /* ------------------------------ backup handoff ------------------------------ */
 
 function openBackupFile(file: string): void {
+  if (activeHubUrl()) {
+    void dialog.showMessageBox({
+      type: "info",
+      title: L("导入备份", "Import backup"),
+      message: L("当前为云端模式，导入备份请先切回本机离线模式。", "Yanfield is in cloud mode. Switch back to local offline mode before importing a backup."),
+    })
+    return
+  }
   try {
     const stat = fs.statSync(file)
     if (!stat.isFile() || stat.size === 0 || stat.size > MAX_BACKUP_FILE) throw new Error("invalid size")
@@ -267,7 +575,7 @@ function handleFileArgs(argv: string[]): void {
 
 /* ------------------------------ window / tray / menu ------------------------------ */
 
-async function createWindow(url: string, token: string): Promise<void> {
+async function createWindow(url: string | null, token: string): Promise<void> {
   const isWinOverlay = process.platform === "win32"
   win = new BrowserWindow({
     width: 1440,
@@ -312,22 +620,24 @@ async function createWindow(url: string, token: string): Promise<void> {
     return { action: "deny" }
   })
   win.webContents.on("will-navigate", (event, target) => {
-    let local = false
-    try { local = Boolean(server && new URL(target).origin === new URL(server.url).origin) } catch { local = false }
-    if (!local) {
+    if (!isAllowedAppUrl(target)) {
       event.preventDefault()
       if (target.startsWith("http://") || target.startsWith("https://")) void shell.openExternal(target)
     }
   })
-  await win.webContents.session.cookies.set({
-    url,
-    name: "yf_session",
-    value: token,
-    httpOnly: true,
-    sameSite: "strict",
-    path: "/",
-  })
-  void win.loadURL(url)
+  installCloudTokenInjection(win.webContents.session)
+  const cookieUrl = server?.url ?? url
+  if (cookieUrl) {
+    await win.webContents.session.cookies.set({
+      url: cookieUrl,
+      name: "yf_session",
+      value: token,
+      httpOnly: true,
+      sameSite: "strict",
+      path: "/",
+    })
+  }
+  if (url) void win.loadURL(url)
 }
 
 function createTray(): void {
@@ -469,13 +779,16 @@ async function runSmoke(): Promise<void> {
     results.encryptionAvailable = installSecretCodec()
     results.keyStorage = results.encryptionAvailable ? "os" : "local"
     configureSecretStore({ dataDir: path.dirname(getDbPath()), desktop: true })
-    server = await startLocalServer({ port: 0, staticDir, announce: false })
+    server = await startLocalServer({ port: 0, staticDir, announce: false, cloud: false })
     results.serverUrl = server.url
     const authHeaders = { "x-yanfield-token": server.token }
     const system = await fetch(`${server.url}/yanfield/api/system`, { headers: authHeaders }).then((r) => r.json()) as { version?: string; secretStorageMode?: string }
     results.version = system.version
     results.secretStorageMode = system.secretStorageMode
-    updatePreferences = { autoCheckUpdates: false }
+    setPreferencesInMemory({
+      update: { autoCheckUpdates: false },
+      cloud: { ...DEFAULT_DESKTOP_CLOUD_PREFERENCES, tokenStorage: "none" },
+    })
     scheduleAutoUpdateCheck(0)
     await new Promise((resolve) => setTimeout(resolve, 30))
     results.autoCheckUpdates = getUpdatePreferences().autoCheckUpdates
@@ -703,13 +1016,14 @@ if (isSecondProbe) {
     applyPortableMode()
     configureSecretStore({ dataDir: path.dirname(getDbPath()), desktop: true })
     try {
-      server = await startLocalServer({ port: 0, staticDir, announce: false })
+      server = await startLocalServer({ port: 0, staticDir, announce: false, cloud: false })
     } catch (error) {
       dialog.showErrorBox(L("启动失败", "Startup failed"), error instanceof Error ? error.message : String(error))
       app.exit(1)
       return
     }
-    await createWindow(server.url, server.token)
+    await createWindow(null, server.token)
+    await loadAppWindow()
     createTray()
     createMenu()
     handleFileArgs(process.argv.slice(1))

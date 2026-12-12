@@ -184,7 +184,7 @@ export default function NovelOverviewPage() {
             <p className="mt-2 max-w-3xl text-[12.5px] leading-6 text-ink-2 sm:line-clamp-3">
               {novel.synopsis || tr("还没有写简介。点右侧「编辑信息」补上一句话，让书架更有存在感。")}
             </p>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
+            <div className="mt-3 flex flex-wrap items-center gap-1.5 sm:gap-2">
               <Button
                 variant="secondary"
                 size="sm"
@@ -197,7 +197,7 @@ export default function NovelOverviewPage() {
                 {tr("编辑信息")}
               </Button>
               <Button
-                variant="ghost"
+                variant="secondary"
                 size="sm"
                 icon={<Download className="size-3.5" />}
                 onClick={() => downloadNovelExport(novel.id, { format: "md", scope: "book" })}
@@ -209,7 +209,7 @@ export default function NovelOverviewPage() {
               </Button>
               <Link
                 href={editorHref(novel.id, lastChapter?.chapter.id)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-accent/40 bg-accent-soft px-3 text-[12.5px] font-medium text-accent transition-colors hover:bg-accent-soft/70"
+                className="hidden h-8 items-center gap-1.5 rounded-md border border-accent/40 bg-accent-soft px-3 text-[12.5px] font-medium text-accent transition-colors hover:bg-accent-soft/70 sm:inline-flex"
               >
                 <Pencil className="size-3.5" aria-hidden />
                 {tr("打开编辑器")}
@@ -248,11 +248,14 @@ export default function NovelOverviewPage() {
           </Card>
         ) : null}
 
-        <ContinueWritingCard
-          editorHref={lastChapter ? editorHref(novelId, lastChapter.chapter.id) : editorBase}
-          lastChapter={lastChapter}
-          todayWords={todayWords}
-        />
+        {/* 窄屏隐藏：顶栏「继续写作」与 Tab「写作」已覆盖同一入口，避免中段重复大横幅 */}
+        <div className="hidden sm:block">
+          <ContinueWritingCard
+            editorHref={lastChapter ? editorHref(novelId, lastChapter.chapter.id) : editorBase}
+            lastChapter={lastChapter}
+            todayWords={todayWords}
+          />
+        </div>
 
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
           <div className="space-y-4">
@@ -263,7 +266,7 @@ export default function NovelOverviewPage() {
           <aside className="space-y-4">
             <QuickLinks novelId={novelId} />
 
-            <Card className="p-4">
+            <Card className="p-3.5 sm:p-4">
               <div className="flex items-center justify-between">
                 <h3 className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink">
                   <Target className="size-3.5 text-ink-3" aria-hidden />

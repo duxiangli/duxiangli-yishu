@@ -1,32 +1,77 @@
 "use client";
 
 import { useEffect } from "react";
-import { visualViewportKeyboardInset } from "./visual-viewport";
+import { bottomBarPadding, keyboardViewportState, topBarPadding } from "./viewport";
 
 /**
- * Publish the visual viewport / keyboard inset as CSS variables on the document
- * root. Custom properties inherit through shadow roots, so both the plugin and
- * the standalone shell can use `var(--yf-keyboard-inset, 0px)` for bottom
- * spacing without a React re-render on every keyboard animation frame.
+ * Read the real safe-area insets through a throwaway probe element.
+ * `env()` only exists in CSS, so the only way to get numbers in JS is to let the
+ * browser resolve it into computed padding.
+ */
+function readSafeAreaInsets(): { top: number; bottom: number } {
+  if (typeof document === "undefined") return { top: 0, bottom: 0 };
+  // Android WebView 不实现 env(safe-area-inset-*)，恒为 0；原生层（MainActivity）会注入真实值，优先采信。
+  const native = (globalThis as { __YF_NATIVE_INSETS__?: { top?: unknown; bottom?: unknown } }).__YF_NATIVE_INSETS__;
+  if (native && typeof native.top === "number" && typeof native.bottom === "number") {
+    return { top: Math.max(0, native.top), bottom: Math.max(0, native.bottom) };
+  }
+  const probe = document.createElement("div");
+  probe.setAttribute("aria-hidden", "true");
+  probe.style.cssText = [
+    "position:fixed",
+    "left:0",
+    "top:0",
+    "width:0",
+    "height:0",
+    "visibility:hidden",
+    "pointer-events:none",
+    "padding-top:env(safe-area-inset-top,0px)",
+    "padding-bottom:env(safe-area-inset-bottom,0px)",
+  ].join(";");
+  const host = document.body ?? document.documentElement;
+  host.appendChild(probe);
+  const style = window.getComputedStyle(probe);
+  const top = Number.parseFloat(style.paddingTop) || 0;
+  const bottom = Number.parseFloat(style.paddingBottom) || 0;
+  probe.remove();
+  return { top, bottom };
+}
+
+/**
+ * Publish the visual viewport / keyboard inset / safe-area insets as CSS variables
+ * on the document root. Custom properties inherit through shadow roots, so both the
+ * plugin and the standalone shell can use them for top/bottom spacing without a
+ * React re-render on every keyboard animation frame.
+ *
+ * Call exactly once, at the app root: the cleanup removes these properties, so two
+ * concurrent callers would delete each other's values.
  */
 export function useVisualViewportVars(): void {
   useEffect(() => {
     const viewport = window.visualViewport;
-    if (!viewport) return;
-    let frame = 0;
     const root = document.documentElement;
+    let safeArea = readSafeAreaInsets();
+    let frame = 0;
 
     const apply = () => {
       frame = 0;
-      const inset = visualViewportKeyboardInset({
+      const keyboard = keyboardViewportState({
         layoutHeight: window.innerHeight,
-        viewportHeight: viewport.height,
-        viewportOffsetTop: viewport.offsetTop,
+        viewportHeight: viewport?.height ?? window.innerHeight,
+        viewportOffsetTop: viewport?.offsetTop ?? 0,
       });
-      root.style.setProperty("--yf-vv-width", `${Math.round(viewport.width)}px`);
-      root.style.setProperty("--yf-vv-height", `${Math.round(viewport.height)}px`);
-      root.style.setProperty("--yf-vv-offset-top", `${Math.round(viewport.offsetTop)}px`);
-      root.style.setProperty("--yf-keyboard-inset", `${inset}px`);
+      root.style.setProperty("--yf-vv-width", `${Math.round(viewport?.width ?? window.innerWidth)}px`);
+      root.style.setProperty("--yf-vv-height", `${keyboard.visibleHeight}px`);
+      root.style.setProperty("--yf-vv-offset-top", `${keyboard.offsetTop}px`);
+      root.style.setProperty("--yf-keyboard-inset", `${keyboard.inset}px`);
+      root.style.setProperty("--yf-safe-top", `${safeArea.top}px`);
+      root.style.setProperty("--yf-safe-bottom", `${safeArea.bottom}px`);
+      // 统一留白原语：键盘弹起时安全区已被盖住，取最大值避免底部叠出双份空白。
+      root.style.setProperty("--yf-top-pad", `${topBarPadding({ safeAreaTop: safeArea.top })}px`);
+      root.style.setProperty(
+        "--yf-bottom-pad",
+        `${bottomBarPadding({ keyboardInset: keyboard.inset, safeAreaBottom: safeArea.bottom, base: 10 })}px`,
+      );
     };
 
     const schedule = () => {
@@ -34,19 +79,35 @@ export function useVisualViewportVars(): void {
       frame = window.requestAnimationFrame(apply);
     };
 
+    // 原生层注入新 insets 后重新取值并广播，转屏/刘海变化都能跟上。
+    const refreshInsets = () => {
+      safeArea = readSafeAreaInsets();
+      schedule();
+    };
+
     apply();
-    viewport.addEventListener("resize", schedule);
-    viewport.addEventListener("scroll", schedule);
+    viewport?.addEventListener("resize", schedule);
+    viewport?.addEventListener("scroll", schedule);
     window.addEventListener("orientationchange", schedule);
+    window.addEventListener("yf-native-insets", refreshInsets);
     return () => {
       if (frame) window.cancelAnimationFrame(frame);
-      viewport.removeEventListener("resize", schedule);
-      viewport.removeEventListener("scroll", schedule);
+      viewport?.removeEventListener("resize", schedule);
+      viewport?.removeEventListener("scroll", schedule);
       window.removeEventListener("orientationchange", schedule);
-      root.style.removeProperty("--yf-vv-width");
-      root.style.removeProperty("--yf-vv-height");
-      root.style.removeProperty("--yf-vv-offset-top");
-      root.style.removeProperty("--yf-keyboard-inset");
+      window.removeEventListener("yf-native-insets", refreshInsets);
+      for (const name of [
+        "--yf-vv-width",
+        "--yf-vv-height",
+        "--yf-vv-offset-top",
+        "--yf-keyboard-inset",
+        "--yf-safe-top",
+        "--yf-safe-bottom",
+        "--yf-top-pad",
+        "--yf-bottom-pad",
+      ]) {
+        root.style.removeProperty(name);
+      }
     };
   }, []);
 }

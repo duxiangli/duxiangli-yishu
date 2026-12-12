@@ -16,13 +16,15 @@ function errorMessage(cause: unknown, tr: Translate): string {
 
 function Metric({ label, value, hint, icon }: { label: string; value: string; hint: string; icon: React.ReactNode }) {
   return (
-    <Card className="min-w-0 p-3.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-[11px] text-ink-3">{label}</span>
-        <span className="flex size-6 shrink-0 items-center justify-center rounded-sm bg-accent-soft text-accent">{icon}</span>
+    <Card className="min-w-0 rounded-[12px] p-3 sm:rounded-[14px] sm:p-3.5">
+      <div className="flex items-center justify-between gap-2 sm:block">
+        <span className="flex min-w-0 items-center gap-1 sm:justify-between">
+          <span className="order-1 flex size-5 shrink-0 items-center justify-center rounded-sm bg-accent-soft text-accent sm:order-2 sm:size-6">{icon}</span>
+          <span className="order-2 truncate text-[10.5px] text-ink-3 sm:order-1 sm:text-[11px]">{label}</span>
+        </span>
+        <span className="shrink-0 font-serif text-[18px] leading-none text-ink sm:mt-2 sm:block sm:text-[22px]">{value}</span>
       </div>
-      <p className="mt-2 font-serif text-[22px] leading-none text-ink">{value}</p>
-      <p className="mt-2 truncate text-[10.5px] text-ink-3">{hint}</p>
+      <p className="mt-1.5 truncate text-[10px] text-ink-3 sm:mt-2 sm:text-[10.5px]">{hint}</p>
     </Card>
   );
 }
@@ -33,6 +35,10 @@ export function WritingStatsCard({ novelId, onStats }: { novelId: string; onStat
   const locale = getYanfieldLocale();
   const [days, setDays] = React.useState(14);
   const [exporting, setExporting] = React.useState<"json" | "csv" | null>(null);
+  // 窄屏默认折叠：首屏只留标题 + 今日/近7天摘要，把卷进度与最近章节顶上来
+  const [expanded, setExpanded] = React.useState(
+    () => typeof window === "undefined" || !window.matchMedia("(max-width: 639px)").matches,
+  );
   const api = useApi<NovelWritingStats>(`/api/novels/${encodeURIComponent(novelId)}/stats?days=${days}&locale=${locale}`);
   const stats = api.data;
   useDataChanged(api.refresh, ["chapters", "novels"]);
@@ -59,21 +65,44 @@ export function WritingStatsCard({ novelId, onStats }: { novelId: string; onStat
   const weeklyPoints: WritingTrendPoint[] = (stats?.weekly ?? []).map((point) => ({ key: point.start, label: `${point.start.slice(5)}–${point.end.slice(5)}`, value: point.words }));
 
   return (
-    <Card className="@container/stats min-w-0 space-y-4 p-4 sm:p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <Card className="@container/stats min-w-0 space-y-3 p-3.5 sm:space-y-4 sm:p-5">
+      <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 className="flex items-center gap-2 font-serif text-[17px] font-semibold text-ink"><BarChart3 className="size-4 text-accent" aria-hidden />{tr("写作统计")}</h2>
-          <p className="mt-1 text-[11px] leading-5 text-ink-3">{tr("按 UTC 日界统计正文保存后的净变化；旧数据不会伪造历史趋势。")}</p>
+          {expanded ? <p className="mt-1 text-[11px] leading-5 text-ink-3">{tr("按 UTC 日界统计正文保存后的净变化；旧数据不会伪造历史趋势。")}</p> : null}
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Segmented
-            value={String(days)}
-            onChange={(value) => setDays(Number(value))}
-            options={[{ value: "14", label: tr("14 天") }, { value: "30", label: tr("30 天") }]}
-          />
-          <Button size="sm" variant="ghost" icon={<RefreshCw className={cn("size-3.5", api.loading && "animate-spin")} />} disabled={api.loading} onClick={() => void api.refresh()}>{tr("刷新统计")}</Button>
-          <Button size="sm" variant="ghost" icon={<Download className="size-3.5" />} loading={exporting === "json"} disabled={exporting !== null || !stats || api.loading} onClick={() => void exportStats("json")}>JSON</Button>
-          <Button size="sm" variant="ghost" icon={<Download className="size-3.5" />} loading={exporting === "csv"} disabled={exporting !== null || !stats || api.loading} onClick={() => void exportStats("csv")}>CSV</Button>
+        <Button size="sm" variant="ghost" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
+          {expanded ? tr("收起") : tr("展开")}
+        </Button>
+      </div>
+      {!expanded ? (
+        stats ? (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-ink-2">
+            <span className="tabular-nums">{tr("今日字数")} <b className="font-serif text-[15px] font-semibold text-ink">{formatWords(stats.todayWords)}</b></span>
+            <span className="tabular-nums">{tr("近 7 天")} <b className="font-serif text-[15px] font-semibold text-ink">{formatWords(stats.weekWords)}</b></span>
+          </div>
+        ) : api.loading ? (
+          <Skeleton className="h-6 w-40" />
+        ) : null
+      ) : (
+        <>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        {/* 窄屏：分段器与刷新同行两端对齐，JSON/CSV 收进等宽两列，杜绝 CSV 单独掉行 */}
+        <div className="flex w-full flex-col gap-1.5 sm:w-auto sm:flex-row sm:items-center sm:gap-1.5">
+          <div className="flex items-center justify-between gap-1.5 sm:justify-start">
+            <Segmented
+              value={String(days)}
+              onChange={(value) => setDays(Number(value))}
+              options={[{ value: "14", label: tr("14 天") }, { value: "30", label: tr("30 天") }]}
+            />
+            <Button size="sm" variant="ghost" aria-label={tr("刷新统计")} icon={<RefreshCw className={cn("size-3.5", api.loading && "animate-spin")} />} disabled={api.loading} onClick={() => void api.refresh()}>
+              <span className="hidden sm:inline">{tr("刷新统计")}</span>
+            </Button>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5 sm:flex sm:items-center">
+            <Button size="sm" variant="ghost" className="justify-center" icon={<Download className="size-3.5" />} loading={exporting === "json"} disabled={exporting !== null || !stats || api.loading} onClick={() => void exportStats("json")}>JSON</Button>
+            <Button size="sm" variant="ghost" className="justify-center" icon={<Download className="size-3.5" />} loading={exporting === "csv"} disabled={exporting !== null || !stats || api.loading} onClick={() => void exportStats("csv")}>CSV</Button>
+          </div>
         </div>
       </div>
 
@@ -82,7 +111,7 @@ export function WritingStatsCard({ novelId, onStats }: { novelId: string; onStat
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><Skeleton className="h-28" /><Skeleton className="h-28" /><Skeleton className="h-28" /><Skeleton className="h-28" /></div>
       ) : stats ? (
         <>
-          <div className="grid grid-cols-2 gap-3 @min-[680px]/stats:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3 @min-[680px]/stats:grid-cols-4">
             <Metric label={tr("今日字数")} value={formatWords(stats.todayWords)} hint={tr("正文净增 {words} 字", { words: formatWords(stats.todayWords) })} icon={<TrendingUp className="size-3.5" aria-hidden />} />
             <Metric label={tr("近 7 天")} value={formatWords(stats.weekWords)} hint={tr("自然周合计")} icon={<BarChart3 className="size-3.5" aria-hidden />} />
             <Metric label={tr("近 30 天")} value={formatWords(stats.monthWords)} hint={tr("自然月窗口合计")} icon={<BarChart3 className="size-3.5" aria-hidden />} />
@@ -90,7 +119,7 @@ export function WritingStatsCard({ novelId, onStats }: { novelId: string; onStat
           </div>
 
           <div className="grid min-w-0 gap-4 @min-[980px]/stats:grid-cols-[minmax(0,1.55fr)_minmax(260px,0.75fr)]">
-            <section className="min-w-0 rounded-md border border-line bg-surface-2/40 p-3.5" aria-labelledby="writing-daily-title">
+            <section className="min-w-0 rounded-md border border-line bg-surface-2/40 p-3 sm:p-3.5" aria-labelledby="writing-daily-title">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 id="writing-daily-title" className="text-[12.5px] font-medium text-ink">{tr("每日写作趋势")}</h3>
                 <Badge tone="jade">{tr("有效写作 {count} 天", { count: stats.summary.activeDays })}</Badge>
@@ -98,7 +127,7 @@ export function WritingStatsCard({ novelId, onStats }: { novelId: string; onStat
               <WritingTrendChart points={dailyPoints} label={tr("最近 {days} 天每日写作趋势", { days })} className="mt-2" />
             </section>
 
-            <section className="min-w-0 space-y-3 rounded-md border border-line bg-surface-2/40 p-3.5" aria-labelledby="writing-goal-title">
+            <section className="min-w-0 space-y-3 rounded-md border border-line bg-surface-2/40 p-3 sm:p-3.5" aria-labelledby="writing-goal-title">
               <h3 id="writing-goal-title" className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink"><Target className="size-3.5 text-accent" aria-hidden />{tr("写作目标")}</h3>
               <div>
                 <div className="flex items-center justify-between gap-2 text-[11px]"><span className="text-ink-3">{tr("全书目标")}</span><span className="text-ink-2">{formatWords(stats.totalWords)} / {formatWords(stats.goal.targetWords)}</span></div>
@@ -117,11 +146,11 @@ export function WritingStatsCard({ novelId, onStats }: { novelId: string; onStat
           </div>
 
           <div className="grid min-w-0 gap-4 @min-[760px]/stats:grid-cols-2">
-            <section className="min-w-0 rounded-md border border-line bg-surface-2/40 p-3.5" aria-labelledby="writing-weekly-title">
+            <section className="min-w-0 rounded-md border border-line bg-surface-2/40 p-3 sm:p-3.5" aria-labelledby="writing-weekly-title">
               <h3 id="writing-weekly-title" className="text-[12.5px] font-medium text-ink">{tr("周趋势")}</h3>
               <WritingTrendChart points={weeklyPoints} label={tr("最近四周写作趋势")} className="mt-2" />
             </section>
-            <section className="min-w-0 space-y-3 rounded-md border border-line bg-surface-2/40 p-3.5" aria-labelledby="chapter-rhythm-title">
+            <section className="min-w-0 space-y-3 rounded-md border border-line bg-surface-2/40 p-3 sm:p-3.5" aria-labelledby="chapter-rhythm-title">
               <h3 id="chapter-rhythm-title" className="text-[12.5px] font-medium text-ink">{tr("章节节奏")}</h3>
               <div className="grid grid-cols-3 gap-2 text-center">
                 <div><p className="font-serif text-[18px] text-ink">{formatWords(stats.distribution.averageWords)}</p><p className="text-[10px] text-ink-3">{tr("平均章长")}</p></div>
@@ -136,6 +165,8 @@ export function WritingStatsCard({ novelId, onStats }: { novelId: string; onStat
           </div>
         </>
       ) : null}
+        </>
+      )}
     </Card>
   );
 }

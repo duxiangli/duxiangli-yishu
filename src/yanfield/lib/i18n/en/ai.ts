@@ -942,4 +942,9 @@ export const ai: Record<string, TranslateValue> = {
   "减法润色": "Subtractive Polish",
   "档案同步": "Archive Sync",
   "改后回检": "Self-Verify",
+
+  // 断线自动续接（lib/ai/agent/use-run-resume）
+  "已重新连接，正在同步云端进度…": "Reconnected. Syncing cloud progress…",
+  "云端进度已同步": "Cloud progress synced",
+  "云端进度同步失败": "Could not sync cloud progress",
 }

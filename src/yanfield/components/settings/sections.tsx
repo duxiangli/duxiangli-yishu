@@ -10,6 +10,7 @@ import { MemeDictSection } from "./MemeDictSection";
 import {
   BookOpen,
   Bot,
+  Cloud,
   Cpu,
   Database,
   Info,
@@ -21,11 +22,13 @@ import {
   TriangleAlert,
   Type,
 } from "lucide-react";
-import { Button, Spinner } from "@/components/ui/kit";
+import { Button, Spinner, useMounted } from "@/components/ui/kit";
 import { useT } from "@/lib/i18n";
+import { isDesktopApp } from "@/lib/app-mode";
 import type { AppSettings } from "@/lib/types";
 import { AboutSection } from "./AboutSection";
 import { AgentSection } from "./AgentSection";
+import { CloudSyncSection } from "./CloudSyncSection";
 import { AppearanceSection } from "./AppearanceSection";
 import { ContextSection } from "./ContextSection";
 import { DataSection } from "./DataSection";
@@ -44,6 +47,7 @@ export type SettingsSectionKey =
   | "editor"
   | "appearance"
   | "data"
+  | "cloudSync"
   | "memeDict"
   | "about";
 
@@ -54,14 +58,16 @@ export interface SettingsSectionMeta {
   /** 独立版（无 DSH 宿主）时优先使用的描述。 */
   standaloneDescription?: string;
   icon: React.ReactNode;
+  /** 桌面端专属分区：纯浏览器环境下整块隐藏。 */
+  desktopOnly?: boolean;
 }
 
 export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
   {
     key: "providers",
     label: "模型服务",
-    description: "DSH 模型路由与 DeepSeek API",
-    standaloneDescription: "DeepSeek API 与本地模型",
+    description: "混合模型连接与多平台模型档位",
+    standaloneDescription: "多平台模型档位与本地推理服务",
     icon: <Cpu className="size-3.5" aria-hidden />,
   },
   {
@@ -113,6 +119,13 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     icon: <Database className="size-3.5" aria-hidden />,
   },
   {
+    key: "cloudSync",
+    label: "云端同步与手机端",
+    description: "本地/云端双模式切换、镜像冷备与手机配对",
+    icon: <Cloud className="size-3.5" aria-hidden />,
+    desktopOnly: true,
+  },
+  {
     key: "about",
     label: "关于",
     description: "版本、许可证与致谢",
@@ -122,6 +135,18 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
 
 export function isSettingsSectionKey(value: string): value is SettingsSectionKey {
   return SETTINGS_SECTIONS.some((section) => section.key === value);
+}
+
+/**
+ * 实际展示的分区列表：桌面专属分区在纯浏览器环境下温和隐藏。
+ * 用 useMounted 门控，保证服务端与客户端首帧一致，不产生水合差异。
+ */
+export function useVisibleSettingsSections(): SettingsSectionMeta[] {
+  const mounted = useMounted();
+  return React.useMemo(
+    () => SETTINGS_SECTIONS.filter((section) => !section.desktopOnly || (mounted && isDesktopApp())),
+    [mounted],
+  );
 }
 
 /** 渲染当前设置分区；整页与悬浮窗共用。 */
@@ -169,6 +194,8 @@ export function SettingsSectionContent({
       );
     case "data":
       return <DataSection saveSettings={saveSettings} />;
+    case "cloudSync":
+      return <CloudSyncSection />;
     case "about":
       return <AboutSection />;
     default:

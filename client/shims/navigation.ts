@@ -88,3 +88,17 @@ export function useRouter() {
 export function redirect(url: string): void {
   navigate(url, "replace")
 }
+
+/** 应用内路由是否还能后退（安卓返回键用它判断是否已在根页面）。 */
+export function canGoBack(): boolean {
+  return history.length > 1
+}
+
+/** 模块级后退；已在根页面时返回 false。 */
+export function goBack(): boolean {
+  if (history.length <= 1) return false
+  history.pop()
+  current = history[history.length - 1] || "/library"
+  notify()
+  return true
+}

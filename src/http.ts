@@ -57,9 +57,11 @@ const compiled: CompiledRoute[] = routes
 
 function rejection(ctx: { get?: (name: string) => unknown }, req: NodeRequest): number | null {
   try {
-    const connection = ctx.get?.("connection") as { requestRejection?: (input: { headers: NodeRequest["headers"] }) => number | null | undefined } | undefined
+    const connection = ctx.get?.("connection") as {
+      requestRejection?: (input: { headers: NodeRequest["headers"]; url?: string; method?: string }) => number | null | undefined
+    } | undefined
     if (!connection || typeof connection.requestRejection !== "function") return 403
-    const status = connection.requestRejection({ headers: req.headers })
+    const status = connection.requestRejection({ headers: req.headers, url: req.url, method: req.method })
     return status ? status : null
   } catch {
     return 403

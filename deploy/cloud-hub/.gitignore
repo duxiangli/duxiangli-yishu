@@ -1,0 +1,6 @@
+# 飞牛 fnOS 部署：本地生成，绝不可入库
+.env
+data/
+*.db
+*.db-wal
+*.db-shm

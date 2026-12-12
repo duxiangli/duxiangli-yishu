@@ -9,6 +9,16 @@ import type { CodexItem, CodexTurn } from "@/lib/ai/codex";
 import type { AiChatRequest, AiStreamEvent, AiTaskRequest, CompareRequest, CompareStreamEvent } from "@/lib/types";
 import { getYanfieldLocale, t } from "@/lib/i18n/core";
 import { isTerminalClientEvent } from "@/lib/ai/stream-protocol";
+import { hubFetch, isMobileShell, resolveApiUrl } from "@/lib/mobile/hub-connection";
+import {
+  cacheReadResponse,
+  classifyReadCacheUrl,
+  isNetworkFailure,
+  noteCacheFallback,
+  noteLiveFetch,
+  readCachedResponse,
+} from "@/lib/mobile/read-cache";
+import { notifyAuthRequired } from "@/lib/auth/unauthorized";
 
 export class ApiError extends Error {
   status: number;
@@ -24,9 +34,7 @@ export class ApiError extends Error {
 
 /** 插件把接口挂在 Harness 的 /yanfield 前缀下。独立砚田仍是 /api。 */
 export function apiUrl(url: string): string {
-  if (url.startsWith("/yanfield/") || url === "/yanfield") return url;
-  if (url.startsWith("/api/") || url === "/api") return `/yanfield${url}`;
-  return url;
+  return resolveApiUrl(url);
 }
 
 export async function parseResponse<T>(res: Response): Promise<T> {
@@ -57,8 +65,28 @@ export async function parseResponse<T>(res: Response): Promise<T> {
 }
 
 export async function apiGet<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(apiUrl(url), { ...init, headers: { ...(init?.headers ?? {}) }, cache: "no-store" });
-  return parseResponse<T>(res);
+  // 移动壳：书架 / 目录 / 正文三类只读 GET 自动镜像；断网时回退本地缓存，避免空书架报错。
+  const cacheTarget = isMobileShell() ? classifyReadCacheUrl(url) : null;
+  try {
+    const res = await hubFetch(url, { ...init, headers: { ...(init?.headers ?? {}) }, cache: "no-store" });
+    // 会话 Cookie 过期或服务端轮换了访问令牌：广播给解锁门禁接管，而不是让页面静默卡死。
+    if (res.status === 401) notifyAuthRequired(url);
+    const data = await parseResponse<T>(res);
+    if (cacheTarget) {
+      void cacheReadResponse(cacheTarget.kind, cacheTarget.id, data);
+      noteLiveFetch();
+    }
+    return data;
+  } catch (error) {
+    if (cacheTarget && isNetworkFailure(error)) {
+      const cached = await readCachedResponse<T>(cacheTarget.kind, cacheTarget.id);
+      if (cached !== null) {
+        noteCacheFallback();
+        return cached;
+      }
+    }
+    throw error;
+  }
 }
 
 export async function apiSend<T>(
@@ -67,12 +95,13 @@ export async function apiSend<T>(
   body?: unknown,
   init?: RequestInit,
 ): Promise<T> {
-  const res = await fetch(apiUrl(url), {
+  const res = await hubFetch(url, {
     ...init,
     method,
     headers: { ...(init?.headers ?? {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  if (res.status === 401) notifyAuthRequired(url);
   return parseResponse<T>(res);
 }
 
@@ -148,6 +177,8 @@ export interface StreamHandlers<T = AiStreamEvent> {
 
 async function consumeSse<T = AiStreamEvent>(res: Response, handlers: StreamHandlers<T>): Promise<void> {
   if (!res.ok) {
+    // 流式接口全部受鉴权保护（登录 / 状态等公开路径不走 SSE），401 一律交给解锁门禁。
+    if (res.status === 401) notifyAuthRequired(res.url || "/api/ai/stream");
     let message = t("AI 请求失败（{status}）", { status: res.status });
     try {
       const data = (await res.json()) as { error?: string };
@@ -215,7 +246,7 @@ async function consumeSse<T = AiStreamEvent>(res: Response, handlers: StreamHand
 }
 
 export function streamAiChat(req: AiChatRequest, handlers: StreamHandlers): Promise<void> {
-  return fetch(apiUrl("/api/ai/chat"), {
+  return hubFetch("/api/ai/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...req, locale: getYanfieldLocale() }),
@@ -224,7 +255,7 @@ export function streamAiChat(req: AiChatRequest, handlers: StreamHandlers): Prom
 }
 
 export function streamAiAgent(req: import("@/lib/ai/agent/types").AgentRequest, handlers: StreamHandlers): Promise<void> {
-  return fetch(apiUrl("/api/ai/agent"), {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ ...req, locale: getYanfieldLocale() }),signal:handlers.signal}).then(res=>consumeSse(res,handlers));
+  return hubFetch("/api/ai/agent", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ ...req, locale: getYanfieldLocale() }),signal:handlers.signal}).then(res=>consumeSse(res,handlers));
 }
 
 export function cancelStyleArenaLane(runId: string, laneId: string, init?: RequestInit): Promise<{ ok: true }> {
@@ -232,26 +263,26 @@ export function cancelStyleArenaLane(runId: string, laneId: string, init?: Reque
 }
 
 export function streamStyleArena(req: { novelId: string; chapterId?: string | null; prompt: string; styles: Array<{ id: string; label: string; instructions: string }>; locale?: "zh" | "en" }, handlers: StreamHandlers<import("@/lib/types").StyleArenaStreamEvent>): Promise<void> {
-  return fetch(apiUrl("/api/ai/style-arena"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req), signal: handlers.signal }).then((res) => consumeSse(res, handlers));
+  return hubFetch("/api/ai/style-arena", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req), signal: handlers.signal }).then((res) => consumeSse(res, handlers));
 }
 
 export function streamSandbox(req: { novelId: string; sandboxId: string; mode: "model" | "roundtable"; locale?: "zh" | "en"; expectedUpdatedAt?: string; roles?: string[] }, handlers: StreamHandlers<import("@/lib/types").SandboxStreamEvent>): Promise<void> {
-  return fetch(apiUrl(`/api/sandboxes/${encodeURIComponent(req.sandboxId)}/generate`), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req), signal: handlers.signal }).then((res) => consumeSse(res, handlers));
+  return hubFetch(`/api/sandboxes/${encodeURIComponent(req.sandboxId)}/generate`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req), signal: handlers.signal }).then((res) => consumeSse(res, handlers));
 }
 
 export function streamAiAudit(req: import("@/lib/types").AiAuditRequest, handlers: StreamHandlers<import("@/lib/types").AiAuditStreamEvent>): Promise<void> {
-  return fetch(apiUrl("/api/ai/audit"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req), signal: handlers.signal }).then((res) => consumeSse(res, handlers));
+  return hubFetch("/api/ai/audit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req), signal: handlers.signal }).then((res) => consumeSse(res, handlers));
 }
 
 export function streamAiCompare(req: CompareRequest, handlers: StreamHandlers<CompareStreamEvent>): Promise<void> {
-  return fetch(apiUrl("/api/ai/compare"), {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ ...req, locale: getYanfieldLocale() }),signal:handlers.signal}).then(res=>consumeSse(res,handlers));
+  return hubFetch("/api/ai/compare", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({ ...req, locale: getYanfieldLocale() }),signal:handlers.signal}).then(res=>consumeSse(res,handlers));
 }
 
 export function streamAiCodex(
   req: { novelId: string; message: string; history?: CodexTurn[]; draft?: CodexItem[]; contextText?: string },
   handlers: StreamHandlers,
 ): Promise<void> {
-  return fetch(apiUrl("/api/ai/codex"), {
+  return hubFetch("/api/ai/codex", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(req),
@@ -260,7 +291,7 @@ export function streamAiCodex(
 }
 
 export function streamAiTask(req: AiTaskRequest, handlers: StreamHandlers): Promise<void> {
-  return fetch(apiUrl("/api/ai/task"), {
+  return hubFetch("/api/ai/task", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...req, locale: getYanfieldLocale() }),

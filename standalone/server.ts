@@ -1,17 +1,24 @@
 /**
- * Yanfield standalone local server (M0).
+ * Yanfield standalone local server (M0) + 24 小时云端中枢入口。
  *
- * Runs the same route table as the DSH plugin, but on a private loopback
- * HTTP server with a local auth adapter instead of Harness session auth.
- * The browser half is served as static files; API stays under /yanfield so
- * the shared client API layer needs no changes.
+ * Runs the same route table as the DSH plugin, but on a private HTTP server
+ * with a local auth adapter instead of Harness session auth. The browser half
+ * is served as static files; API stays under /yanfield so the shared client
+ * API layer needs no changes.
  *
  * Model access: no Harness bridge is installed, so /api/providers/harness
  * reports no routes and the direct DeepSeek / demo providers are used.
  *
  * CLI: node dist/standalone/server.mjs
- *   YANFIELD_PORT      port to listen on (default 4780, 0 = ephemeral)
- *   YANFIELD_DB_PATH   database file (default: system user data directory)
+ *   YANFIELD_HOST            bind address (default 127.0.0.1)
+ *   YANFIELD_PORT            port to listen on (default 4780, 0 = ephemeral)
+ *   YANFIELD_ACCESS_TOKEN    remote access token (>= 16 chars, required off-loopback)
+ *   YANFIELD_CORS_ORIGINS    comma separated CORS allowlist
+ *   YANFIELD_TRUST_PROXY     trust X-Forwarded-* from a reverse proxy
+ *   YANFIELD_DB_PATH         database file (default: system user data directory)
+ *
+ * 本机回环且未设置访问令牌时保持原有免登录兼容（每次启动生成一次性会话令牌）。
+ * 对外监听必须配置访问令牌，否则 Fail-Closed 拒绝启动。
  *
  * The desktop shell imports startLocalServer() and runs it in-process.
  */
@@ -26,6 +33,13 @@ import { reconcileInterruptedRuns } from "../src/yanfield/lib/db/runtime-reconci
 import { startBackupScheduler } from "../src/yanfield/lib/backup-schedule"
 import { reconcileRecoveryJournals } from "../src/yanfield/lib/backup/recovery-reconcile"
 import { mcpManager } from "../src/yanfield/lib/mcp/manager"
+import {
+  CLIENT_IP_HEADER,
+  assertFailClosed,
+  initAuthGuard,
+  readAuthConfig,
+  type AuthGuard,
+} from "../src/yanfield/lib/server/auth"
 
 const PREFIX = "/yanfield"
 const SESSION_COOKIE = "yf_session"
@@ -36,7 +50,12 @@ const STATIC_FILES: Record<string, { file: string; type: string }> = {
   "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
   "/theme-init.js": { file: "theme-init.js", type: "text/javascript; charset=utf-8" },
   "/icon.svg": { file: "icon.svg", type: "image/svg+xml" },
+  "/cloud-fallback.html": { file: "cloud-fallback.html", type: "text/html; charset=utf-8" },
+  "/cloud-fallback.js": { file: "cloud-fallback.js", type: "text/javascript; charset=utf-8" },
 }
+
+/** 桌面壳专用的云端不可达兜底页：只在本机回环模式提供，云端部署一律 404。 */
+const FALLBACK_PATHS = new Set(["/cloud-fallback.html", "/cloud-fallback.js"])
 
 function headerValue(headers: Record<string, string | string[] | undefined>, name: string): string {
   const raw = headers[name]
@@ -121,6 +140,32 @@ function createLocalConnection(port: () => number, sessionToken: string) {
   }
 }
 
+/**
+ * 云端中枢鉴权适配器：访问令牌（Bearer / 签名 Cookie）+ 公开路径放行 + CORS 白名单。
+ * 鉴权强度由 lib/server/auth.ts 的 Fail-Closed 门禁保证，这里不再限制回环 Host。
+ */
+function createCloudConnection(guard: AuthGuard) {
+  return {
+    requestRejection({
+      headers,
+      url,
+    }: {
+      headers: Record<string, string | string[] | undefined>
+      url?: string
+    }): number | null {
+      return guard.authorize({ headers, pathname: url ?? "" })
+    },
+  }
+}
+
+function resolveClientIp(req: http.IncomingMessage, trustProxy: boolean): string {
+  if (trustProxy) {
+    const forwarded = headerValue(req.headers, "x-forwarded-for").split(",")[0]?.trim()
+    if (forwarded) return forwarded
+  }
+  return req.socket?.remoteAddress ?? "unknown"
+}
+
 function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, staticDir: string, entry: { file: string; type: string }): void {
   let body: Buffer
   try {
@@ -150,6 +195,11 @@ export interface LocalServerOptions {
   announce?: boolean
   /** Optional explicit per-run session token. */
   authToken?: string
+  /**
+   * 是否启用云端中枢鉴权；缺省按环境变量判定。
+   * 桌面壳固定传 false：始终本机回环免登，忽略 YANFIELD_HOST / YANFIELD_ACCESS_TOKEN。
+   */
+  cloud?: boolean
 }
 
 export interface LocalServerHandle {
@@ -161,11 +211,19 @@ export interface LocalServerHandle {
 }
 
 export async function startLocalServer(options: LocalServerOptions = {}): Promise<LocalServerHandle> {
-  const requestedPort = options.port ?? 4780
+  const envConfig = readAuthConfig()
+  // 桌面壳显式传 cloud: false 时固定走本机回环免登路径，避免令牌模式让桌面窗口拿不到会话令牌。
+  const config = options.cloud === false ? { ...envConfig, host: "127.0.0.1", accessToken: "" } : envConfig
+  // Fail-Closed：对外监听必须先过门禁，拒绝启动时连数据库都不会打开。
+  assertFailClosed(config)
+  const guard = initAuthGuard(config)
+  const cloudMode = guard.authRequired
+
+  const requestedPort = options.port ?? config.port
   const staticDir = options.staticDir ?? path.dirname(fileURLToPath(import.meta.url))
   const sessionToken = options.authToken?.trim() || process.env.YANFIELD_LOCAL_TOKEN?.trim() || randomBytes(32).toString("hex")
   let actualPort = requestedPort
-  const connection = createLocalConnection(() => actualPort, sessionToken)
+  const connection = cloudMode ? createCloudConnection(guard) : createLocalConnection(() => actualPort, sessionToken)
   const ctx = { get: (name: string) => (name === "connection" ? connection : undefined) }
 
   await ensureReady()
@@ -174,13 +232,39 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
 
   const server = http.createServer((req, res) => {
     const parsedHost = parseHost(headerValue(req.headers, "host"))
-    if (!parsedHost || (parsedHost.port && parsedHost.port !== String(actualPort))) {
+    if (!cloudMode && (!parsedHost || (parsedHost.port && parsedHost.port !== String(actualPort)))) {
       res.statusCode = 403
       applySecurityHeaders(res, false)
       res.setHeader("content-type", "application/json; charset=utf-8")
       res.end(JSON.stringify({ error: "拒绝非本机回环 Host 访问" }))
       return
     }
+
+    // 客户端 IP 由服务端覆盖写入，限频与审计不可被请求头伪造。
+    req.headers[CLIENT_IP_HEADER] = resolveClientIp(req, config.trustProxy)
+
+    const origin = headerValue(req.headers, "origin").trim()
+    if (cloudMode && origin) {
+      const cors = guard.corsHeaders(origin)
+      if (cors) for (const [key, value] of Object.entries(cors)) res.setHeader(key, value)
+    }
+    if (cloudMode && req.method === "OPTIONS") {
+      const cors = origin ? guard.corsHeaders(origin) : null
+      if (!cors) {
+        res.statusCode = 403
+        applySecurityHeaders(res, false)
+        res.setHeader("content-type", "application/json; charset=utf-8")
+        res.end(JSON.stringify({ error: "跨域来源不在白名单内" }))
+        return
+      }
+      res.statusCode = 204
+      res.setHeader("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS")
+      res.setHeader("access-control-allow-headers", "authorization, content-type, x-yanfield-token")
+      res.setHeader("access-control-max-age", "600")
+      res.end()
+      return
+    }
+
     const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1")
     const pathname = parsedUrl.pathname
     if (pathname.startsWith(PREFIX)) {
@@ -188,8 +272,26 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
       return
     }
     const entry = STATIC_FILES[pathname]
+    if (entry && FALLBACK_PATHS.has(pathname) && (req.method === "GET" || req.method === "HEAD")) {
+      if (cloudMode) {
+        res.statusCode = 404
+        applySecurityHeaders(res, false)
+        res.setHeader("content-type", "application/json; charset=utf-8")
+        res.end(JSON.stringify({ error: "接口不存在" }))
+        return
+      }
+      if (!tokensMatch(extractToken(req.headers), sessionToken)) {
+        res.statusCode = 401
+        applySecurityHeaders(res, false)
+        res.setHeader("content-type", "application/json; charset=utf-8")
+        res.end(JSON.stringify({ error: "需要本地会话令牌" }))
+        return
+      }
+      serveStatic(req, res, staticDir, entry)
+      return
+    }
     if (entry && (req.method === "GET" || req.method === "HEAD")) {
-      if (pathname === "/" || pathname === "/index.html") {
+      if (!cloudMode && (pathname === "/" || pathname === "/index.html")) {
         const queryToken = parsedUrl.searchParams.get("token") ?? ""
         if (req.method === "GET" && tokensMatch(queryToken, sessionToken)) {
           res.statusCode = 302
@@ -235,24 +337,28 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
     }
     server.once("error", onError)
     server.once("listening", onListening)
-    server.listen(requestedPort, "127.0.0.1")
+    server.listen(requestedPort, config.host)
   })
 
   const address = server.address()
   actualPort = typeof address === "object" && address ? address.port : requestedPort
   const stopBackupScheduler = startBackupScheduler()
-  const url = `http://127.0.0.1:${actualPort}`
-  const authUrl = `${url}/?token=${sessionToken}`
+  const url = `http://${config.host}:${actualPort}`
+  const authUrl = cloudMode ? url : `${url}/?token=${sessionToken}`
   if (options.announce !== false) {
     // Machine-readable line for scripts; no absolute user paths in logs.
-    console.log(JSON.stringify({ event: "yanfield-standalone-ready", url, authUrl, token: sessionToken }))
-    console.log(`[yanfield] 砚田独立版已启动：${authUrl}（数据目录见「设置 → 数据」）`)
+    console.log(JSON.stringify({ event: "yanfield-standalone-ready", url, authUrl, token: cloudMode ? "" : sessionToken }))
+    console.log(
+      cloudMode
+        ? `[yanfield] 砚田云端中枢已启动：${url}（已启用访问令牌鉴权，请先调用 ${PREFIX}/api/auth/login 换取会话 Cookie）`
+        : `[yanfield] 砚田独立版已启动：${authUrl}（数据目录见「设置 → 数据」）`,
+    )
   }
 
   return {
     url,
     authUrl,
-    token: sessionToken,
+    token: cloudMode ? "" : sessionToken,
     port: actualPort,
     close: async () => {
       stopBackupScheduler()

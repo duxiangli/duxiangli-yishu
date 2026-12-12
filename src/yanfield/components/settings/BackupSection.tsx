@@ -4,7 +4,8 @@ import * as React from "react"
 import { Download, HardDriveDownload, Upload } from "lucide-react"
 import { Button, Card, ConfirmDialog, Dialog, Input, useToast } from "@/components/ui/kit"
 import { useEditorSaveGuard } from "@/lib/editor/navigation"
-import { apiUrl, notifyBackupRestored, notifyDataChanged, parseResponse } from "@/lib/client/api"
+import { notifyBackupRestored, notifyDataChanged, parseResponse } from "@/lib/client/api"
+import { hubFetch } from "@/lib/mobile/hub-connection"
 import { setWorkspaceRevision } from "@/lib/client/workspace-revision"
 import { useLocale, useT } from "@/lib/i18n"
 import { BACKUP_EXTENSION, MAX_BACKUP_FILE, type BackupImportResult, type BackupPreview } from "@/lib/backup-format"
@@ -140,7 +141,7 @@ export function BackupSection({ novels, saveSettings, refresh }: BackupSectionPr
       } catch {
         /* The browser can disable local preferences. The database is still backed up. */
       }
-      const response = await fetch(apiUrl("/api/backup/export"), {
+      const response = await hubFetch("/api/backup/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ scope, novelIds: selected, password: scope === "all" && includeKeys ? password : "", includeKeys: scope === "all" && includeKeys, preferences }),
@@ -167,7 +168,7 @@ export function BackupSection({ novels, saveSettings, refresh }: BackupSectionPr
       form.set("password", password)
       if (preview && mode !== "preview") form.set("fingerprint", preview.fingerprint)
       if (mode === "copy") selected.forEach(id => form.append("novelId", id))
-      const response = await fetch(apiUrl("/api/backup/import"), { method: "POST", headers: { "X-Yanfield-Backup": "1" }, body: form })
+      const response = await hubFetch("/api/backup/import", { method: "POST", headers: { "X-Yanfield-Backup": "1" }, body: form })
       if (mode === "preview") {
         const result = await parseResponse<BackupPreview>(response)
         setPreview(result)

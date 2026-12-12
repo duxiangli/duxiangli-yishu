@@ -29,6 +29,7 @@ import { exportUi } from "./en/export"
 import { statsUi } from "./en/stats"
 import { memes } from "./en/memes"
 import { importUi } from "./en/import"
+import { mobile } from "./en/mobile"
 
 export const en: Record<string, TranslateValue> = {
   ...common,
@@ -50,4 +51,5 @@ export const en: Record<string, TranslateValue> = {
   ...statsUi,
   ...memes,
   ...importUi,
+  ...mobile,
 }

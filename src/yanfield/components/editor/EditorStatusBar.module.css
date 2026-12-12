@@ -1,8 +1,15 @@
 .bar {
   container-type: inline-size;
-  height: calc(36px + env(safe-area-inset-bottom, 0px));
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  height: calc(36px + max(10px, var(--yf-bottom-pad, env(safe-area-inset-bottom, 0px))));
+  padding-bottom: max(10px, var(--yf-bottom-pad, env(safe-area-inset-bottom, 0px)));
   flex-shrink: 0;
+}
+/* 窄屏：状态条本身抬高到 40px，再叠手势条留白，避免紧压底部小白条 */
+@media (max-width: 639px) {
+  .bar {
+    height: calc(40px + max(10px, var(--yf-bottom-pad, env(safe-area-inset-bottom, 0px))));
+  }
+  .content { padding: 0 10px; gap: 6px; }
 }
 .content {
   display: flex;

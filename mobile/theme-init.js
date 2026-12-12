@@ -1,0 +1,1 @@
+(function(){try{var m=localStorage.getItem("yanfield:theme")||"light";var d=window.matchMedia("(prefers-color-scheme: dark)").matches;var t=m==="system"?(d?"dark":"light"):m;document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t;}catch(e){}})();

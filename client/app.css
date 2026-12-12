@@ -144,3 +144,31 @@
 .yf-app ::placeholder {
   color: var(--ink-3);
 }
+
+/* ── 移动窄屏（< 640px）专项：安全区、滚动条与编辑器版心 ─────────────── */
+/* 格式工具栏单行横向滚动：隐藏原生滚动条，避免再占一行高度 */
+.yf-scroll-x {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  overscroll-behavior-x: contain;
+}
+.yf-scroll-x::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+@media (max-width: 639px) {
+  /* WebView 的桌面风格粗滚动条在 384~412px 宽度上非常突兀，窄屏一律隐藏 */
+  .yf-app *::-webkit-scrollbar,
+  .yf-portal *::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+  }
+  /* 编辑器正文版心：左右固定 16px、顶部收窄，384~412px 下每行约 20~22 字 */
+  .yf-editor-page {
+    padding-left: 16px !important;
+    padding-right: 16px !important;
+    padding-top: 12px !important;
+  }
+}

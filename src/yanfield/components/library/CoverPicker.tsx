@@ -18,7 +18,7 @@ export function CoverPicker({ value, onChange }: { value: string; onChange: (cov
   return (
     <fieldset className="min-w-0">
       <legend className="mb-1.5 text-[13px] font-medium text-ink-2">{tr("封面底色")}</legend>
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex flex-wrap gap-1 sm:gap-1.5">
         {Object.entries(COVER_STYLES).map(([key, style]) => {
           const selected = presetKey === key;
           return (
@@ -30,7 +30,7 @@ export function CoverPicker({ value, onChange }: { value: string; onChange: (cov
               title={tr(style.label)}
               onClick={() => onChange(key)}
               className={cn(
-                "h-9 w-11 rounded-md border border-black/10 shadow-xs transition-transform duration-150 hover:scale-105",
+                "h-7 w-8 rounded-md border border-black/10 shadow-xs transition-transform duration-150 hover:scale-105 sm:h-9 sm:w-11",
                 selected && "ring-2 ring-accent ring-offset-2 ring-offset-surface",
               )}
               style={{ backgroundImage: `linear-gradient(145deg, ${style.from}, ${style.to})` }}
@@ -38,7 +38,7 @@ export function CoverPicker({ value, onChange }: { value: string; onChange: (cov
           );
         })}
       </div>
-      <div className="mt-2.5 flex flex-wrap items-center gap-3 text-[12px] text-ink-3">
+      <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px] text-ink-3 sm:mt-2.5 sm:gap-3">
         <span>{tr("自定义")}</span>
         <label className="inline-flex items-center gap-1.5">
           {tr("起始")}

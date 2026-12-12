@@ -19,9 +19,9 @@ import { yanfieldPortal } from "@/lib/ui/portal";
 import { useYanfieldPanelBounds } from "@/lib/ui/hooks";
 import { useOverlayMotion } from "@/lib/ui/overlay-motion";
 import {
-  SETTINGS_SECTIONS,
   SettingsSaveStatus,
   SettingsSectionContent,
+  useVisibleSettingsSections,
   type SettingsSectionKey,
 } from "./sections";
 import { useSettingsEditor } from "./useSettingsEditor";
@@ -42,6 +42,7 @@ export function SettingsDialog({ open, onClose, section, context }: SettingsDial
   const settingsApi = useApi<AppSettings>("/api/settings");
   const editor = useSettingsEditor(settingsApi.data, (value) => settingsApi.setData(value));
   const [active, setActive] = React.useState<SettingsSectionKey>("providers");
+  const sections = useVisibleSettingsSections();
   const bounds = useYanfieldPanelBounds(open);
   const dialogRef = React.useRef<HTMLDivElement>(null);
   const contentRef = React.useRef<HTMLDivElement>(null);
@@ -107,7 +108,7 @@ export function SettingsDialog({ open, onClose, section, context }: SettingsDial
             {/* 桌面端左侧分区导航 */}
             <aside className="scroll-thin hidden w-48 shrink-0 overflow-y-auto border-r border-line p-2.5 @min-[720px]/settings:block">
               <nav className="space-y-0.5" aria-label={tr("设置分区")}>
-                {SETTINGS_SECTIONS.map((item) => (
+                {sections.map((item) => (
                   <button
                     key={item.key}
                     type="button"
@@ -135,12 +136,12 @@ export function SettingsDialog({ open, onClose, section, context }: SettingsDial
                 aria-label={tr("设置分区")}
                 value={active}
                 onChange={(event) => {
-                  const section = SETTINGS_SECTIONS.find((item) => item.key === event.target.value);
+                  const section = sections.find((item) => item.key === event.target.value);
                   if (section) setActive(section.key);
                 }}
                 className="w-full rounded-md border border-line bg-surface px-2.5 py-1.5 text-[12px] text-ink focus-visible:outline-accent"
               >
-                {SETTINGS_SECTIONS.map((item) => <option key={item.key} value={item.key}>{tr(item.label)}</option>)}
+                {sections.map((item) => <option key={item.key} value={item.key}>{tr(item.label)}</option>)}
               </select>
             </div>
 

@@ -1,0 +1,21 @@
+# 构建上下文最小化 + 防泄漏：本地 .env（含访问令牌）、数据库与构建产物绝不进镜像层。
+#
+# 注意：以 / 开头表示「仅仓库根目录」，不带 / 的写法会匹配任意层级同名目录——
+# 例如写 `mobile` 会连 src/yanfield/lib/mobile/ 一起排除，导致 esbuild 找不到 @/lib/mobile/* 模块；
+# 因此这里只排除根级的 /mobile（Capacitor 安卓壳工程）。
+**/.env
+**/.env.*
+deploy/cloud-hub/data
+**/backups
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/node_modules
+/dist
+/release
+/site-dist
+/mobile
+.git
+.scratch-*
+.tmp-test
+.acl-recovery

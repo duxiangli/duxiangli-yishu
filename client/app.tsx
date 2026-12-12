@@ -13,6 +13,8 @@ import { SetupWizard } from "@/components/setup/SetupWizard"
 import { LegacyCredentialNotice } from "@/components/settings/LegacyCredentialNotice"
 import { SparkInboxHost } from "@/components/spark/SparkInboxHost"
 import { isStandaloneApp } from "@/lib/app-mode"
+import { CloudSessionProvider } from "@/components/auth/CloudUnlockGate"
+import { useVisualViewportVars } from "@/lib/ui/use-visual-viewport-vars"
 import { EditorWorkbench } from "@/components/editor/EditorWorkbench"
 import LibraryPage from "@/app/library/page"
 import SettingsPage from "@/app/settings/page"
@@ -64,6 +66,8 @@ function SetupGate() {
 
 export function YanfieldApp() {
   const [restoreVersion, setRestoreVersion] = useState(0)
+  // 全局只挂一次：键盘弹起高度与安全区留白对书架、设置、编辑器与门禁页同时生效。
+  useVisualViewportVars()
   useEffect(() => {
     const refreshAfterRestore = () => {
       clearSessions()
@@ -95,17 +99,19 @@ export function YanfieldApp() {
 
   return (
     <ToastProvider>
-      <EditorSaveGuardProvider key={restoreVersion}>
-        <WorkspaceRevisionSync />
-        <SetupGate />
-        <SparkInboxHost />
-        <InterfaceMotion />
-        <LegacyCredentialNotice />
-        <div className="yf-content">
-          <DeskPages />
-        </div>
-        <SettingsDialogHost />
-      </EditorSaveGuardProvider>
+      <CloudSessionProvider>
+        <EditorSaveGuardProvider key={restoreVersion}>
+          <WorkspaceRevisionSync />
+          <SetupGate />
+          <SparkInboxHost />
+          <InterfaceMotion />
+          <LegacyCredentialNotice />
+          <div className="yf-content">
+            <DeskPages />
+          </div>
+          <SettingsDialogHost />
+        </EditorSaveGuardProvider>
+      </CloudSessionProvider>
     </ToastProvider>
   )
 }

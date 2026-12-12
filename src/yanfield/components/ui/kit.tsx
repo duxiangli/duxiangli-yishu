@@ -14,6 +14,7 @@ import { useOnClickOutside, useYanfieldPanelBounds } from "@/lib/ui/hooks";
 import { useOverlayMotion } from "@/lib/ui/overlay-motion";
 import { isInsideComposedPath } from "@/lib/ui/composed";
 import { useT } from "@/lib/i18n";
+import { registerOverlay, type OverlayKind } from "@/lib/mobile/overlay-registry";
 
 /* ============================== Button ============================== */
 
@@ -731,16 +732,20 @@ export function useOverlayEscape(ref: React.RefObject<HTMLElement | null>, open:
   }, [ref, open, onClose]);
 }
 
-function Overlay({ open, children, onClose, align = "center", layer = "modal" }: {
+function Overlay({ open, children, onClose, align = "center", layer = "modal", backKind = "dialog" }: {
   open: boolean;
   children: React.ReactNode;
   onClose: () => void;
   align?: "center" | "left" | "right";
   layer?: "drawer" | "modal";
+  /** 安卓返回键把这一层当成抽屉还是弹窗；只有最上面那层会被关掉。 */
+  backKind?: OverlayKind;
 }) {
   const ref = React.useRef<HTMLDivElement>(null);
   const { present, ...motion } = useOverlayMotion(open, ref);
   useOverlayEscape(ref, open, onClose);
+  // 登记到浮层表：安卓返回键优先关最上面的抽屉 / 弹窗，而不是直接回退路由或退出。
+  React.useEffect(() => (open ? registerOverlay(backKind, onClose) : undefined), [open, backKind, onClose]);
   const bounds = useYanfieldPanelBounds(open);
   if (!present) return null;
   const boundsStyle: React.CSSProperties | undefined = bounds
@@ -756,7 +761,16 @@ function Overlay({ open, children, onClose, align = "center", layer = "modal" }:
         layer === "drawer" ? "z-40" : "z-[70]",
         align === "center" ? "items-center justify-center overflow-y-auto p-4" : align === "left" ? "justify-start overflow-hidden" : "justify-end overflow-hidden",
       )}
-      style={boundsStyle}
+      style={
+        align === "center"
+          ? {
+              ...(boundsStyle ?? {}),
+              // 窄屏：顶部让开状态栏、底部让开手势条；键盘弹起时 --yf-bottom-pad 变大，弹层自动上移
+              paddingTop: "calc(1rem + var(--yf-safe-top, 0px))",
+              paddingBottom: "calc(1rem + var(--yf-bottom-pad, 0px))",
+            }
+          : boundsStyle
+      }
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && frontOverlay() === event.currentTarget) onClose();
       }}
@@ -791,7 +805,7 @@ export function Dialog({ open, onClose, title, description, footer, width = 560,
         className="yf-dialog-motion @container/dialog w-full rounded-lg border border-line bg-surface shadow-float"
         style={{ maxWidth: typeof width === "number" ? `${width}px` : width }}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
+        <div className="flex items-start justify-between gap-3 border-b border-line px-4 py-3 sm:gap-4 sm:px-5 sm:py-4">
           <div className="min-w-0">
             {title ? <h2 id={titleId} className="text-[15px] font-semibold text-ink">{title}</h2> : null}
             {description ? <p className="mt-1 text-[13px] leading-relaxed text-ink-3">{description}</p> : null}
@@ -800,8 +814,14 @@ export function Dialog({ open, onClose, title, description, footer, width = 560,
             <X className="size-4" />
           </IconButton>
         </div>
-        <div className="scroll-thin max-h-[65vh] min-w-0 overflow-x-hidden overflow-y-auto px-5 py-4">{children}</div>
-        {footer ? <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">{footer}</div> : null}
+        <div
+          className="scroll-thin min-w-0 overflow-x-hidden overflow-y-auto px-4 pt-3 pb-5 sm:px-5 sm:pt-4 sm:pb-4"
+          // 键盘弹起时按可视区高度收缩（--yf-vv-height 由 visualViewport 实时写入），保证色块/表单不被底栏切半
+          style={{ maxHeight: "min(65dvh, calc(var(--yf-vv-height, 100dvh) - 7rem))" }}
+        >
+          {children}
+        </div>
+        {footer ? <div className="flex items-center justify-end gap-2 border-t border-line px-4 py-2.5 sm:px-5 sm:py-3">{footer}</div> : null}
       </div>
     </Overlay>
   );
@@ -869,7 +889,7 @@ export function Sheet({
   const mounted = useMounted();
   if (!mounted) return null;
   return (
-    <Overlay open={open} onClose={onClose} align={side} layer={layer}>
+    <Overlay open={open} onClose={onClose} align={side} layer={layer} backKind="sheet">
       <div
         role="dialog"
         aria-modal="true"
@@ -1029,7 +1049,24 @@ export function useToast(): ToastContextValue {
   return ctx;
 }
 
+/**
+ * Toast 上下文挂载点。
+ *
+ * 幂等：移动壳（mobile/src/main.tsx）会把 <ToastProvider> 提到最外层去包住 <MobileShell>，
+ * 而 <YanfieldApp> 内部本来也挂了一层。外层已经提供上下文时这里直接透传 children，
+ * 绝不产生第二层 Provider / 第二个 Toast 容器（两个 fixed 容器会互相重叠）。
+ * 桌面端与普通网页端没有外层 Provider，行为与改动前完全一致。
+ *
+ * 注意：本组件只允许调用 useContext，真正的状态与 portal 逻辑都在 ToastProviderInner，
+ * 否则条件返回会破坏 Hook 规则。
+ */
 export function ToastProvider({ children }: { children: React.ReactNode }) {
+  const inherited = React.useContext(ToastContext);
+  if (inherited) return <>{children}</>;
+  return <ToastProviderInner>{children}</ToastProviderInner>;
+}
+
+function ToastProviderInner({ children }: { children: React.ReactNode }) {
   const tr = useT();
   const [items, setItems] = React.useState<ToastItem[]>([]);
   const bounds = useYanfieldPanelBounds(items.length > 0);

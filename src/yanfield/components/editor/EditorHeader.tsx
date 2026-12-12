@@ -108,7 +108,10 @@ export function EditorHeader({
   return (
     <header
       className="@container/editor-header yf-editor-header flex h-12 shrink-0 items-center gap-1.5 border-b border-line bg-surface/85 px-2 backdrop-blur"
-      style={{ height: "calc(3rem + env(safe-area-inset-top, 0px))", paddingTop: "env(safe-area-inset-top, 0px)" }}
+      style={{
+        height: "calc(3rem + var(--yf-top-pad, env(safe-area-inset-top, 0px)))",
+        paddingTop: "var(--yf-top-pad, env(safe-area-inset-top, 0px))",
+      }}
     >
       <Tooltip label={backText}>
         <IconButton label={backText} onClick={onBack}>

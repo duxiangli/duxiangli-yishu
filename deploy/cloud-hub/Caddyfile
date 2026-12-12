@@ -1,0 +1,12 @@
+# 砚田云端中枢反代。
+# SSE 必须零缓冲：默认反代会攒包，手机端会被拖到「跑完才出字」。
+{$YANFIELD_DOMAIN:localhost} {
+	encode zstd gzip
+
+	reverse_proxy yanfield:4780 {
+		# 关闭响应缓冲，保证 SSE 逐帧下发
+		flush_interval -1
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Real-IP {remote_host}
+	}
+}

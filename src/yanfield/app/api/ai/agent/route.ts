@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { ApiError, handle, ok } from "@/lib/api-utils";
 import { readBody, requireQueryParam } from "@/app/api/_lib/http";
-import { sseResponse, linkedSignal } from "../sse";
-import { runAgent } from "@/lib/ai/agent/run";
+import { backgroundSseResponse, sseResponse, linkedSignal } from "../sse";
+import { startBackgroundAgentRun } from "@/lib/ai/agent/background";
 import { listRuns } from "@/lib/ai/agent/store";
 import type { AgentRequest } from "@/lib/ai/agent/types";
 import {
@@ -200,7 +200,8 @@ export const POST = handle(async (request) => {
     .safeParse(body);
   if (!params.success) throw new ApiError("任务参数无效：" + params.error.issues[0].message, 400);
   const parsed = params.data;
-  return sseResponse((signal) =>
-    runAgent({ ...parsed, agentId: parsed.agentId as AgentRequest["agentId"] }, linkedSignal(request, signal)),
+  // 后台续跑：SSE 断流只退订，显式 cancel 才中断（见 /api/ai/agent/runs/:runId/cancel）
+  return backgroundSseResponse(
+    startBackgroundAgentRun({ ...parsed, agentId: parsed.agentId as AgentRequest["agentId"] }),
   );
 });

@@ -10,19 +10,39 @@ import type { AppSettings } from "@/lib/types";
 import { applySurfaceDataset } from "@/lib/ui/theme";
 import { cn } from "@/lib/ui/cn";
 import {
-  SETTINGS_SECTIONS,
   SettingsSaveStatus,
   SettingsSectionContent,
+  useVisibleSettingsSections,
   type SettingsSectionKey,
 } from "@/components/settings/sections";
 import { useSettingsEditor } from "@/components/settings/useSettingsEditor";
-import { isStandaloneApp } from "@/lib/app-mode";
+import { CloudSessionSection } from "@/components/auth/CloudSessionSection";
+import { MobileHubSection } from "@/components/mobile/MobileHubSection";
+import { getDesktopBridge, isStandaloneApp } from "@/lib/app-mode";
+import { getActiveHubConnection, isMobileShell } from "@/lib/mobile/hub-connection";
 
 export default function SettingsPage() {
   const tr = useT();
   const settingsApi = useApi<AppSettings>("/api/settings");
   const editor = useSettingsEditor(settingsApi.data, (value) => settingsApi.setData(value));
   const [active, setActive] = React.useState<SettingsSectionKey>("providers");
+  // 副标题区分本机 / 云端：移动壳看激活中枢，桌面端看云端桥接状态
+  const [cloudSync, setCloudSync] = React.useState(false);
+  React.useEffect(() => {
+    if (isMobileShell()) {
+      setCloudSync(Boolean(getActiveHubConnection()));
+      return undefined;
+    }
+    const cloud = getDesktopBridge()?.cloud;
+    if (!cloud) return undefined;
+    let alive = true;
+    void cloud.getState().then((state) => {
+      if (alive) setCloudSync(Boolean(state && state.mode === "cloud" && state.connected));
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // Keep the page-level tab switch at the top, matching the settings dialog.
   React.useLayoutEffect(() => {
@@ -45,7 +65,8 @@ export default function SettingsPage() {
     return () => window.removeEventListener("beforeunload", handler);
   }, [editor.dirty]);
 
-  const activeMeta = SETTINGS_SECTIONS.find((item) => item.key === active) ?? SETTINGS_SECTIONS[0];
+  const sections = useVisibleSettingsSections();
+  const activeMeta = sections.find((item) => item.key === active) ?? sections[0];
   const activeDescription = isStandaloneApp() && activeMeta.standaloneDescription
     ? activeMeta.standaloneDescription
     : activeMeta.description;
@@ -58,7 +79,12 @@ export default function SettingsPage() {
           <div>
             <h1 className="font-serif text-[24px] leading-tight text-ink @min-[640px]/settings-page:text-[28px]">{tr("设置")}</h1>
             <p className="mt-1 text-[12px] leading-6 text-ink-3">
-              {tr("模型、提示词与写作偏好都只保存在本机。{description}。", { description: tr(activeDescription) })}
+              {tr(
+                cloudSync
+                  ? "已连接云端中枢：模型、提示词与写作偏好随中枢云端同步。{description}。"
+                  : "模型、提示词与写作偏好只保存在本机。{description}。",
+                { description: tr(activeDescription) },
+              )}
             </p>
           </div>
           <div className="pb-0.5">
@@ -66,11 +92,16 @@ export default function SettingsPage() {
           </div>
         </header>
 
+        {/* 仅在启用云端鉴权且已登录时渲染；本机回环与桌面壳保持零入口。 */}
+        <CloudSessionSection className="mt-4" />
+        {/* 移动壳专属：当前中枢、测速、切换中枢与退出登录。 */}
+        <MobileHubSection className="mt-4" />
+
         <div className="mt-5 grid gap-6 @min-[1024px]/settings-page:grid-cols-[196px_minmax(0,1fr)]">
           {/* 桌面端左侧竖向导航 */}
           <aside className="hidden @min-[1024px]/settings-page:block">
             <nav className="sticky top-6 space-y-0.5" aria-label={tr("设置分区")}>
-              {SETTINGS_SECTIONS.map((section) => (
+              {sections.map((section) => (
                 <button
                   key={section.key}
                   type="button"
@@ -96,7 +127,7 @@ export default function SettingsPage() {
           {/* 移动端横向分区 Tab */}
           <div className="@min-[1024px]/settings-page:hidden">
             <div className="flex flex-wrap gap-1.5">
-              {SETTINGS_SECTIONS.map((section) => (
+              {sections.map((section) => (
                 <button
                   key={section.key}
                   type="button"

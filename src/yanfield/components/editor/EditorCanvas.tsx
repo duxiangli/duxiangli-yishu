@@ -506,7 +506,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
       ) : null}
       <div ref={scrollRef} data-prose-scroll className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div
-          className="mx-auto w-full pb-24 sm:pb-32"
+          className="yf-editor-page mx-auto w-full pb-24 sm:pb-32"
           style={pageStyle}
           data-inline-hints={showInlineHints ? "on" : "off"}
         >
@@ -530,7 +530,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
               <SaveIndicator state={saveState} lastSavedAt={lastSavedAt} showIdle={false} />
             </div>
           ) : (
-            <div className="mb-7 mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-line/70 pb-3">
+            <div className="mb-4 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line/70 pb-2 sm:mb-7 sm:mt-3 sm:gap-y-2 sm:pb-3">
               <StatusMenu status={status} onChange={onStatusChange} />
               <span className="text-[11.5px] tabular-nums text-ink-4">{tr("{words} 字", { words: formatWords(wordCount) })}</span>
               {updatedAt ? (
@@ -540,7 +540,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
           )}
 
           {/* AI 任务收进格式工具栏的一个下拉入口。 */}
-          {!immersive ? <FormatToolbar editor={editor} className={cn("mb-6 border-b border-line/70 bg-paper py-2", !pendingReview && "sticky top-0 z-20")}>{aiBar}</FormatToolbar> : null}
+          {!immersive ? <FormatToolbar editor={editor} className={cn("mb-4 border-b border-line/70 bg-paper py-1.5 sm:mb-6 sm:py-2", !pendingReview && "sticky top-0 z-20")}>{aiBar}</FormatToolbar> : null}
 
           {editor ? (
             <>

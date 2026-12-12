@@ -22,7 +22,6 @@ import { cn } from "@/lib/ui/cn";
 import { useT } from "@/lib/i18n";
 import { useLocalStorageState, usePanelBreakpoints, useResizePanel } from "@/lib/ui/hooks";
 import { narrowDrawerReducer, type NarrowDrawer } from "@/lib/ui/panel-layout";
-import { useVisualViewportVars } from "@/lib/ui/use-visual-viewport-vars";
 import { useOverlayMotion } from "@/lib/ui/overlay-motion";
 import { useAmbientSprint } from "@/lib/ui/use-ambient-sprint";
 import { applySurfaceDataset, applyTheme, readSurfaceTheme } from "@/lib/ui/theme";
@@ -74,7 +73,6 @@ export function EditorWorkbench({ novelId, initialChapterId = null }: EditorWork
   const [mountedEditor, setMountedEditor] = React.useState<{ instance: Editor; chapterId: string } | null>(null);
 
   const { width: panelWidth, isDesktop, isWide, size: panelSize } = usePanelBreakpoints();
-  useVisualViewportVars();
   const [narrowDrawer, dispatchNarrowDrawer] = React.useReducer(narrowDrawerReducer, "none" as NarrowDrawer);
   const drawerLeftOpen = !isDesktop && narrowDrawer === "left";
   const drawerRightOpen = !isWide && narrowDrawer === "right";

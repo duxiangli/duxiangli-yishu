@@ -9,7 +9,8 @@ import {
   Upload,
 } from "lucide-react";
 import { Badge, Button, Input, Spinner, useToast } from "@/components/ui/kit";
-import { apiPost, apiUrl, notifyDataChanged, parseResponse } from "@/lib/client/api";
+import { apiPost, notifyDataChanged, parseResponse } from "@/lib/client/api";
+import { hubFetch } from "@/lib/mobile/hub-connection";
 import { useEditorSaveGuard } from "@/lib/editor/navigation";
 import { useT } from "@/lib/i18n";
 import type {
@@ -143,7 +144,7 @@ export function ZipProjectImportPanel({
 
       let res: ZipAnalysisPreview;
       try {
-        const response = await fetch(apiUrl("/api/import/zip/analyze"), {
+        const response = await hubFetch("/api/import/zip/analyze", {
           method: "POST",
           body: form,
         });

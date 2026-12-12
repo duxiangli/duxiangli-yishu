@@ -155,7 +155,9 @@ export function AppShell({
       </nav>
 
       {/* 移动端顶栏 */}
-      <div className="fixed inset-x-0 top-0 z-30 flex h-12 items-center justify-between border-b border-line bg-surface px-3 md:hidden">
+      <div
+        className="fixed inset-x-0 top-0 z-30 flex h-[calc(3rem_+_var(--yf-safe-top,0px))] items-center justify-between border-b border-line bg-surface px-3 pt-[var(--yf-safe-top,0px)] md:hidden"
+      >
         <Link href="/" className="flex items-center gap-2">
           <InkstoneMark className="size-6" />
           <span className="font-serif text-[15px] font-semibold">{tr("砚田")}</span>
@@ -181,10 +183,15 @@ export function AppShell({
         </div>
       </div>
 
-      <div className={cn("flex min-w-0 flex-1 flex-col", flush ? "h-dvh overflow-hidden" : "pt-12 md:pt-0")}>
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 flex-col",
+          flush ? "h-dvh overflow-hidden" : "pt-[calc(3rem_+_var(--yf-safe-top,0px))] md:pt-0",
+        )}
+      >
         {active === "library" && <div className="yf-library-drag" aria-hidden="true" />}
         {novelId ? (
-          <header className="yf-desktop-titlebar sticky top-12 z-20 border-b border-line bg-paper/90 backdrop-blur md:top-0">
+          <header className="yf-desktop-titlebar sticky top-[calc(3rem_+_var(--yf-safe-top,0px))] z-20 border-b border-line bg-paper/90 backdrop-blur md:top-0">
             <div className="yf-desktop-titlebar-row flex h-12 items-center gap-2 px-3 md:px-5">
               <Link
                 href={back?.href ?? "/library"}

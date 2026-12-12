@@ -1,0 +1,22 @@
+{
+  "name": "yanfield-mobile",
+  "private": true,
+  "version": "0.2.1",
+  "type": "module",
+  "description": "砚田安卓独立 App（Capacitor 壳）：复用主仓同一套 React 前端，远程连接云端中枢。",
+  "scripts": {
+    "build:web": "node scripts/build-web.mjs",
+    "sync": "node scripts/build-web.mjs && node scripts/patch-android.mjs && cap sync android",
+    "apk": "node scripts/build-apk.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/core": "^9.1.1",
+    "@capacitor/keyboard": "^9.0.0",
+    "jsqr": "^1.4.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.1.1"
+  }
+}
