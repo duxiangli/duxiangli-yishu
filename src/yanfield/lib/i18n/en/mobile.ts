@@ -50,4 +50,16 @@ export const mobile: Record<string, TranslateValue> = {
   "连接正常（{ms} 毫秒）": "Connection OK ({ms} ms)",
   "再按一次返回键退出": "Press back again to exit",
   "离线缓存": "Offline cache",
+
+  // M1 本地优先（local 模式）
+  "接入云端中枢可多端同步；也可以先在本机离线写作。": "Connect a cloud hub for multi-device sync, or start writing offline on this device.",
+  "先本地离线使用": "Start offline on this device",
+  "不填中枢也能写：书稿保存在本机，稍后可在设置里绑定云端中枢同步。": "No hub required: manuscripts stay on this device; bind a cloud hub later in Settings to sync.",
+  "本地离线模式": "Local offline mode",
+  "书稿保存在本机 IndexedDB，未连接云端中枢。": "Manuscripts are stored in on-device IndexedDB; no cloud hub connected.",
+  "绑定云端中枢": "Bind cloud hub",
+  "本地离线模式尚未配置可用模型档位，请先在设置→模型服务新增档位": "No usable model profile in local offline mode. Add one in Settings → Model services first.",
+  "本地直连暂支持 OpenAI 兼容协议；该档位协议请绑定云端中枢后使用": "Local direct calls support OpenAI-compatible protocols only; bind a cloud hub for this profile protocol.",
+  "本地直连模型列表暂支持 OpenAI 兼容协议，其余协议请绑定云端中枢": "Local model discovery supports OpenAI-compatible protocols only; bind a cloud hub for others.",
+  "本地离线模式不支持该操作，请绑定云端中枢后使用": "This operation is unavailable in local offline mode; bind a cloud hub first.",
 }

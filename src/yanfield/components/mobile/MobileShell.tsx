@@ -12,7 +12,7 @@ import * as React from "react";
 import { useToast } from "@/components/ui/kit";
 import { useT } from "@/lib/i18n";
 import { apiGet, notifyDataChanged } from "@/lib/client/api";
-import { canGoBack, goBack } from "next/navigation";
+import { canGoBack, getPath, goBack, navigate } from "next/navigation";
 import { AUTH_REQUIRED_EVENT } from "@/lib/auth/unauthorized";
 import {
   activateHubConnection,
@@ -38,6 +38,7 @@ import {
 import { createChapterSyncDeps, getDraftStorage, refreshPendingCount } from "@/lib/mobile/draft-runtime";
 import { resolveDraftConflict, type ConflictStrategy, type OfflineDraft } from "@/lib/mobile/offline-drafts";
 import { syncPendingDrafts } from "@/lib/mobile/draft-sync";
+import { MOBILE_MODE_CHANGED_EVENT, MOBILE_REQUEST_PAIRING_EVENT, getMobileMode, setMobileMode, type MobileMode } from "@/lib/mobile/local-mode";
 import { HubOnboarding } from "./HubOnboarding";
 import { OfflineDraftCapsule } from "./OfflineDraftCapsule";
 import { DraftConflictCard } from "./DraftConflictCard";
@@ -53,12 +54,26 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
   const tr = useT();
   const { toast } = useToast();
   const [connection, setConnection] = React.useState<HubConnection | null>(bootConnection);
+  const [mode, setMode] = React.useState<MobileMode | null>(() => getMobileMode());
+  const [pairing, setPairing] = React.useState(false);
   const [notice, setNotice] = React.useState("");
   const [draftStatus, setDraftStatus] = React.useState<DraftStatus>(() => getDraftStatus());
   const [resolving, setResolving] = React.useState(false);
   const backStateRef = React.useRef<BackState>(createBackState());
 
   React.useEffect(() => subscribeDraftStatus(setDraftStatus), []);
+
+  // local / hub 模式切换与设置页「绑定云端中枢」请求。
+  React.useEffect(() => {
+    const onMode = () => setMode(getMobileMode());
+    const onPairing = () => setPairing(true);
+    window.addEventListener(MOBILE_MODE_CHANGED_EVENT, onMode);
+    window.addEventListener(MOBILE_REQUEST_PAIRING_EVENT, onPairing);
+    return () => {
+      window.removeEventListener(MOBILE_MODE_CHANGED_EVENT, onMode);
+      window.removeEventListener(MOBILE_REQUEST_PAIRING_EVENT, onPairing);
+    };
+  }, []);
 
   const syncDrafts = React.useCallback(async () => {
     const store = getDraftStorage();
@@ -93,10 +108,12 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     const onUnauthorized = () => {
       disconnectHub(browserStorage(), "unauthorized");
+      setMobileMode(null);
       setNotice(tr("访问令牌已失效或服务端已轮换，请重新配对"));
     };
     const onDisconnected = () => {
       setConnection(null);
+      setPairing(true);
       setNotice((current) => current || tr("已退出登录"));
     };
     window.addEventListener(AUTH_REQUIRED_EVENT, onUnauthorized);
@@ -107,42 +124,64 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
     };
   }, [tr]);
 
-  // 安卓返回键：优先级由 back-stack 纯状态机决定。
+  // 安卓返回键：优先级由 back-stack 纯状态机决定（关浮层 → 回上一页 → 根页双击退出）。
+  // 只注册一次（refs 读最新 toast/tr），避免重注册间隙落入原生默认退出；任何异常都不允许触发退出。
+  const toastRef = React.useRef(toast);
+  toastRef.current = toast;
+  const trRef = React.useRef(tr);
+  trRef.current = tr;
   React.useEffect(() => {
     const dispose = addBackButtonListener(() => {
-      const top = topOverlay();
-      const decision = resolveBackPress(
-        {
-          sheetOpen: top?.kind === "sheet",
-          dialogOpen: top?.kind === "dialog",
-          canGoBack: canGoBack(),
-          lastExitPromptAt: backStateRef.current.lastExitPromptAt,
-        },
-        Date.now(),
-      );
-      backStateRef.current = { ...backStateRef.current, lastExitPromptAt: decision.nextLastExitPromptAt };
-      if (decision.target === "sheet" || decision.target === "dialog") {
-        top?.close();
-        return;
+      try {
+        const top = topOverlay();
+        const path = getPath().split("?")[0];
+        const atRoot = path === "/" || path === "/library" || path === "/yanfield";
+        const decision = resolveBackPress(
+          {
+            sheetOpen: top?.kind === "sheet",
+            dialogOpen: top?.kind === "dialog",
+            canGoBack: canGoBack(),
+            atRoot,
+            lastExitPromptAt: backStateRef.current.lastExitPromptAt,
+          },
+          Date.now(),
+        );
+        backStateRef.current = { ...backStateRef.current, lastExitPromptAt: decision.nextLastExitPromptAt };
+        if (decision.target === "sheet" || decision.target === "dialog") {
+          top?.close();
+          return;
+        }
+        if (decision.target === "route") {
+          // 子页空历史栈（深链启动等）显式回书架根页，绝不直接退出。
+          if (canGoBack()) goBack();
+          else navigate("/library");
+          return;
+        }
+        if (decision.target === "exit-confirm") {
+          toastRef.current({ title: trRef.current("再按一次返回键退出") });
+          return;
+        }
+        exitApp();
+      } catch {
+        /* 状态机异常时吞掉本次返回，绝不落入原生默认退出 */
       }
-      if (decision.target === "route") {
-        goBack();
-        return;
-      }
-      if (decision.target === "exit-confirm") {
-        toast({ title: tr("再按一次返回键退出") });
-        return;
-      }
-      exitApp();
     });
     return () => dispose?.();
-  }, [toast, tr]);
+  }, []);
 
   const onConnected = React.useCallback((next: HubConnection) => {
     writeStoredHubConnection(browserStorage(), next);
     activateHubConnection(next);
+    setMobileMode("hub");
+    setPairing(false);
     setNotice("");
     setConnection(next);
+  }, []);
+
+  const chooseLocal = React.useCallback(() => {
+    setMobileMode("local");
+    setPairing(false);
+    setNotice("");
   }, []);
 
   const resolveConflict = React.useCallback(
@@ -181,8 +220,14 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
     [toast, tr],
   );
 
-  if (!connection) {
-    return <HubOnboarding notice={notice} onConnected={onConnected} />;
+  if (pairing || (!connection && mode !== "local")) {
+    return (
+      <HubOnboarding
+        notice={notice}
+        onConnected={onConnected}
+        onChooseLocal={connection ? undefined : chooseLocal}
+      />
+    );
   }
 
   const conflict = draftStatus.conflicts[0];

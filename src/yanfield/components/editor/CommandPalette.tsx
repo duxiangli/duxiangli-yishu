@@ -9,6 +9,7 @@ import type { Chapter, SearchResult } from "@/lib/types";
 import type { EditorLeftTab } from "./LeftPanel";
 import { stashPendingCodexCard } from "./CodexPanel";
 import { useT } from "@/lib/i18n";
+import { isLocalModeActive } from "@/lib/mobile/hub-connection";
 import { openUniverseWorkbench } from "@/components/universe/open";
 import { openSandboxWorkbench } from "@/components/sandbox/open";
 
@@ -185,7 +186,11 @@ export function CommandPalette({
   }, [open, query, novelId]);
 
   const items: PaletteItem[] = React.useMemo(() => {
-    if (!query.trim()) return [...TAB_ACTIONS, UNIVERSE_ACTION, REVIEW_ACTION, SANDBOX_ACTION];
+    if (!query.trim()) {
+      const local = isLocalModeActive();
+      const tabs = local ? TAB_ACTIONS.filter((t) => !["archives", "codex", "relations"].includes(t.tab)) : TAB_ACTIONS;
+      return local ? [...tabs] : [...TAB_ACTIONS, UNIVERSE_ACTION, REVIEW_ACTION, SANDBOX_ACTION];
+    }
     const keyword = query.trim().toLowerCase();
     const actions = [UNIVERSE_ACTION, REVIEW_ACTION, SANDBOX_ACTION].filter((action) =>
       `${tr(action.label)} ${tr(action.hint)}`.toLowerCase().includes(keyword),

@@ -8,6 +8,8 @@
  * - 令牌只放进 Authorization 头与本地配置：不进 URL、不打日志、不写控制台。
  */
 import { authApiUrl } from "@/lib/auth/paths";
+import { getMobileMode } from "./local-mode";
+import { localFetch } from "./local-api";
 
 export const HUB_STORAGE_KEY = "yanfield:mobile-hub";
 export const HUB_DISCONNECTED_EVENT = "yanfield:hub-disconnected";
@@ -109,6 +111,11 @@ export function getActiveHubConnection(): HubConnection | null {
   return active;
 }
 
+/** 移动壳 local 态：壳内 + 模式 local + 无激活中枢连接。桌面与网页恒 false。 */
+export function isLocalModeActive(): boolean {
+  return isMobileShell() && !active && getMobileMode() === "local";
+}
+
 /** 激活远程中枢连接；非移动壳一律拒绝，保证桌面与网页行为 100% 不变。 */
 export function activateHubConnection(connection: HubConnection): boolean {
   if (!isMobileShell()) return false;
@@ -136,6 +143,8 @@ export function resolveAuthHeaders(): Record<string, string> {
 
 /** 统一请求出口：解析地址 + 注入 Bearer（调用方显式给的 Authorization 不覆盖）。 */
 export async function hubFetch(url: string, init?: RequestInit): Promise<Response> {
+  // local 态：全部读写落在本机 IndexedDB 适配器，返回同契约合成 Response（含 SSE）。
+  if (isLocalModeActive()) return localFetch(url, init);
   const headers = new Headers(init?.headers ?? {});
   if (!headers.has("authorization")) {
     for (const [name, value] of Object.entries(resolveAuthHeaders())) headers.set(name, value);

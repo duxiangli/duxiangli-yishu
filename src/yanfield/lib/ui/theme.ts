@@ -133,6 +133,29 @@ export function syncDesktopTitleBarOverlay(resolved?: "light" | "dark"): void {
   void bridge.setTitleBarOverlay({ color, symbolColor, height: 44 }).catch(() => undefined);
 }
 
+/** 安卓原生壳：状态栏/导航栏图标对比度 + 内边距区域背景色跟随 web 主题（桌面/网页无接口时静默跳过）。 */
+export function syncNativeSystemBars(resolved?: "light" | "dark"): void {
+  if (typeof window === "undefined") return;
+  const native = (
+    window as Window & { YFNativeInsets?: { setSystemBarsAppearance?: (light: boolean, background: string) => void } }
+  ).YFNativeInsets;
+  if (typeof native?.setSystemBarsAppearance !== "function") return;
+  const theme = resolved ?? readSurfaceTheme();
+  const fallbackBg = theme === "dark" ? "#1b1e23" : "#fbf8f1";
+  let color = fallbackBg;
+  try {
+    const sampleNode = themeRoots[1] ?? themeRoots[0] ?? document.documentElement;
+    color = cssColorToHex(window.getComputedStyle(sampleNode).getPropertyValue("--surface"), fallbackBg);
+  } catch {
+    /* use fallback */
+  }
+  try {
+    native.setSystemBarsAppearance(theme === "light", color);
+  } catch {
+    /* 原生接口异常不影响 web 主题 */
+  }
+}
+
 export function applyTheme(mode: ThemeMode, persist = true): void {
   if (typeof document === "undefined") return;
   const resolved = resolveTheme(mode);
@@ -142,6 +165,7 @@ export function applyTheme(mode: ThemeMode, persist = true): void {
     element.style.colorScheme = resolved;
   }
   syncDesktopTitleBarOverlay(resolved);
+  syncNativeSystemBars(resolved);
   if (persist) {
     try {
       window.localStorage.setItem(THEME_KEY, mode);

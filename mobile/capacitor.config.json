@@ -11,6 +11,9 @@
   "plugins": {
     "Keyboard": {
       "resize": "none"
+    },
+    "SystemBars": {
+      "insetsHandling": "disable"
     }
   }
 }

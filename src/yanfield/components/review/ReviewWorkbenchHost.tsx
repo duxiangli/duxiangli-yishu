@@ -9,6 +9,7 @@ import type { SelectionInfo } from "@/lib/editor/types";
 import type { Chapter } from "@/lib/types";
 import { AuditPanel } from "./AuditPanel";
 import { ProvenancePanel } from "./ProvenancePanel";
+import { isLocalModeActive } from "@/lib/mobile/hub-connection";
 import { ReaderPanel } from "./ReaderPanel";
 import {
   listenReviewWorkbench,
@@ -83,7 +84,7 @@ export function ReviewWorkbenchHost({
             className="scroll-thin shrink-0 overflow-x-auto px-2 pt-1"
             value={active.tab}
             onChange={(tab) => setActive((current) => current ? { ...current, tab: tab as ReviewTab } : current)}
-            tabs={REVIEW_TABS.map(({ value, label, icon: Icon }) => ({
+            tabs={REVIEW_TABS.filter((t) => !isLocalModeActive() || !["provenance", "audit", "reader"].includes(t.value)).map(({ value, label, icon: Icon }) => ({
               value,
               label: <span className="inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap"><Icon className="size-3.5 shrink-0" aria-hidden />{tr(label)}</span>,
             }))}

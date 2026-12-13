@@ -9,7 +9,7 @@ import type { CodexItem, CodexTurn } from "@/lib/ai/codex";
 import type { AiChatRequest, AiStreamEvent, AiTaskRequest, CompareRequest, CompareStreamEvent } from "@/lib/types";
 import { getYanfieldLocale, t } from "@/lib/i18n/core";
 import { isTerminalClientEvent } from "@/lib/ai/stream-protocol";
-import { hubFetch, isMobileShell, resolveApiUrl } from "@/lib/mobile/hub-connection";
+import { hubFetch, isLocalModeActive, isMobileShell, resolveApiUrl } from "@/lib/mobile/hub-connection";
 import {
   cacheReadResponse,
   classifyReadCacheUrl,
@@ -66,7 +66,7 @@ export async function parseResponse<T>(res: Response): Promise<T> {
 
 export async function apiGet<T>(url: string, init?: RequestInit): Promise<T> {
   // 移动壳：书架 / 目录 / 正文三类只读 GET 自动镜像；断网时回退本地缓存，避免空书架报错。
-  const cacheTarget = isMobileShell() ? classifyReadCacheUrl(url) : null;
+  const cacheTarget = isMobileShell() && !isLocalModeActive() ? classifyReadCacheUrl(url) : null;
   try {
     const res = await hubFetch(url, { ...init, headers: { ...(init?.headers ?? {}) }, cache: "no-store" });
     // 会话 Cookie 过期或服务端轮换了访问令牌：广播给解锁门禁接管，而不是让页面静默卡死。

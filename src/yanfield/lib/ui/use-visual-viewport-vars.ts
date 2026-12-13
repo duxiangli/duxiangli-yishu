@@ -1,7 +1,14 @@
 "use client";
 
 import { useEffect } from "react";
-import { bottomBarPadding, keyboardViewportState, topBarPadding } from "./viewport";
+import { keyboardViewportState, resolveViewportPads } from "./viewport";
+import { readSurfaceTheme, syncNativeSystemBars } from "./theme";
+
+/** 安卓原生层已应用安全内边距（MainActivity 消费 insets）：前端只取基础留白，杜绝双倍叠加。 */
+function hasNativePadding(): boolean {
+  const native = (globalThis as { YFNativeInsets?: { getInsetsJson?: unknown } }).YFNativeInsets;
+  return typeof native?.getInsetsJson === "function";
+}
 
 /**
  * Read the real safe-area insets through a throwaway probe element.
@@ -10,6 +17,7 @@ import { bottomBarPadding, keyboardViewportState, topBarPadding } from "./viewpo
  */
 function readSafeAreaInsets(): { top: number; bottom: number } {
   if (typeof document === "undefined") return { top: 0, bottom: 0 };
+  if (hasNativePadding()) return { top: 0, bottom: 0 };
   // Android WebView 不实现 env(safe-area-inset-*)，恒为 0；原生层（MainActivity）会注入真实值，优先采信。
   const native = (globalThis as { __YF_NATIVE_INSETS__?: { top?: unknown; bottom?: unknown } }).__YF_NATIVE_INSETS__;
   if (native && typeof native.top === "number" && typeof native.bottom === "number") {
@@ -63,15 +71,20 @@ export function useVisualViewportVars(): void {
       root.style.setProperty("--yf-vv-width", `${Math.round(viewport?.width ?? window.innerWidth)}px`);
       root.style.setProperty("--yf-vv-height", `${keyboard.visibleHeight}px`);
       root.style.setProperty("--yf-vv-offset-top", `${keyboard.offsetTop}px`);
-      root.style.setProperty("--yf-keyboard-inset", `${keyboard.inset}px`);
-      root.style.setProperty("--yf-safe-top", `${safeArea.top}px`);
-      root.style.setProperty("--yf-safe-bottom", `${safeArea.bottom}px`);
-      // 统一留白原语：键盘弹起时安全区已被盖住，取最大值避免底部叠出双份空白。
-      root.style.setProperty("--yf-top-pad", `${topBarPadding({ safeAreaTop: safeArea.top })}px`);
-      root.style.setProperty(
-        "--yf-bottom-pad",
-        `${bottomBarPadding({ keyboardInset: keyboard.inset, safeAreaBottom: safeArea.bottom, base: 10 })}px`,
-      );
+      const pads = resolveViewportPads({
+        nativePadding: hasNativePadding(),
+        safeAreaTop: safeArea.top,
+        safeAreaBottom: safeArea.bottom,
+        keyboardInset: keyboard.inset,
+        topBase: 0,
+        bottomBase: 10,
+      });
+      root.style.setProperty("--yf-keyboard-inset", `${pads.keyboardInset}px`);
+      root.style.setProperty("--yf-safe-top", `${pads.safeTop}px`);
+      root.style.setProperty("--yf-safe-bottom", `${pads.safeBottom}px`);
+      // 统一留白原语：nativePadding 模式安全区/键盘已由原生处理，前端只取基础；否则取最大值避免双份空白。
+      root.style.setProperty("--yf-top-pad", `${pads.topPad}px`);
+      root.style.setProperty("--yf-bottom-pad", `${pads.bottomPad}px`);
     };
 
     const schedule = () => {
@@ -86,6 +99,8 @@ export function useVisualViewportVars(): void {
     };
 
     apply();
+    // 启动即把状态栏/导航栏对比度与内边距背景同步到当前 web 主题（THEME_SCRIPT 已先写 dataset）。
+    syncNativeSystemBars(readSurfaceTheme());
     viewport?.addEventListener("resize", schedule);
     viewport?.addEventListener("scroll", schedule);
     window.addEventListener("orientationchange", schedule);

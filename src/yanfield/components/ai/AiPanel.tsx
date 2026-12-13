@@ -14,7 +14,7 @@ import { resolvePatchOnlyRequest } from "@/lib/ai/agent/patch-only-request";
 import { displayAgentReply } from "@/lib/ai/agent/reply";
 import { isChapterOperation, type AgentRequest, type AgentRun } from "@/lib/ai/agent/types";
 import { apiGet, apiPatch, apiPost, notifyDataChanged, streamAiAgent, useApi, useDataChanged } from "@/lib/client/api";
-import { hubFetch } from "@/lib/mobile/hub-connection";
+import { hubFetch, isLocalModeActive } from "@/lib/mobile/hub-connection";
 import { textToInsertHtml, useEditorBridge } from "@/lib/editor/bridge";
 import { useT } from "@/lib/i18n";
 import type { AgentId, AiAction, AppSettings, ChatSession, DashboardStats, ProviderConfig } from "@/lib/types";
@@ -97,7 +97,7 @@ export function AiPanel({
   useDataChanged(refreshProviders, ["providers"]);
 
   const agents = React.useMemo(() => listAgents(settings), [settings]);
-  const hasAgentChoice = agents.length > 1;
+  const hasAgentChoice = agents.length > 1 && !isLocalModeActive();
   const activeKey = chat.activeKey;
   const activeAgentId = chat.activeTab.agentId;
   const activeAgent = React.useMemo(() => resolveAgent(activeAgentId, settings), [activeAgentId, settings]);

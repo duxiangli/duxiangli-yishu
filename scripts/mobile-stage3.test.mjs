@@ -832,6 +832,7 @@ try {
       topBarPadding,
       visualViewportKeyboardInset,
       visualViewportRect,
+      resolveViewportPads,
     } = viewportMod;
 
     assert.equal(KEYBOARD_INSET_THRESHOLD, 80, "阈值必须与既有门禁一致");
@@ -891,7 +892,20 @@ try {
     assert.equal(topBarPadding({ base: -1, safeAreaTop: -2 }), 0);
     assert.equal(topBarPadding({}), 0);
 
-    console.log("[mobile-stage3] Group 4 passed (keyboard inset, iOS offset, bounce-to-zero, safe-area padding)");
+    // nativePadding 模式：原生已加内边距，前端只取基础留白，安全区/键盘归零
+    assert.deepEqual(
+      resolveViewportPads({ nativePadding: true, safeAreaTop: 47, safeAreaBottom: 34, keyboardInset: 300, topBase: 0, bottomBase: 10 }),
+      { topPad: 0, bottomPad: 10, safeTop: 0, safeBottom: 0, keyboardInset: 0 },
+      "nativePadding 模式不得叠出双份安全区/键盘留白",
+    );
+    assert.deepEqual(
+      resolveViewportPads({ nativePadding: false, safeAreaTop: 47, safeAreaBottom: 34, keyboardInset: 300 }),
+      { topPad: 47, bottomPad: 300, safeTop: 47, safeBottom: 34, keyboardInset: 300 },
+      "非原生模式沿用 max() 原语",
+    );
+    assert.equal(resolveViewportPads({ nativePadding: true, bottomBase: -3 }).bottomPad, 0, "负基础留白夹到 0");
+
+    console.log("[mobile-stage3] Group 4 passed (keyboard inset, iOS offset, bounce-to-zero, safe-area padding, native-padding dedup)");
   }
 
   console.log("[mobile-stage3] ALL 4 GROUPS PASSED");

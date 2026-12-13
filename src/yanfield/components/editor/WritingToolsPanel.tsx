@@ -9,6 +9,7 @@ import { countWords } from "@/lib/ui/cn";
 import type { useAmbientSprint } from "@/lib/ui/use-ambient-sprint";
 import { TtsPanel } from "./TtsPanel";
 import { ChapterLocksPanel } from "./ChapterLocksPanel";
+import { isLocalModeActive } from "@/lib/mobile/hub-connection";
 
 function clock(seconds: number): string {
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
@@ -64,9 +65,9 @@ export function WritingToolsPanel({ open, onClose, novelId, chapterId, chapterTi
           ) : null}
         </Card>
 
-        <TtsPanel open={open} onClose={onClose} novelId={novelId} chapterTitle={chapterTitle} content={content} />
+        {!isLocalModeActive() ? <TtsPanel open={open} onClose={onClose} novelId={novelId} chapterTitle={chapterTitle} content={content} /> : null}
 
-        <ChapterLocksPanel chapterId={chapterId} active={open} />
+        {!isLocalModeActive() ? <ChapterLocksPanel chapterId={chapterId} active={open} /> : null}
 
         <Card className="flex items-center justify-between gap-3 p-4">
           <div><h3 className="flex items-center gap-1.5 text-[13px] font-medium text-ink"><Sparkles className="size-3.5 text-ink-3" aria-hidden />{tr("闪念收件箱")}</h3><p className="mt-1 text-[11px] text-ink-3">{tr("先收下灵感，之后再整理进正文、章纲或金句库。")}</p></div>

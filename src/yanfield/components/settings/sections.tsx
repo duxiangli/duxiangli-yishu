@@ -25,6 +25,7 @@ import {
 import { Button, Spinner, useMounted } from "@/components/ui/kit";
 import { useT } from "@/lib/i18n";
 import { isDesktopApp } from "@/lib/app-mode";
+import { isLocalModeActive } from "@/lib/mobile/hub-connection";
 import type { AppSettings } from "@/lib/types";
 import { AboutSection } from "./AboutSection";
 import { AgentSection } from "./AgentSection";
@@ -141,10 +142,18 @@ export function isSettingsSectionKey(value: string): value is SettingsSectionKey
  * 实际展示的分区列表：桌面专属分区在纯浏览器环境下温和隐藏。
  * 用 useMounted 门控，保证服务端与客户端首帧一致，不产生水合差异。
  */
+/** local 态隐藏的纯服务端副作用分区（编排/MCP/梗库/数据备份/预设）。 */
+const LOCAL_HIDDEN_SECTIONS: SettingsSectionKey[] = ["agents", "mcp", "memeDict", "data", "presets"];
+
 export function useVisibleSettingsSections(): SettingsSectionMeta[] {
   const mounted = useMounted();
   return React.useMemo(
-    () => SETTINGS_SECTIONS.filter((section) => !section.desktopOnly || (mounted && isDesktopApp())),
+    () =>
+      SETTINGS_SECTIONS.filter(
+        (section) =>
+          (!section.desktopOnly || (mounted && isDesktopApp())) &&
+          !(isLocalModeActive() && LOCAL_HIDDEN_SECTIONS.includes(section.key)),
+      ),
     [mounted],
   );
 }

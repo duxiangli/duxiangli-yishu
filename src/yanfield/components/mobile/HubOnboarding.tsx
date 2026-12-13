@@ -22,9 +22,11 @@ export interface HubOnboardingProps {
   /** 顶部提示（例如令牌失效后的重连说明）。 */
   notice?: string;
   onConnected: (connection: HubConnection) => void;
+  /** M1：零输入进入本地离线模式；不传则保持强制配对旧行为。 */
+  onChooseLocal?: () => void;
 }
 
-export function HubOnboarding({ notice, onConnected }: HubOnboardingProps) {
+export function HubOnboarding({ notice, onConnected, onChooseLocal }: HubOnboardingProps) {
   const tr = useT();
   const [mode, setMode] = React.useState<Mode>("scan");
   const [hubUrl, setHubUrl] = React.useState("");
@@ -140,16 +142,27 @@ export function HubOnboarding({ notice, onConnected }: HubOnboardingProps) {
       data-testid="hub-onboarding"
       className="flex min-h-[100dvh] w-full items-center justify-center bg-paper px-4 py-10"
       style={{
-        paddingTop: "max(2.5rem, env(safe-area-inset-top, 0px))",
-        paddingBottom: "max(2.5rem, env(safe-area-inset-bottom, 0px))",
+        paddingTop: "max(2.5rem, var(--yf-top-pad, env(safe-area-inset-top, 0px)))",
+        paddingBottom: "max(2.5rem, var(--yf-bottom-pad, env(safe-area-inset-bottom, 0px)))",
       }}
     >
       <div className="w-full max-w-sm">
         <div className="rounded-2xl border border-line bg-surface p-6 shadow-float">
           <h1 className="font-serif text-[20px] leading-tight text-ink">{tr("连接云端中枢")}</h1>
           <p className="mt-1 text-[12px] leading-5 text-ink-3">
-            {tr("手机端需要先接入你的云端中枢，才能打开书架与稿件。")}
+            {tr("接入云端中枢可多端同步；也可以先在本机离线写作。")}
           </p>
+
+          {onChooseLocal ? (
+            <div className="mt-4 rounded-lg border border-line bg-surface-2 px-3 py-2.5">
+              <Button variant="secondary" size="md" fullWidth onClick={onChooseLocal}>
+                {tr("先本地离线使用")}
+              </Button>
+              <p className="mt-1.5 text-[11px] leading-4 text-ink-3">
+                {tr("不填中枢也能写：书稿保存在本机，稍后可在设置里绑定云端中枢同步。")}
+              </p>
+            </div>
+          ) : null}
 
           {notice ? (
             <p role="status" className="mt-3 rounded-lg bg-surface-2 px-3 py-2 text-[12px] leading-5 text-ink-2">

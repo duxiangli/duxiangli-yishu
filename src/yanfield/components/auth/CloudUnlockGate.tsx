@@ -162,8 +162,8 @@ function CloudUnlockGate() {
       data-testid="cloud-unlock-gate"
       className="@container/unlock flex min-h-[100dvh] w-full items-center justify-center bg-paper px-4 py-10"
       style={{
-        paddingTop: "max(2.5rem, env(safe-area-inset-top, 0px))",
-        paddingBottom: "max(2.5rem, env(safe-area-inset-bottom, 0px))",
+        paddingTop: "max(2.5rem, var(--yf-top-pad, env(safe-area-inset-top, 0px)))",
+        paddingBottom: "max(2.5rem, var(--yf-bottom-pad, env(safe-area-inset-bottom, 0px)))",
       }}
     >
       <div className="w-full max-w-sm @min-[768px]/unlock:max-w-md">
