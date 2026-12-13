@@ -38,6 +38,7 @@ import {
   type DesktopCloudSettings,
 } from "./cloud-config"
 import { listMirrorFiles, mirrorDirectory, pullCloudMirror, type MirrorPullResult } from "./cloud-mirror"
+import { createSyncWorker, type SyncWorker } from "./sync-worker"
 import { encodePairing } from "../src/yanfield/lib/pairing"
 import type { DesktopCloudState } from "../src/yanfield/lib/app-mode"
 import {
@@ -73,6 +74,7 @@ let autoUpdateScheduler: AutoUpdateScheduler | null = null
 let autoUpdateSchedulerArmed = false
 let updateCheckCalls = 0
 let cloudConnected = false
+let syncWorker: SyncWorker | null = null
 let fallbackShown = false
 let lastConnection: CloudConnectionResult | null = null
 let lastMirror: (MirrorPullResult & { at: string; trigger: "auto" | "manual" }) | null = null
@@ -167,6 +169,21 @@ function installCloudTokenInjection(target: Electron.Session): void {
       }),
     })
   })
+}
+
+/** M2 后台同步：仅 local 模式且配置了中枢地址+令牌时启用；云端模式写入直达 hub。 */
+function ensureSyncWorker(): SyncWorker {
+  if (!syncWorker) {
+    syncWorker = createSyncWorker({
+      getHubUrl: () => {
+        const settings = cloudSettings()
+        return settings.mode === "local" ? (normalizeHubUrl(settings.hubUrl) ?? "") : ""
+      },
+      getToken: () => currentCloudToken(),
+      getBaselineDir: () => app.getPath("userData"),
+    })
+  }
+  return syncWorker
 }
 
 function cloudStateSnapshot(): DesktopCloudState {
@@ -507,6 +524,15 @@ function registerCloudIpc(): void {
       }
     }
     return { ok: true }
+  })
+  ipcMain.handle("yanfield:sync:get-state", (event) => {
+    if (!trustedIpcSender(event)) return { ok: false, error: "untrusted sender" }
+    return { ok: true, state: ensureSyncWorker().getState() }
+  })
+  ipcMain.handle("yanfield:sync:run", async (event) => {
+    if (!trustedIpcSender(event)) return { ok: false, error: "untrusted sender" }
+    const report = await ensureSyncWorker().runNow()
+    return { ok: true, report, state: ensureSyncWorker().getState() }
   })
 }
 
@@ -979,6 +1005,7 @@ if (isSecondProbe) {
     quitting = true
     if (shuttingDown) return
     shuttingDown = true
+    syncWorker?.stop()
     event.preventDefault()
     void (async () => {
       try {
@@ -1027,6 +1054,7 @@ if (isSecondProbe) {
     createTray()
     createMenu()
     handleFileArgs(process.argv.slice(1))
+    ensureSyncWorker().start()
     if (!app.isPackaged) console.log(`[yanfield] desktop URL: ${server.url}`)
 
     autoUpdater.autoDownload = false

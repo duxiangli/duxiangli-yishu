@@ -2,6 +2,7 @@ import { bad, handle, notFound, ok } from "@/lib/api-utils";
 import * as repo from "@/lib/repo";
 import type { Volume } from "@/lib/types";
 import {
+  optionalSyncId,
   pickFields,
   readBody,
   requireQueryParam,
@@ -30,5 +31,8 @@ export const POST = handle(async (request) => {
     input.title = input.title.trim();
     if (!input.title) return bad("卷标题不能为空");
   }
-  return ok(repo.createVolume(novelId, input), { status: 201 });
+  const syncId = optionalSyncId(body);
+  if (syncId === null) return bad("ID 格式无效");
+  if (syncId && repo.getVolume(syncId)) return bad("ID 已存在", 409);
+  return ok(repo.createVolume(novelId, { ...input, ...(syncId ? { id: syncId } : {}) }), { status: 201 });
 });

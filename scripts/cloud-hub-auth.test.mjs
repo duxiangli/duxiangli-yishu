@@ -610,6 +610,71 @@ try {
     console.log("[cloud-hub-auth] Group 5 passed (WAL online backup + authenticated snapshot download + temp cleanup)");
   }
 
+  // =========================================================================
+  // Group 6: M2 sync-manifest 契约 + novels/volumes 乐观锁 + ID 直通
+  // =========================================================================
+  {
+    const token = "sync-manifest-token-0123456789abcdef";
+    const { server, ready } = await startServer({
+      YANFIELD_HOST: "127.0.0.1",
+      YANFIELD_ACCESS_TOKEN: token,
+      YANFIELD_DB_PATH: path.join(tmpDir, "sync-manifest.db"),
+    });
+    const api = `${ready.url}/yanfield/api`;
+    const auth = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+
+    const unauth = await fetch(`${api}/novels/nov_sync_a/sync-manifest`);
+    assert.equal(unauth.status, 401, "sync-manifest 未鉴权必须 401");
+
+    const novelRes = await fetch(`${api}/novels`, { method: "POST", headers: auth, body: JSON.stringify({ id: "nov_sync_a", title: "同步测试作品" }) });
+    assert.equal(novelRes.status, 201, "ID 直通创建作品必须成功");
+    const novel = await novelRes.json();
+    assert.equal(novel.id, "nov_sync_a", "作品 ID 必须与调用方一致");
+    const dupRes = await fetch(`${api}/novels`, { method: "POST", headers: auth, body: JSON.stringify({ id: "nov_sync_a", title: "重复" }) });
+    assert.equal(dupRes.status, 409, "重复 ID 必须 409");
+    const badIdRes = await fetch(`${api}/novels`, { method: "POST", headers: auth, body: JSON.stringify({ id: "bad id!", title: "非法" }) });
+    assert.equal(badIdRes.status, 400, "非法 ID 格式必须 400");
+    const volRes = await fetch(`${api}/volumes`, { method: "POST", headers: auth, body: JSON.stringify({ novelId: "nov_sync_a", id: "vol_sync_a", title: "第一卷" }) });
+    assert.equal(volRes.status, 201, "ID 直通创建卷必须成功");
+    const chRes = await fetch(`${api}/chapters`, { method: "POST", headers: auth, body: JSON.stringify({ novelId: "nov_sync_a", id: "ch_sync_a", volumeId: "vol_sync_a", title: "第一章", content: "<p>同步正文。</p>" }) });
+    assert.equal(chRes.status, 201, "ID 直通创建章必须成功");
+    const chapter = await chRes.json();
+
+    const manifestRes = await fetch(`${api}/novels/nov_sync_a/sync-manifest`, { headers: auth });
+    assert.equal(manifestRes.status, 200);
+    const manifest = await manifestRes.json();
+    assert.equal(manifest.novel.id, "nov_sync_a");
+    assert.ok(manifest.novel.updatedAt, "novel 必须带 updatedAt");
+    assert.equal(manifest.volumes.length, 1);
+    assert.equal(manifest.volumes[0].id, "vol_sync_a");
+    assert.equal(manifest.chapters.length, 1);
+    const meta = manifest.chapters[0];
+    assert.equal(meta.id, "ch_sync_a");
+    assert.equal(meta.volumeId, "vol_sync_a");
+    assert.equal(typeof meta.contentHash, "string");
+    assert.equal(meta.contentHash.length, 64, "contentHash 必须是 sha256 hex");
+    const { createHash } = await import("node:crypto");
+    assert.equal(meta.contentHash, createHash("sha256").update(chapter.content, "utf8").digest("hex"), "contentHash 必须等于正文 sha256");
+    assert.equal(meta.wordCount, chapter.wordCount, "wordCount 必须与实体一致");
+    const missingRes = await fetch(`${api}/novels/nov_missing/sync-manifest`, { headers: auth });
+    assert.equal(missingRes.status, 404, "不存在作品的清单必须 404");
+
+    const staleNovel = await fetch(`${api}/novels/nov_sync_a`, { method: "PATCH", headers: auth, body: JSON.stringify({ title: "陈旧写", expectedUpdatedAt: "2000-01-01T00:00:00.000Z" }) });
+    assert.equal(staleNovel.status, 409, "作品陈旧基线必须 409");
+    const okNovel = await fetch(`${api}/novels/nov_sync_a`, { method: "PATCH", headers: auth, body: JSON.stringify({ title: "正确写", expectedUpdatedAt: manifest.novel.updatedAt }) });
+    assert.equal(okNovel.status, 200, "作品正确基线必须 200");
+    const staleVol = await fetch(`${api}/volumes/vol_sync_a`, { method: "PATCH", headers: auth, body: JSON.stringify({ title: "陈旧卷", expectedUpdatedAt: "2000-01-01T00:00:00.000Z" }) });
+    assert.equal(staleVol.status, 409, "卷陈旧基线必须 409");
+    const volNow = await (await fetch(`${api}/volumes/vol_sync_a`, { headers: auth })).json();
+    const okVol = await fetch(`${api}/volumes/vol_sync_a`, { method: "PATCH", headers: auth, body: JSON.stringify({ title: "正确卷", expectedUpdatedAt: volNow.updatedAt }) });
+    assert.equal(okVol.status, 200, "卷正确基线必须 200");
+    const legacyPatch = await fetch(`${api}/novels/nov_sync_a`, { method: "PATCH", headers: auth, body: JSON.stringify({ subtitle: "无锁" }) });
+    assert.equal(legacyPatch.status, 200, "不带 expectedUpdatedAt 的 PATCH 必须保持旧行为");
+
+    await server.stop();
+    console.log("[cloud-hub-auth] Group 6 passed (sync-manifest contract + novels/volumes 409 + ID passthrough)");
+  }
+
   console.log("[cloud-hub-auth] all groups passed");
 } catch (error) {
   failed = true;

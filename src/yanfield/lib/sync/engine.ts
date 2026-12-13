@@ -1,0 +1,543 @@
+/**
+ * M2 实体级同步引擎（桌面主进程 / Node 单测专用，不进浏览器 bundle）。
+ *
+ * 本地主写不变：拉取经 repo 层写本地库，推送经 hub REST（expectedUpdatedAt 乐观锁）。
+ * 基线三方决策见 decide.ts；冲突只标记不合并（diff3 留给 M3），绝不覆盖双端变更。
+ * 删除语义：清单缺席 + 基线存在 = 对端删除；守卫（锁定金句/存证）拒绝时只报告不强删。
+ * 令牌只进 Authorization 头；错误信息一律脱敏，不落日志明文。
+ */
+import { createHash } from "node:crypto";
+import * as repo from "@/lib/repo";
+import { tx } from "@/lib/db";
+import { countWords } from "@/lib/ui/cn";
+import { hasChapterLocks } from "@/lib/locks/repo";
+import { countProvenanceByChapter, countProvenanceByNovel } from "@/lib/review/repo";
+import type { Chapter, Novel, Volume } from "@/lib/types";
+import { SyncBaselineStore, entityKey } from "./baseline";
+import { decideEntity, sameEntity } from "./decide";
+import type {
+  BaselineEntry,
+  SyncChapterMeta,
+  SyncConflict,
+  SyncEntityKind,
+  SyncEntitySnapshot,
+  SyncManifest,
+  SyncNovelMeta,
+  SyncReport,
+  SyncVolumeMeta,
+} from "./types";
+
+export interface SyncEngineOptions {
+  hubUrl: string;
+  token: string;
+  baselineDir: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  novelIds?: string[];
+}
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+function sanitize(error: unknown, token: string): string {
+  let text = error instanceof Error ? error.message : String(error);
+  if (token) text = text.split(token).join("***");
+  return text.replace(/Bearer\s+\S+/gi, "Bearer ***").slice(0, 300);
+}
+
+interface HubResponse {
+  status: number;
+  body: Record<string, unknown> | null;
+}
+
+async function hubFetch(
+  opts: SyncEngineOptions,
+  method: string,
+  apiPath: string,
+  body?: Record<string, unknown>,
+): Promise<HubResponse> {
+  const base = opts.hubUrl.replace(/\/+$/, "");
+  const url = `${base}/yanfield/api${apiPath}`;
+  const hubOrigin = new URL(base).origin;
+  if (new URL(url).origin !== hubOrigin) throw new Error("sync url escaped hub origin");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  try {
+    const res = await (opts.fetchImpl ?? fetch)(url, {
+      method,
+      headers: {
+        ...(body ? { "content-type": "application/json" } : {}),
+        authorization: `Bearer ${opts.token}`,
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+    let json: Record<string, unknown> | null = null;
+    try {
+      json = (await res.json()) as Record<string, unknown>;
+    } catch {
+      /* 非 JSON 响应 */
+    }
+    return { status: res.status, body: json };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* ------------------------------ 快照构造 ------------------------------ */
+
+function novelFields(n: Novel): Record<string, unknown> {
+  return {
+    title: n.title, subtitle: n.subtitle, author: n.author, genre: n.genre, tags: n.tags,
+    synopsis: n.synopsis, coverKey: n.coverKey, status: n.status, wordGoal: n.wordGoal,
+    targetChapters: n.targetChapters, styleGuide: n.styleGuide, pov: n.pov, forbiddenWords: n.forbiddenWords,
+  };
+}
+
+function novelStruct(n: { title: string; subtitle: string; author: string; genre: string; tags: string[]; synopsis: string; coverKey: string; status: string; wordGoal: number; targetChapters: number; styleGuide: string; pov: string; forbiddenWords: string[] }): string {
+  return JSON.stringify([n.title, n.subtitle, n.author, n.genre, n.tags, n.synopsis, n.coverKey, n.status, n.wordGoal, n.targetChapters, n.styleGuide, n.pov, n.forbiddenWords]);
+}
+
+function novelSnapshot(n: Novel): SyncEntitySnapshot {
+  const struct = novelStruct(n);
+  return { kind: "novel", id: n.id, novelId: n.id, updatedAt: n.updatedAt, hash: sha256(struct), struct };
+}
+
+function remoteNovelSnapshot(m: SyncNovelMeta): SyncEntitySnapshot {
+  const struct = novelStruct(m);
+  return { kind: "novel", id: m.id, novelId: m.id, updatedAt: m.updatedAt, hash: sha256(struct), struct };
+}
+
+function volumeSnapshot(v: Volume): SyncEntitySnapshot {
+  const struct = JSON.stringify([v.title, v.summary, v.orderIndex]);
+  return { kind: "volume", id: v.id, novelId: v.novelId, updatedAt: v.updatedAt, hash: sha256(struct), struct };
+}
+
+function remoteVolumeSnapshot(v: SyncVolumeMeta, novelId: string): SyncEntitySnapshot {
+  const struct = JSON.stringify([v.title, v.summary, v.orderIndex]);
+  return { kind: "volume", id: v.id, novelId, updatedAt: v.updatedAt, hash: sha256(struct), struct };
+}
+
+function chapterStruct(c: { title: string; orderIndex: number; status: string; volumeId: string | null; summary: string; notes: string }): string {
+  return JSON.stringify([c.title, c.orderIndex, c.status, c.volumeId ?? null, c.summary, c.notes]);
+}
+
+function chapterSnapshot(c: Chapter): SyncEntitySnapshot {
+  return { kind: "chapter", id: c.id, novelId: c.novelId, updatedAt: c.updatedAt, hash: sha256(c.content), struct: chapterStruct(c) };
+}
+
+function remoteChapterSnapshot(c: SyncChapterMeta, novelId: string): SyncEntitySnapshot {
+  return { kind: "chapter", id: c.id, novelId, updatedAt: c.updatedAt, hash: c.contentHash, struct: chapterStruct(c) };
+}
+
+/* ------------------------------ 基线/冲突工件 ------------------------------ */
+
+interface SyncContext {
+  opts: SyncEngineOptions;
+  store: SyncBaselineStore;
+  entries: Map<string, BaselineEntry>;
+  report: SyncReport;
+}
+
+function setBaseline(ctx: SyncContext, snap: SyncEntitySnapshot, updatedAt: string, content?: string): void {
+  const key = entityKey(snap.kind, snap.id);
+  const prev = ctx.entries.get(key);
+  let contentRef = prev?.contentRef;
+  if (snap.kind === "chapter" && content !== undefined) contentRef = ctx.store.writeBaseContent(key, content);
+  ctx.entries.set(key, { ...snap, updatedAt, contentRef, syncedAt: new Date().toISOString() });
+}
+
+function dropBaseline(ctx: SyncContext, kind: SyncEntityKind, id: string): void {
+  const key = entityKey(kind, id);
+  const prev = ctx.entries.get(key);
+  if (prev?.contentRef) ctx.store.removeBaseContent(prev.contentRef);
+  ctx.entries.delete(key);
+}
+
+function dropNovelBaseline(ctx: SyncContext, novelId: string): void {
+  for (const [key, entry] of [...ctx.entries]) {
+    if (entry.novelId === novelId) {
+      if (entry.contentRef) ctx.store.removeBaseContent(entry.contentRef);
+      ctx.entries.delete(key);
+    }
+  }
+}
+
+function recordConflict(
+  ctx: SyncContext,
+  kind: SyncEntityKind,
+  id: string,
+  novelId: string,
+  decision: "conflict" | "conflict-delete",
+  versions: { base?: SyncConflict["base"]; local?: SyncConflict["local"]; remote?: SyncConflict["remote"] },
+): void {
+  const conflict: SyncConflict = { key: entityKey(kind, id), kind, id, novelId, decision, at: new Date().toISOString(), ...versions };
+  ctx.store.writeConflict(conflict);
+  ctx.report.conflicts.push(conflict);
+}
+
+function versionOf(snap: SyncEntitySnapshot | BaselineEntry | undefined, content?: string) {
+  if (!snap) return undefined;
+  return { updatedAt: snap.updatedAt, hash: snap.hash, struct: snap.struct, ...(content !== undefined ? { content } : {}) };
+}
+
+/** 推送 409：重拉对端当前版本 → 收敛或冲突（绝不覆盖）。 */
+async function resolvePush409(
+  ctx: SyncContext,
+  kind: SyncEntityKind,
+  id: string,
+  novelId: string,
+  localSnap: SyncEntitySnapshot,
+  localContent?: string,
+): Promise<void> {
+  const path = kind === "novel" ? `/novels/${id}` : kind === "volume" ? `/volumes/${id}` : `/chapters/${id}`;
+  const res = await hubFetch(ctx.opts, "GET", path);
+  if (res.status !== 200 || !res.body) {
+    recordConflict(ctx, kind, id, novelId, "conflict", { local: versionOf(localSnap, localContent) });
+    return;
+  }
+  const body = res.body as Record<string, unknown>;
+  const remoteSnap: SyncEntitySnapshot =
+    kind === "chapter"
+      ? { kind, id, novelId, updatedAt: String(body.updatedAt), hash: sha256(String(body.content ?? "")), struct: chapterStruct(body as unknown as Chapter) }
+      : kind === "volume"
+        ? volumeSnapshot(body as unknown as Volume)
+        : novelSnapshot(body as unknown as Novel);
+  if (sameEntity(localSnap, remoteSnap)) {
+    setBaseline(ctx, localSnap, remoteSnap.updatedAt, localContent);
+    ctx.report.converged += 1;
+  } else {
+    recordConflict(ctx, kind, id, novelId, "conflict", {
+      base: versionOf(ctx.entries.get(entityKey(kind, id)), ctx.store.readBaseContent(ctx.entries.get(entityKey(kind, id))?.contentRef)),
+      local: versionOf(localSnap, localContent),
+      remote: versionOf(remoteSnap, kind === "chapter" ? String(body.content ?? "") : undefined),
+    });
+  }
+}
+
+/* ------------------------------ 逐书同步 ------------------------------ */
+
+async function syncNovel(ctx: SyncContext, id: string): Promise<void> {
+  const { report } = ctx;
+  const hubRes = await hubFetch(ctx.opts, "GET", `/novels/${id}/sync-manifest`);
+  const localNovel = repo.getNovel(id);
+  const baseNovel = ctx.entries.get(entityKey("novel", id));
+
+  if (hubRes.status === 404) {
+    if (localNovel) {
+      const local = novelSnapshot(localNovel);
+      const decision = decideEntity({ base: baseNovel, local, remote: undefined });
+      if (decision === "create-remote") {
+        const created = await hubFetch(ctx.opts, "POST", "/novels", { id, ...novelFields(localNovel) });
+        if (created.status !== 201 || !created.body) throw new Error(`create novel HTTP ${created.status}`);
+        setBaseline(ctx, local, String(created.body.updatedAt));
+        report.createdRemote += 1;
+        const manifest = await hubFetch(ctx.opts, "GET", `/novels/${id}/sync-manifest`);
+        if (manifest.status === 200 && manifest.body) {
+          await syncVolumes(ctx, id, manifest.body as unknown as SyncManifest);
+          await syncChapters(ctx, id, manifest.body as unknown as SyncManifest);
+        }
+      } else if (decision === "delete-local") {
+        if (countProvenanceByNovel(id) > 0) {
+          report.errors.push({ key: entityKey("novel", id), code: "delete-guarded", message: "novel has provenance records; kept local" });
+          return;
+        }
+        repo.deleteNovel(id);
+        dropNovelBaseline(ctx, id);
+        report.deletedLocal += 1;
+      } else if (decision === "conflict-delete") {
+        recordConflict(ctx, "novel", id, id, "conflict-delete", { base: versionOf(baseNovel), local: versionOf(local) });
+      }
+    } else if (baseNovel) {
+      dropNovelBaseline(ctx, id);
+      report.converged += 1;
+    }
+    return;
+  }
+  if (hubRes.status !== 200 || !hubRes.body) throw new Error(`sync-manifest HTTP ${hubRes.status}`);
+  const manifest = hubRes.body as unknown as SyncManifest;
+
+  if (!localNovel) {
+    const remote = remoteNovelSnapshot(manifest.novel);
+    const decision = decideEntity({ base: baseNovel, local: undefined, remote });
+    if (decision === "create-local") {
+      const full = await hubFetch(ctx.opts, "GET", `/novels/${id}`);
+      if (full.status !== 200 || !full.body) throw new Error(`get novel HTTP ${full.status}`);
+      const created = repo.createNovel({ ...(full.body as unknown as Novel), id });
+      setBaseline(ctx, novelSnapshot(created), created.updatedAt);
+      report.createdLocal += 1;
+      await syncVolumes(ctx, id, manifest);
+      await syncChapters(ctx, id, manifest);
+    } else if (decision === "delete-remote") {
+      const del = await hubFetch(ctx.opts, "DELETE", `/novels/${id}`);
+      if (del.status === 200) {
+        dropNovelBaseline(ctx, id);
+        report.deletedRemote += 1;
+      } else {
+        report.errors.push({ key: entityKey("novel", id), code: "remote-delete-failed", message: `HTTP ${del.status}` });
+      }
+    } else if (decision === "conflict-delete") {
+      recordConflict(ctx, "novel", id, id, "conflict-delete", { base: versionOf(baseNovel), remote: versionOf(remote) });
+    }
+    return;
+  }
+
+  const localSnap = novelSnapshot(localNovel);
+  const remoteSnap = remoteNovelSnapshot(manifest.novel);
+  const decision = decideEntity({ base: baseNovel, local: localSnap, remote: remoteSnap });
+  if (decision === "push") {
+    const res = await hubFetch(ctx.opts, "PATCH", `/novels/${id}`, { ...novelFields(localNovel), expectedUpdatedAt: manifest.novel.updatedAt });
+    if (res.status === 200 && res.body) {
+      setBaseline(ctx, localSnap, String(res.body.updatedAt));
+      report.pushed += 1;
+    } else if (res.status === 409) {
+      await resolvePush409(ctx, "novel", id, id, localSnap);
+    } else {
+      throw new Error(`push novel HTTP ${res.status}`);
+    }
+  } else if (decision === "pull") {
+    const full = await hubFetch(ctx.opts, "GET", `/novels/${id}`);
+    if (full.status !== 200 || !full.body) throw new Error(`get novel HTTP ${full.status}`);
+    const updated = tx(() => repo.updateNovel(id, novelFields(full.body as unknown as Novel) as Partial<Novel>));
+    setBaseline(ctx, remoteSnap, updated.updatedAt);
+    report.pulled += 1;
+  } else if (decision === "converge") {
+    setBaseline(ctx, localSnap, localNovel.updatedAt);
+    report.converged += 1;
+  } else if (decision === "conflict") {
+    recordConflict(ctx, "novel", id, id, "conflict", { base: versionOf(baseNovel), local: versionOf(localSnap), remote: versionOf(remoteSnap) });
+  } else {
+    report.noop += 1;
+  }
+  await syncVolumes(ctx, id, manifest);
+  await syncChapters(ctx, id, manifest);
+}
+
+async function syncVolumes(ctx: SyncContext, novelId: string, manifest: SyncManifest): Promise<void> {
+  const { report } = ctx;
+  const localVols = repo.listVolumes(novelId);
+  const ids = new Set<string>([
+    ...localVols.map((v) => v.id),
+    ...manifest.volumes.map((v) => v.id),
+    ...[...ctx.entries.values()].filter((e) => e.kind === "volume" && e.novelId === novelId).map((e) => e.id),
+  ]);
+  for (const vid of ids) {
+    const key = entityKey("volume", vid);
+    try {
+      const local = localVols.find((v) => v.id === vid);
+      const remote = manifest.volumes.find((v) => v.id === vid);
+      const base = ctx.entries.get(key);
+      const localSnap = local ? volumeSnapshot(local) : undefined;
+      const remoteSnap = remote ? remoteVolumeSnapshot(remote, novelId) : undefined;
+      const decision = decideEntity({ base, local: localSnap, remote: remoteSnap });
+      if (decision === "noop") { report.noop += 1; continue; }
+      if (decision === "create-remote" && local && localSnap) {
+        const res = await hubFetch(ctx.opts, "POST", "/volumes", { novelId, id: vid, title: local.title, summary: local.summary, orderIndex: local.orderIndex });
+        if (res.status !== 201 || !res.body) throw new Error(`create volume HTTP ${res.status}`);
+        setBaseline(ctx, localSnap, String(res.body.updatedAt));
+        report.createdRemote += 1;
+      } else if (decision === "create-local" && remote && remoteSnap) {
+        const created = repo.createVolume(novelId, { id: vid, title: remote.title, summary: remote.summary, orderIndex: remote.orderIndex });
+        setBaseline(ctx, remoteSnap, created.updatedAt);
+        report.createdLocal += 1;
+      } else if (decision === "push" && local && localSnap && remote) {
+        const fields: Record<string, unknown> = {};
+        if (local.title !== remote.title) fields.title = local.title;
+        if (local.summary !== remote.summary) fields.summary = local.summary;
+        if (local.orderIndex !== remote.orderIndex) fields.orderIndex = local.orderIndex;
+        const res = await hubFetch(ctx.opts, "PATCH", `/volumes/${vid}`, { ...fields, expectedUpdatedAt: remote.updatedAt });
+        if (res.status === 200 && res.body) {
+          setBaseline(ctx, localSnap, String(res.body.updatedAt));
+          report.pushed += 1;
+        } else if (res.status === 409) {
+          await resolvePush409(ctx, "volume", vid, novelId, localSnap);
+        } else {
+          throw new Error(`push volume HTTP ${res.status}`);
+        }
+      } else if (decision === "pull" && remote && remoteSnap && local) {
+        const updated = tx(() => repo.updateVolume(vid, {
+          title: remote.title,
+          summary: remote.summary,
+          ...(remote.orderIndex !== local.orderIndex ? { orderIndex: remote.orderIndex } : {}),
+        }));
+        setBaseline(ctx, remoteSnap, updated.updatedAt);
+        report.pulled += 1;
+      } else if (decision === "delete-local") {
+        repo.deleteVolume(vid);
+        dropBaseline(ctx, "volume", vid);
+        report.deletedLocal += 1;
+      } else if (decision === "delete-remote") {
+        const del = await hubFetch(ctx.opts, "DELETE", `/volumes/${vid}`);
+        if (del.status === 200) {
+          dropBaseline(ctx, "volume", vid);
+          report.deletedRemote += 1;
+        } else {
+          report.errors.push({ key, code: "remote-delete-failed", message: `HTTP ${del.status}` });
+        }
+      } else if (decision === "delete-converge") {
+        dropBaseline(ctx, "volume", vid);
+        report.converged += 1;
+      } else if (decision === "converge" && localSnap) {
+        setBaseline(ctx, localSnap, localSnap.updatedAt);
+        report.converged += 1;
+      } else if (decision === "conflict" || decision === "conflict-delete") {
+        recordConflict(ctx, "volume", vid, novelId, decision, { base: versionOf(base), local: versionOf(localSnap), remote: versionOf(remoteSnap) });
+      }
+    } catch (error) {
+      report.errors.push({ key, code: "volume-sync-failed", message: sanitize(error, ctx.opts.token) });
+    }
+  }
+}
+
+async function syncChapters(ctx: SyncContext, novelId: string, manifest: SyncManifest): Promise<void> {
+  const { report } = ctx;
+  const localChs = repo.listChapters(novelId, true);
+  const ids = new Set<string>([
+    ...localChs.map((c) => c.id),
+    ...manifest.chapters.map((c) => c.id),
+    ...[...ctx.entries.values()].filter((e) => e.kind === "chapter" && e.novelId === novelId).map((e) => e.id),
+  ]);
+  for (const cid of ids) {
+    const key = entityKey("chapter", cid);
+    try {
+      const local = localChs.find((c) => c.id === cid);
+      const remote = manifest.chapters.find((c) => c.id === cid);
+      const base = ctx.entries.get(key);
+      const localSnap = local ? chapterSnapshot(local) : undefined;
+      const remoteSnap = remote ? remoteChapterSnapshot(remote, novelId) : undefined;
+      const decision = decideEntity({ base, local: localSnap, remote: remoteSnap });
+      if (decision === "noop") { report.noop += 1; continue; }
+      if (decision === "create-remote" && local && localSnap) {
+        const created = await hubFetch(ctx.opts, "POST", "/chapters", { novelId, id: cid, volumeId: local.volumeId, title: local.title, content: local.content, orderIndex: local.orderIndex });
+        if (created.status !== 201 || !created.body) throw new Error(`create chapter HTTP ${created.status}`);
+        const patched = await hubFetch(ctx.opts, "PATCH", `/chapters/${cid}`, { summary: local.summary, notes: local.notes, status: local.status, expectedUpdatedAt: String(created.body.updatedAt) });
+        if (patched.status !== 200 || !patched.body) throw new Error(`finalize chapter HTTP ${patched.status}`);
+        setBaseline(ctx, localSnap, String(patched.body.updatedAt), local.content);
+        report.createdRemote += 1;
+      } else if (decision === "create-local" && remote && remoteSnap) {
+        const full = await hubFetch(ctx.opts, "GET", `/chapters/${cid}`);
+        if (full.status !== 200 || !full.body) throw new Error(`get chapter HTTP ${full.status}`);
+        const rc = full.body as unknown as Chapter;
+        const created = repo.createChapter(novelId, { id: cid, title: rc.title, content: rc.content, volumeId: rc.volumeId, orderIndex: rc.orderIndex });
+        const updated = tx(() => repo.updateChapter(created.id, { summary: rc.summary, notes: rc.notes, status: rc.status, wordCount: countWords(rc.content) }));
+        setBaseline(ctx, remoteSnap, updated.updatedAt, rc.content);
+        report.createdLocal += 1;
+      } else if (decision === "push" && local && localSnap && remote) {
+        const fields: Record<string, unknown> = {};
+        if (local.title !== remote.title) fields.title = local.title;
+        if (local.summary !== remote.summary) fields.summary = local.summary;
+        if (local.notes !== remote.notes) fields.notes = local.notes;
+        if (local.status !== remote.status) fields.status = local.status;
+        if (localSnap.hash !== remote.contentHash) fields.content = local.content;
+        let updatedAt = remote.updatedAt;
+        if (Object.keys(fields).length > 0) {
+          const res = await hubFetch(ctx.opts, "PATCH", `/chapters/${cid}`, { ...fields, expectedUpdatedAt: remote.updatedAt });
+          if (res.status === 200 && res.body) {
+            updatedAt = String(res.body.updatedAt);
+          } else if (res.status === 409) {
+            await resolvePush409(ctx, "chapter", cid, novelId, localSnap, local.content);
+            continue;
+          } else {
+            throw new Error(`push chapter HTTP ${res.status}`);
+          }
+        }
+        if (local.volumeId !== remote.volumeId || local.orderIndex !== remote.orderIndex) {
+          const moved = await hubFetch(ctx.opts, "POST", `/chapters/${cid}/move`, { volumeId: local.volumeId, orderIndex: local.orderIndex });
+          if (moved.status === 200 && moved.body) updatedAt = String(moved.body.updatedAt);
+          else if (moved.status !== 200) throw new Error(`move chapter HTTP ${moved.status}`);
+        }
+        setBaseline(ctx, localSnap, updatedAt, local.content);
+        report.pushed += 1;
+      } else if (decision === "pull" && remote && remoteSnap) {
+        const full = await hubFetch(ctx.opts, "GET", `/chapters/${cid}`);
+        if (full.status !== 200 || !full.body) throw new Error(`get chapter HTTP ${full.status}`);
+        const rc = full.body as unknown as Chapter;
+        const updated = tx(() => {
+          const next = repo.updateChapter(cid, { title: rc.title, content: rc.content, summary: rc.summary, notes: rc.notes, status: rc.status, wordCount: countWords(rc.content) });
+          if (local && (local.volumeId !== rc.volumeId || local.orderIndex !== rc.orderIndex)) {
+            return repo.moveChapter(cid, { volumeId: rc.volumeId, orderIndex: rc.orderIndex });
+          }
+          return next;
+        });
+        setBaseline(ctx, remoteSnap, updated.updatedAt, rc.content);
+        report.pulled += 1;
+      } else if (decision === "delete-local") {
+        if (hasChapterLocks(cid) || countProvenanceByChapter(cid) > 0) {
+          report.errors.push({ key, code: "delete-guarded", message: "chapter has locks/provenance; kept local" });
+          continue;
+        }
+        repo.deleteChapter(cid);
+        dropBaseline(ctx, "chapter", cid);
+        report.deletedLocal += 1;
+      } else if (decision === "delete-remote") {
+        const del = await hubFetch(ctx.opts, "DELETE", `/chapters/${cid}`);
+        if (del.status === 200) {
+          dropBaseline(ctx, "chapter", cid);
+          report.deletedRemote += 1;
+        } else {
+          report.errors.push({ key, code: "remote-delete-failed", message: `HTTP ${del.status}` });
+        }
+      } else if (decision === "delete-converge") {
+        dropBaseline(ctx, "chapter", cid);
+        report.converged += 1;
+      } else if (decision === "converge" && localSnap && local) {
+        setBaseline(ctx, localSnap, local.updatedAt, local.content);
+        report.converged += 1;
+      } else if (decision === "conflict" || decision === "conflict-delete") {
+        let remoteContent: string | undefined;
+        if (remote) {
+          const full = await hubFetch(ctx.opts, "GET", `/chapters/${cid}`);
+          if (full.status === 200 && full.body) remoteContent = String((full.body as Record<string, unknown>).content ?? "");
+        }
+        recordConflict(ctx, "chapter", cid, novelId, decision, {
+          base: versionOf(base, ctx.store.readBaseContent(base?.contentRef)),
+          local: versionOf(localSnap, local?.content),
+          remote: versionOf(remoteSnap, remoteContent),
+        });
+      }
+    } catch (error) {
+      report.errors.push({ key, code: "chapter-sync-failed", message: sanitize(error, ctx.opts.token) });
+    }
+  }
+}
+
+/** 单轮双向同步：hub 无状态，基线只存客户端；冲突标记不合并，守卫拒绝只报告。 */
+export async function runSyncOnce(opts: SyncEngineOptions): Promise<SyncReport> {
+  const report: SyncReport = {
+    startedAt: new Date().toISOString(), finishedAt: "", ok: true, novels: 0,
+    pulled: 0, pushed: 0, createdRemote: 0, createdLocal: 0, deletedLocal: 0, deletedRemote: 0,
+    converged: 0, noop: 0, conflicts: [], errors: [],
+  };
+  const store = new SyncBaselineStore(opts.baselineDir);
+  const { entries } = store.load();
+  const ctx: SyncContext = { opts, store, entries, report };
+  try {
+    const hubList = await hubFetch(opts, "GET", "/novels");
+    if (hubList.status !== 200 || !hubList.body) throw new Error(`hub /novels HTTP ${hubList.status}`);
+    const hubIds = ((hubList.body.items ?? []) as Array<{ id: string }>).map((n) => String(n.id));
+    const localIds = repo.listNovels().map((n) => n.id);
+    let ids = [...new Set([...hubIds, ...localIds])];
+    if (opts.novelIds?.length) ids = ids.filter((id) => opts.novelIds!.includes(id));
+    for (const id of ids) {
+      report.novels += 1;
+      try {
+        await syncNovel(ctx, id);
+      } catch (error) {
+        report.errors.push({ key: entityKey("novel", id), code: "novel-sync-failed", message: sanitize(error, opts.token) });
+      }
+    }
+  } catch (error) {
+    report.errors.push({ code: "hub-unreachable", message: sanitize(error, opts.token) });
+  }
+  report.finishedAt = new Date().toISOString();
+  try {
+    store.save(entries, report.finishedAt);
+  } catch (error) {
+    report.errors.push({ code: "baseline-save-failed", message: sanitize(error, opts.token) });
+  }
+  report.ok = report.errors.length === 0;
+  return report;
+}

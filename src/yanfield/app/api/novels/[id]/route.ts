@@ -1,4 +1,5 @@
 import { bad, handle, notFound, ok } from "@/lib/api-utils";
+import { tx } from "@/lib/db";
 import * as repo from "@/lib/repo";
 import { isValidNovelWordGoal, MAX_NOVEL_WORD_GOAL } from "@/lib/novel-goal";
 import type { Novel } from "@/lib/types";
@@ -45,7 +46,14 @@ export const PATCH = handle<{ id: string }>(async (request, { params }) => {
     if (!patch.title) return bad("作品标题不能为空");
   }
   if (Object.keys(patch).length === 0) return bad("没有可更新的字段");
-  return ok(repo.updateNovel(params.id, patch));
+  return tx(() => {
+    const current = repo.getNovel(params.id);
+    if (!current) return notFound("作品不存在");
+    if (body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== current.updatedAt) {
+      return bad("作品已有新修改。请刷新后再试。", 409);
+    }
+    return ok(repo.updateNovel(params.id, patch));
+  });
 });
 
 export const DELETE = handle<{ id: string }>(async (_request, { params }) => {

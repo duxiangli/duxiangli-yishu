@@ -66,7 +66,7 @@ function novelFromRow(r: Row): Novel {
   };
 }
 
-export type CreateNovelInput = { title: string } & Partial<Omit<Novel, "id" | "createdAt" | "updatedAt" | "lastOpenedAt">>;
+export type CreateNovelInput = { title: string; id?: string } & Partial<Omit<Novel, "id" | "createdAt" | "updatedAt" | "lastOpenedAt">>;
 
 export function listNovels(): Novel[] {
   return all<Row>("SELECT * FROM novels ORDER BY COALESCE(last_opened_at, updated_at) DESC").map(novelFromRow);
@@ -79,7 +79,7 @@ export function getNovel(id: ID): Novel | undefined {
 
 export function createNovel(input: CreateNovelInput): Novel {
   const now = nowIso();
-  const id = uid("nov");
+  const id = input.id ?? uid("nov");
   const data: Novel = {
     id,
     title: input.title || "未命名作品",
@@ -150,12 +150,12 @@ export function getVolume(id: ID): Volume | undefined {
 
 export function createVolume(
   novelId: ID,
-  input: Partial<Pick<Volume, "title" | "summary" | "orderIndex">> = {},
+  input: Partial<Pick<Volume, "title" | "summary" | "orderIndex">> & { id?: string } = {},
 ): Volume {
   const now = nowIso();
   const count = n(get<{ c: number }>("SELECT COUNT(*) AS c FROM volumes WHERE novel_id = ?", [novelId])?.c);
   const vol: Volume = {
-    id: uid("vol"),
+    id: input.id ?? uid("vol"),
     novelId,
     title: input.title?.trim() || `第 ${count + 1} 卷`,
     summary: input.summary ?? "",
@@ -319,7 +319,7 @@ function syncNovelChaptersOrderToMemoryWorkspace(novelId: ID): void {
 
 export function createChapter(
   novelId: ID,
-  input: { title?: string; volumeId?: ID | null; orderIndex?: number; content?: string } = {},
+  input: { title?: string; volumeId?: ID | null; orderIndex?: number; content?: string; id?: string } = {},
   options: { trackWriting?: boolean; skipMemorySync?: boolean } = {},
 ): Chapter {
   const now = nowIso();
@@ -328,7 +328,7 @@ export function createChapter(
     : all<Row>("SELECT * FROM chapters WHERE novel_id = ? ORDER BY order_index", [novelId]);
   const count = siblings.length;
   const chapter: Chapter = {
-    id: uid("ch"),
+    id: input.id ?? uid("ch"),
     novelId,
     volumeId: input.volumeId ?? null,
     title: input.title?.trim() || `第 ${count + 1} 章`,

@@ -5,6 +5,7 @@ import type { Novel } from "@/lib/types";
 import { listNovelSummaries } from "@/app/api/_lib/novels";
 import {
   NOVEL_STATUSES,
+  optionalSyncId,
   pickEnum,
   pickFields,
   readBody,
@@ -39,6 +40,9 @@ export const POST = handle(async (request) => {
     return bad(`全书目标字数必须是 0 至 ${MAX_NOVEL_WORD_GOAL.toLocaleString("zh-CN")} 之间的整数`);
   }
   const status = pickEnum(body, "status", NOVEL_STATUSES, "作品状态");
-  const created = repo.createNovel({ ...input, title, ...(status ? { status } : {}) });
+  const syncId = optionalSyncId(body);
+  if (syncId === null) return bad("ID 格式无效");
+  if (syncId && repo.getNovel(syncId)) return bad("ID 已存在", 409);
+  const created = repo.createNovel({ ...input, title, ...(syncId ? { id: syncId } : {}), ...(status ? { status } : {}) });
   return ok(created, { status: 201 });
 });

@@ -53,6 +53,20 @@ export async function readOptionalBody(request: Request): Promise<Json> {
   return body;
 }
 
+/* ------------------------------ 同步 ID 直通 ------------------------------ */
+
+const SYNC_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * 跨端同步创建时的可选 ID 直通：undefined = 未传（服务端生成）；
+ * null = 格式非法；字符串 = 校验通过的调用方 ID（保持双端 ID 一致，免 idmap）。
+ */
+export function optionalSyncId(body: Json): string | null | undefined {
+  if (body.id === undefined) return undefined;
+  if (typeof body.id !== "string" || !SYNC_ID_PATTERN.test(body.id)) return null;
+  return body.id;
+}
+
 /* ------------------------------ 字段校验 ------------------------------ */
 
 export type FieldType = "str" | "num" | "bool" | "str|null" | "num|null" | "str[]" | "obj" | "json";

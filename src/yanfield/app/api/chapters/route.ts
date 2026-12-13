@@ -3,6 +3,7 @@ import * as repo from "@/lib/repo";
 import type { Chapter } from "@/lib/types";
 import { countWords } from "@/app/api/_lib/text";
 import {
+  optionalSyncId,
   pickFields,
   queryParam,
   readBody,
@@ -41,7 +42,11 @@ export const POST = handle(async (request) => {
     if (!volume || volume.novelId !== novelId) return bad("卷不存在或不属于该作品");
   }
   if (typeof input.title === "string" && !input.title.trim()) return bad("章节标题不能为空");
+  const syncId = optionalSyncId(body);
+  if (syncId === null) return bad("ID 格式无效");
+  if (syncId && repo.getChapter(syncId)) return bad("ID 已存在", 409);
   const chapter = repo.createChapter(novelId, {
+    ...(syncId ? { id: syncId } : {}),
     title: input.title,
     content: input.content,
     volumeId: input.volumeId,
