@@ -12,6 +12,8 @@
  * - G10 push 409 → 重拉裁决（冲突保双端）
  * - G11 卷重排兄弟 updatedAt 噪声 → noop（结构判等）
  * - G12 worker 启用/禁用状态机
+ * - G13 非同段双改自动合并回写双端；G14 同段双改冲突预览；G15 删除 vs 编辑；G16 字段级三方
+ * - G17 keep-local；G18 keep-remote；G19 use-merged+copy-remote；G20 冲突路由往返+遍历防护；G21 卷字段合并/重建/本地缺失
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -33,7 +35,7 @@ if (!fs.existsSync(serverEntry)) {
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "yanfield-desktop-sync-"));
 const localDbPath = path.join(tmpDir, "local.db");
 const hubDbPath = path.join(tmpDir, "hub.db");
-const baselineDir = path.join(tmpDir, "baseline");
+const baselineDir = tmpDir; // 与路由 dataDir=dirname(dbPath) 一致，路由/引擎共享基线目录
 process.env.YANFIELD_DB_PATH = localDbPath;
 
 /* ------------------------------ 本地侧打包 ------------------------------ */
@@ -49,6 +51,9 @@ fs.writeFileSync(
     `export * as decide from ${JSON.stringify(path.join(root, "src/yanfield/lib/sync/decide.ts"))};`,
     `export * as baseline from ${JSON.stringify(path.join(root, "src/yanfield/lib/sync/baseline.ts"))};`,
     `export * as worker from ${JSON.stringify(path.join(root, "desktop/sync-worker.ts"))};`,
+    `export * as conflictsRoute from ${JSON.stringify(path.join(root, "src/yanfield/app/api/sync/conflicts/route.ts"))};`,
+    `export * as conflictDetailRoute from ${JSON.stringify(path.join(root, "src/yanfield/app/api/sync/conflicts/[file]/route.ts"))};`,
+    `export * as conflictResolveRoute from ${JSON.stringify(path.join(root, "src/yanfield/app/api/sync/conflicts/[file]/resolve/route.ts"))};`,
   ].join("\n"),
   "utf8",
 );
@@ -63,7 +68,22 @@ await esbuild.build({
   alias: { "@": path.join(root, "src/yanfield") },
   logLevel: "silent",
 });
-const { repo, dbMod, engine, decide, baseline, worker } = await import(pathToFileURL(outPath).href);
+const { repo, dbMod, engine, decide, baseline, worker, conflictsRoute, conflictDetailRoute, conflictResolveRoute } = await import(pathToFileURL(outPath).href);
+
+const latestConflict = (prefix) => {
+  const dir = path.join(baselineDir, "conflicts");
+  const files = fs.readdirSync(dir).filter((x) => x.startsWith(prefix)).sort();
+  return files[files.length - 1];
+};
+const makeChapterConflict = async (cid, baseContent, localContent, remoteContent) => {
+  assert.equal((await hubJson("POST", "/chapters", { novelId: "nov_ds_a", id: cid, volumeId: "vol_ds_a", title: cid, content: baseContent })).status, 201);
+  await engine.runSyncOnce(opts);
+  repo.updateChapter(cid, { content: localContent });
+  assert.equal((await hubJson("PATCH", `/chapters/${cid}`, { content: remoteContent })).status, 200);
+  const report = await engine.runSyncOnce(opts);
+  assert.ok(report.conflicts.length >= 1, "前置必须产生冲突");
+  return latestConflict(`chapter-${cid}-`);
+};
 
 /* ------------------------------ hub 夹具 ------------------------------ */
 
@@ -311,7 +331,170 @@ try {
     console.log("[desktop-sync] G12 passed (worker enable/disable state machine)");
   }
 
-  console.log("[desktop-sync] ALL 12 GROUPS PASSED");
+  // G13 非同段双改 → diff3 自动合并回写双端
+  {
+    assert.equal((await hubJson("POST", "/chapters", { novelId: "nov_ds_a", id: "ch_ds_m", volumeId: "vol_ds_a", title: "合并章", content: "<p>A</p><p>B</p><p>C</p>" })).status, 201);
+    await engine.runSyncOnce(opts);
+    repo.updateChapter("ch_ds_m", { content: "<p>A1</p><p>B</p><p>C</p>" });
+    assert.equal((await hubJson("PATCH", "/chapters/ch_ds_m", { content: "<p>A</p><p>B</p><p>C1</p>" })).status, 200);
+    const report = await engine.runSyncOnce(opts);
+    assert.equal(report.ok, true, JSON.stringify(report.errors));
+    assert.ok(report.merged >= 1, "非同段双改必须自动合并");
+    assert.equal(repo.getChapter("ch_ds_m").content, "<p>A1</p><p>B</p><p>C1</p>", "本地必须拿到合并结果");
+    assert.equal((await hubJson("GET", "/chapters/ch_ds_m")).body.content, "<p>A1</p><p>B</p><p>C1</p>", "远端必须拿到合并结果");
+    console.log("[desktop-sync] G13 passed (non-same-paragraph auto-merge writes both ends)");
+  }
+
+  // G14 同段双改 → 冲突工件带合并预览，双端原文保留
+  {
+    repo.updateChapter("ch_ds_m", { content: "<p>A1</p><p>B-L</p><p>C1</p>" });
+    assert.equal((await hubJson("PATCH", "/chapters/ch_ds_m", { content: "<p>A1</p><p>B-R</p><p>C1</p>" })).status, 200);
+    const report = await engine.runSyncOnce(opts);
+    assert.ok(report.conflicts.length >= 1, "同段双改必须冲突");
+    assert.equal(repo.getChapter("ch_ds_m").content, "<p>A1</p><p>B-L</p><p>C1</p>", "本地原文保留");
+    assert.equal((await hubJson("GET", "/chapters/ch_ds_m")).body.content, "<p>A1</p><p>B-R</p><p>C1</p>", "远端原文保留");
+    const dir = path.join(baselineDir, "conflicts");
+    const files = fs.readdirSync(dir).filter((f) => f.startsWith("chapter-ch_ds_m-")).sort();
+    const artifact = JSON.parse(fs.readFileSync(path.join(dir, files[files.length - 1]), "utf8"));
+    assert.ok(artifact.mergePreview, "冲突工件必须带合并预览");
+    assert.ok(Array.isArray(artifact.mergeConflicts) && artifact.mergeConflicts.length >= 1, "必须带段落冲突明细");
+    console.log("[desktop-sync] G14 passed (same-paragraph conflict with merge preview keeps both ends)");
+  }
+
+  // G15 删除 vs 编辑 → conflict-delete，绝不自动删远端
+  {
+    assert.equal((await hubJson("POST", "/chapters", { novelId: "nov_ds_a", id: "ch_ds_d", volumeId: "vol_ds_a", title: "待删章", content: "<p>D</p>" })).status, 201);
+    await engine.runSyncOnce(opts);
+    repo.deleteChapter("ch_ds_d");
+    assert.equal((await hubJson("PATCH", "/chapters/ch_ds_d", { content: "<p>D2</p>" })).status, 200);
+    const report = await engine.runSyncOnce(opts);
+    assert.ok(report.conflicts.some((c) => c.decision === "conflict-delete"), "删除 vs 编辑必须 conflict-delete");
+    assert.equal((await hubJson("GET", "/chapters/ch_ds_d")).status, 200, "远端编辑版必须保留");
+    assert.equal(repo.getChapter("ch_ds_d"), undefined, "本地删除状态保留");
+    console.log("[desktop-sync] G15 passed (delete-edit conflict never auto-deletes)");
+  }
+
+  // G16 字段级三方：本地改标题 + 远端改正文 → 双端合并
+  {
+    assert.equal((await hubJson("POST", "/chapters", { novelId: "nov_ds_a", id: "ch_ds_f", volumeId: "vol_ds_a", title: "原标题", content: "<p>F</p>" })).status, 201);
+    await engine.runSyncOnce(opts);
+    repo.updateChapter("ch_ds_f", { title: "本地标题" });
+    assert.equal((await hubJson("PATCH", "/chapters/ch_ds_f", { content: "<p>F2</p>" })).status, 200);
+    const report = await engine.runSyncOnce(opts);
+    assert.equal(report.ok, true, JSON.stringify(report.errors));
+    assert.ok(report.merged >= 1, "字段级三方必须自动合并");
+    const local = repo.getChapter("ch_ds_f");
+    assert.equal(local.title, "本地标题");
+    assert.equal(local.content, "<p>F2</p>");
+    const remote = (await hubJson("GET", "/chapters/ch_ds_f")).body;
+    assert.equal(remote.title, "本地标题");
+    assert.equal(remote.content, "<p>F2</p>");
+    console.log("[desktop-sync] G16 passed (field-level three-way title+content merge)");
+  }
+
+  // G17 keep-local：基线:=远端 → 下轮 push 本地覆盖远端
+  {
+    const file = await makeChapterConflict("ch_ds_r", "<p>R0</p>", "<p>R-L</p>", "<p>R-R</p>");
+    const resolved = await engine.resolveSyncConflict({ baselineDir, file, action: "keep-local" });
+    assert.equal(resolved.ok, true, JSON.stringify(resolved));
+    const report = await engine.runSyncOnce(opts);
+    assert.equal(report.ok, true, JSON.stringify(report.errors));
+    assert.ok(report.pushed >= 1, "keep-local 后必须推送本地");
+    assert.equal((await hubJson("GET", "/chapters/ch_ds_r")).body.content, "<p>R-L</p>");
+    assert.equal(fs.existsSync(path.join(baselineDir, "conflicts", file)), false, "工件必须删除");
+    console.log("[desktop-sync] G17 passed (keep-local baseline semantics push local)");
+  }
+
+  // G18 keep-remote：远端应用本地 → 下轮 noop
+  {
+    const file = await makeChapterConflict("ch_ds_r2", "<p>S0</p>", "<p>S-L</p>", "<p>S-R</p>");
+    const resolved = await engine.resolveSyncConflict({ baselineDir, file, action: "keep-remote" });
+    assert.equal(resolved.ok, true, JSON.stringify(resolved));
+    assert.equal(repo.getChapter("ch_ds_r2").content, "<p>S-R</p>", "本地必须变为远端版本");
+    const report = await engine.runSyncOnce(opts);
+    assert.equal(report.pulled + report.pushed, 0, "keep-remote 后必须 noop");
+    console.log("[desktop-sync] G18 passed (keep-remote applies remote then noop)");
+  }
+
+  // G19 use-merged + copy-remote
+  {
+    const file = await makeChapterConflict("ch_ds_p", "<p>A</p><p>B</p><p>C</p>", "<p>A-L</p><p>B-L</p><p>C</p>", "<p>A-R</p><p>B</p><p>C-R</p>");
+    const artifact = JSON.parse(fs.readFileSync(path.join(baselineDir, "conflicts", file), "utf8"));
+    assert.ok(artifact.mergePreview, "必须带合并预览");
+    const resolved = await engine.resolveSyncConflict({ baselineDir, file, action: "use-merged" });
+    assert.equal(resolved.ok, true, JSON.stringify(resolved));
+    assert.equal(repo.getChapter("ch_ds_p").content, artifact.mergePreview, "本地必须写入合并预览");
+    await engine.runSyncOnce(opts);
+    assert.equal((await hubJson("GET", "/chapters/ch_ds_p")).body.content, artifact.mergePreview, "远端必须拿到合并结果");
+    const file2 = await makeChapterConflict("ch_ds_p2", "<p>T0</p>", "<p>T-L</p>", "<p>T-R</p>");
+    const copied = await engine.resolveSyncConflict({ baselineDir, file: file2, action: "copy-remote" });
+    assert.equal(copied.ok, true, JSON.stringify(copied));
+    const copies = repo.listChapters("nov_ds_a", true).filter((c) => c.title.startsWith("冲突副本"));
+    assert.ok(copies.length >= 1, "必须生成副本章");
+    assert.equal(copies[copies.length - 1].content, "<p>T-R</p>");
+    await engine.runSyncOnce(opts);
+    assert.equal((await hubJson("GET", "/chapters/ch_ds_p2")).body.content, "<p>T-L</p>", "原件按 keep-local 推送");
+    console.log("[desktop-sync] G19 passed (use-merged writes preview + copy-remote keeps both)");
+  }
+
+  // G20 冲突路由往返 + 遍历防护
+  {
+    const file = await makeChapterConflict("ch_ds_r3", "<p>U0</p>", "<p>U-L</p>", "<p>U-R</p>");
+    const listRes = await conflictsRoute.GET(new Request("http://yanfield.local/api/sync/conflicts"), { params: Promise.resolve({}) });
+    assert.equal(listRes.status, 200);
+    const list = await listRes.json();
+    assert.ok(list.items.some((x) => x.file === file), "清单必须含新工件");
+    assert.ok(list.items.every((x) => !x.file.includes("/") && !x.file.includes("\\")), "只回相对文件名");
+    const detailRes = await conflictDetailRoute.GET(new Request(`http://yanfield.local/api/sync/conflicts/${file}`), { params: Promise.resolve({ file }) });
+    assert.equal(detailRes.status, 200);
+    const detail = await detailRes.json();
+    assert.equal(detail.id, "ch_ds_r3");
+    const traversal = await conflictDetailRoute.GET(new Request("http://yanfield.local/api/sync/conflicts/x"), { params: Promise.resolve({ file: "../sync-state.json" }) });
+    assert.equal(traversal.status, 404, "路径遍历必须拒绝");
+    const badAction = await conflictResolveRoute.POST(new Request("http://yanfield.local/api/sync/conflicts/x/resolve", { method: "POST", body: JSON.stringify({ action: "nuke" }) }), { params: Promise.resolve({ file }) });
+    assert.equal(badAction.status, 400, "未知动作必须 400");
+    const resolveRes = await conflictResolveRoute.POST(new Request("http://yanfield.local/api/sync/conflicts/x/resolve", { method: "POST", body: JSON.stringify({ action: "keep-local" }) }), { params: Promise.resolve({ file }) });
+    assert.equal(resolveRes.status, 200);
+    const after = await (await conflictsRoute.GET(new Request("http://yanfield.local/api/sync/conflicts"), { params: Promise.resolve({}) })).json();
+    assert.ok(!after.items.some((x) => x.file === file), "解决后清单必须移除");
+    console.log("[desktop-sync] G20 passed (conflict routes roundtrip + traversal guard)");
+  }
+
+  // G21 书/卷 keep-remote 重建 + keep-local 本地缺失
+  {
+    const file = await makeChapterConflict("ch_ds_v", "<p>V0</p>", "<p>V-L</p>", "<p>V-R</p>");
+    assert.ok(file);
+    // 卷冲突：远端改标题 + 本地改摘要
+    assert.equal((await hubJson("POST", "/volumes", { novelId: "nov_ds_a", id: "vol_ds_z", title: "卷Z" })).status, 201);
+    await engine.runSyncOnce(opts);
+    repo.updateVolume("vol_ds_z", { summary: "本地摘要" });
+    const volNow = (await hubJson("GET", "/volumes/vol_ds_z")).body;
+    assert.equal((await hubJson("PATCH", "/volumes/vol_ds_z", { title: "卷Z-远端" })).status, 200);
+    const volReport = await engine.runSyncOnce(opts);
+    assert.equal(volReport.ok, true, JSON.stringify(volReport.errors));
+    const volLocal = repo.getVolume("vol_ds_z");
+    assert.equal(volLocal.summary, "本地摘要", "本地摘要保留");
+    assert.equal((await hubJson("GET", "/volumes/vol_ds_z")).body.title, "卷Z-远端", "远端标题保留");
+    // keep-remote 重建：本地删掉章后，冲突工件仍可重建
+    const file2 = await makeChapterConflict("ch_ds_rebuild", "<p>W0</p>", "<p>W-L</p>", "<p>W-R</p>");
+    repo.deleteChapter("ch_ds_rebuild");
+    const rebuilt = await engine.resolveSyncConflict({ baselineDir, file: file2, action: "keep-remote" });
+    assert.equal(rebuilt.ok, true, JSON.stringify(rebuilt));
+    const restored = repo.getChapter("ch_ds_rebuild");
+    assert.ok(restored, "keep-remote 必须重建本地章");
+    assert.equal(restored.content, "<p>W-R</p>");
+    // keep-local 且本地缺失 → 清基线，下轮 delete-remote
+    const file3 = await makeChapterConflict("ch_ds_gone", "<p>G0</p>", "<p>G-L</p>", "<p>G-R</p>");
+    repo.deleteChapter("ch_ds_gone");
+    const keptLocal = await engine.resolveSyncConflict({ baselineDir, file: file3, action: "keep-local" });
+    assert.equal(keptLocal.ok, true, JSON.stringify(keptLocal));
+    const del = await engine.runSyncOnce(opts);
+    assert.ok(del.deletedRemote >= 1, "本地缺失 + keep-local 必须传导远端删除");
+    assert.equal((await hubJson("GET", "/chapters/ch_ds_gone")).status, 404);
+    console.log("[desktop-sync] G21 passed (volume field merge + keep-remote rebuild + keep-local when local absent)");
+  }
+
+  console.log("[desktop-sync] ALL 21 GROUPS PASSED");
 } catch (error) {
   failed = true;
   console.error("[desktop-sync] FAILED:", error);

@@ -2,9 +2,11 @@
  * 弱网 / 离线本地草稿箱（纯逻辑 + 可注入存储）。
  *
  * - 按 (hubOrigin, bookId, chapterId) 分桶，记录拉取时的云端时间戳 baseUpdatedAt；
- * - 恢复联网后先比对云端 updatedAt：一致才静默回写，不一致一律判冲突，绝不静默覆盖；
+ * - 恢复联网后先比对云端 updatedAt：一致才静默回写；不一致走 M3 diff3 三方裁决：
+ *   有基线正文且非同段双改 → 自动合并回写；同段双改/无基线 → 冲突卡片，绝不静默覆盖；
  * - 运行时走 IndexedDB（createIndexedDbDraftStorage），单测注入 createMemoryDraftStorage。
  */
+import { mergeChapter, type ChapterVersion, type MergeConflict } from "@/lib/sync/merge";
 
 export interface OfflineDraft {
   key: string;
@@ -15,6 +17,10 @@ export interface OfflineDraft {
   content: string;
   /** 拉取这份草稿时云端章节的 updatedAt；冲突判定只看它。 */
   baseUpdatedAt: string;
+  /** M3：拉取时的云端正文/标题/结构字段快照，diff3 的 merge base（旧草稿可缺省）。 */
+  baseContent?: string;
+  baseTitle?: string;
+  baseFields?: { summary?: string; notes?: string; status?: string; orderIndex?: number; volumeId?: string | null };
   localSavedAt: number;
 }
 
@@ -29,6 +35,11 @@ export interface ServerChapter {
   updatedAt: string;
   title?: string;
   content?: string;
+  summary?: string;
+  notes?: string;
+  status?: string;
+  orderIndex?: number;
+  volumeId?: string | null;
 }
 
 export interface DraftSyncDeps {
@@ -39,16 +50,17 @@ export interface DraftSyncDeps {
 }
 
 export type DraftSyncOutcome =
-  | { status: "pushed"; draft: OfflineDraft; serverUpdatedAt: string }
-  | { status: "conflict"; draft: OfflineDraft; serverUpdatedAt: string; server: ServerChapter }
+  | { status: "pushed"; draft: OfflineDraft; serverUpdatedAt: string; merged?: boolean }
+  | { status: "conflict"; draft: OfflineDraft; serverUpdatedAt: string; server: ServerChapter; mergePreview?: string; mergeConflicts?: MergeConflict[] }
   | { status: "failed"; draft: OfflineDraft; message: string };
 
-export type ConflictStrategy = "overwrite" | "discard" | "copy";
+export type ConflictStrategy = "overwrite" | "discard" | "copy" | "merge";
 
 export type ConflictResolution =
   | { status: "pushed"; text: string }
   | { status: "discarded"; text: string }
-  | { status: "copied"; text: string };
+  | { status: "copied"; text: string }
+  | { status: "merged"; text: string };
 
 export function draftKey(hubOrigin: string, bookId: string, chapterId: string): string {
   return `${hubOrigin}|${bookId}|${chapterId}`;
@@ -125,6 +137,9 @@ export interface SaveDraftInput {
   title: string;
   content: string;
   baseUpdatedAt: string;
+  baseContent?: string;
+  baseTitle?: string;
+  baseFields?: OfflineDraft["baseFields"];
   now?: number;
 }
 
@@ -138,6 +153,9 @@ export async function saveOfflineDraft(storage: DraftStorage, input: SaveDraftIn
     title: input.title,
     content: input.content,
     baseUpdatedAt: input.baseUpdatedAt,
+    ...(input.baseContent !== undefined ? { baseContent: input.baseContent } : {}),
+    ...(input.baseTitle !== undefined ? { baseTitle: input.baseTitle } : {}),
+    ...(input.baseFields ? { baseFields: input.baseFields } : {}),
     localSavedAt: input.now ?? Date.now(),
   };
   await storage.put(draft);
@@ -167,6 +185,41 @@ export async function syncOfflineDraft(
   }
   if (!server) return { status: "failed", draft, message: "云端找不到这一章" };
   if (server.updatedAt !== draft.baseUpdatedAt) {
+    // M3：有基线正文 → diff3 三方裁决；非同段双改自动合并回写，同段双改冲突保双端。
+    if (draft.baseContent !== undefined) {
+      const bf = draft.baseFields ?? {};
+      const baseVer: ChapterVersion = {
+        content: draft.baseContent,
+        title: draft.baseTitle ?? draft.title,
+        summary: bf.summary ?? "",
+        notes: bf.notes ?? "",
+        status: bf.status ?? "draft",
+        orderIndex: bf.orderIndex ?? 0,
+        volumeId: bf.volumeId ?? null,
+      };
+      const localVer: ChapterVersion = { ...baseVer, content: draft.content, title: draft.title };
+      const remoteVer: ChapterVersion = {
+        content: server.content ?? "",
+        title: server.title ?? draft.title,
+        summary: server.summary ?? baseVer.summary,
+        notes: server.notes ?? baseVer.notes,
+        status: server.status ?? baseVer.status,
+        orderIndex: server.orderIndex ?? baseVer.orderIndex,
+        volumeId: server.volumeId ?? baseVer.volumeId,
+      };
+      const merged = mergeChapter(baseVer, localVer, remoteVer);
+      if (merged.clean) {
+        const mergedDraft: OfflineDraft = { ...draft, title: merged.fields.title, content: merged.content };
+        try {
+          const pushed = await deps.pushDraft(mergedDraft, server.updatedAt);
+          await storage.remove(draft.key);
+          return { status: "pushed", draft: mergedDraft, serverUpdatedAt: pushed.updatedAt, merged: true };
+        } catch (error) {
+          return { status: "failed", draft, message: error instanceof Error ? error.message : String(error) };
+        }
+      }
+      return { status: "conflict", draft, serverUpdatedAt: server.updatedAt, server, mergePreview: merged.content, mergeConflicts: merged.conflicts };
+    }
     return { status: "conflict", draft, serverUpdatedAt: server.updatedAt, server };
   }
   try {
@@ -189,8 +242,18 @@ export async function resolveDraftConflict(
   draft: OfflineDraft,
   strategy: ConflictStrategy,
   deps: DraftSyncDeps,
+  mergePreview?: string,
 ): Promise<ConflictResolution> {
   if (strategy === "copy") return { status: "copied", text: draft.content };
+  if (strategy === "merge") {
+    if (mergePreview === undefined) throw new Error("没有可用的合并预览");
+    const server = await deps.fetchServerChapter(draft.chapterId);
+    if (!server) throw new Error("云端找不到这一章，无法合并");
+    const mergedDraft: OfflineDraft = { ...draft, content: mergePreview };
+    await deps.pushDraft(mergedDraft, server.updatedAt);
+    await storage.remove(draft.key);
+    return { status: "merged", text: mergePreview };
+  }
   const server = await deps.fetchServerChapter(draft.chapterId);
   if (strategy === "discard") {
     await storage.remove(draft.key);

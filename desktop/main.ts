@@ -39,6 +39,7 @@ import {
 } from "./cloud-config"
 import { listMirrorFiles, mirrorDirectory, pullCloudMirror, type MirrorPullResult } from "./cloud-mirror"
 import { createSyncWorker, type SyncWorker } from "./sync-worker"
+import { syncBaselineDir } from "../src/yanfield/lib/sync/engine"
 import { encodePairing } from "../src/yanfield/lib/pairing"
 import type { DesktopCloudState } from "../src/yanfield/lib/app-mode"
 import {
@@ -180,7 +181,7 @@ function ensureSyncWorker(): SyncWorker {
         return settings.mode === "local" ? (normalizeHubUrl(settings.hubUrl) ?? "") : ""
       },
       getToken: () => currentCloudToken(),
-      getBaselineDir: () => app.getPath("userData"),
+      getBaselineDir: () => syncBaselineDir(getDbPath()),
     })
   }
   return syncWorker

@@ -7,14 +7,17 @@
  * 令牌只进 Authorization 头；错误信息一律脱敏，不落日志明文。
  */
 import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import * as repo from "@/lib/repo";
 import { tx } from "@/lib/db";
 import { countWords } from "@/lib/ui/cn";
-import { hasChapterLocks } from "@/lib/locks/repo";
+import { hasChapterLocks, reanchorChapterLocks } from "@/lib/locks/repo";
 import { countProvenanceByChapter, countProvenanceByNovel } from "@/lib/review/repo";
 import type { Chapter, Novel, Volume } from "@/lib/types";
-import { SyncBaselineStore, entityKey } from "./baseline";
+import { SyncBaselineStore, entityKey, SYNC_CONFLICT_DIR } from "./baseline";
 import { decideEntity, sameEntity } from "./decide";
+import { mergeChapter, mergeValue3, type ChapterVersion, type MergeConflict } from "./merge";
 import type {
   BaselineEntry,
   SyncChapterMeta,
@@ -173,8 +176,9 @@ function recordConflict(
   novelId: string,
   decision: "conflict" | "conflict-delete",
   versions: { base?: SyncConflict["base"]; local?: SyncConflict["local"]; remote?: SyncConflict["remote"] },
+  extra?: { mergePreview?: string; mergeConflicts?: MergeConflict[] },
 ): void {
-  const conflict: SyncConflict = { key: entityKey(kind, id), kind, id, novelId, decision, at: new Date().toISOString(), ...versions };
+  const conflict: SyncConflict = { key: entityKey(kind, id), kind, id, novelId, decision, at: new Date().toISOString(), ...versions, ...extra };
   ctx.store.writeConflict(conflict);
   ctx.report.conflicts.push(conflict);
 }
@@ -215,6 +219,156 @@ async function resolvePush409(
       local: versionOf(localSnap, localContent),
       remote: versionOf(remoteSnap, kind === "chapter" ? String(body.content ?? "") : undefined),
     });
+  }
+}
+
+/* ------------------------------ M3 合并裁决 ------------------------------ */
+
+function chapterVersionOf(c: Chapter): ChapterVersion {
+  return { content: c.content, title: c.title, summary: c.summary, notes: c.notes, status: c.status, orderIndex: c.orderIndex, volumeId: c.volumeId };
+}
+
+/** 本地章写入：镜像 PATCH 路由副作用（字数口径/档案 stale/锁重锚/位置移动）。 */
+function writeLocalChapter(cid: string, patch: Partial<Chapter>, placement?: { volumeId: string | null; orderIndex: number }): Chapter {
+  return tx(() => {
+    const current = repo.getChapter(cid);
+    if (!current) throw new Error(`chapter not found: ${cid}`);
+    const next = repo.updateChapter(cid, patch);
+    if (patch.content !== undefined && patch.content !== current.content) {
+      repo.markArchiveStale(cid);
+      repo.markArchivesStaleAfter(current.novelId, current.orderIndex);
+      reanchorChapterLocks(cid);
+    }
+    if (placement && (placement.volumeId !== current.volumeId || placement.orderIndex !== current.orderIndex)) {
+      return repo.moveChapter(cid, placement);
+    }
+    return next;
+  });
+}
+
+/** 章冲突三方裁决：有基线 → diff3 自动合并回写双端；无基线/dirty → 冲突工件保双端。 */
+async function arbitrateChapterConflict(
+  ctx: SyncContext,
+  cid: string,
+  novelId: string,
+  base: BaselineEntry | undefined,
+  local: Chapter,
+  remoteMeta: SyncChapterMeta,
+): Promise<void> {
+  const full = await hubFetch(ctx.opts, "GET", `/chapters/${cid}`);
+  if (full.status !== 200 || !full.body) throw new Error(`get chapter HTTP ${full.status}`);
+  const rc = full.body as unknown as Chapter;
+  const baseContent = ctx.store.readBaseContent(base?.contentRef);
+  const localSnap = chapterSnapshot(local);
+  const remoteSnap = remoteChapterSnapshot(remoteMeta, novelId);
+  if (!base || baseContent === undefined) {
+    recordConflict(ctx, "chapter", cid, novelId, "conflict", {
+      base: versionOf(base, baseContent),
+      local: versionOf(localSnap, local.content),
+      remote: versionOf(remoteSnap, rc.content),
+    });
+    return;
+  }
+  const [bTitle, bOrder, bStatus, bVolume, bSummary, bNotes] = JSON.parse(base.struct) as [string, number, string, string | null, string, string];
+  const baseVer: ChapterVersion = { content: baseContent, title: bTitle, summary: bSummary, notes: bNotes, status: bStatus, orderIndex: bOrder, volumeId: bVolume };
+  const merged = mergeChapter(baseVer, chapterVersionOf(local), chapterVersionOf(rc));
+  if (!merged.clean) {
+    recordConflict(ctx, "chapter", cid, novelId, "conflict", {
+      base: versionOf(base, baseContent),
+      local: versionOf(localSnap, local.content),
+      remote: versionOf(remoteSnap, rc.content),
+    }, { mergePreview: merged.content, mergeConflicts: merged.conflicts });
+    return;
+  }
+  const updated = writeLocalChapter(cid, {
+    title: merged.fields.title,
+    content: merged.content,
+    summary: merged.fields.summary,
+    notes: merged.fields.notes,
+    status: merged.fields.status as Chapter["status"],
+    wordCount: countWords(merged.content),
+  }, { volumeId: merged.fields.volumeId, orderIndex: merged.fields.orderIndex });
+  const res = await hubFetch(ctx.opts, "PATCH", `/chapters/${cid}`, {
+    title: merged.fields.title,
+    content: merged.content,
+    summary: merged.fields.summary,
+    notes: merged.fields.notes,
+    status: merged.fields.status,
+    expectedUpdatedAt: rc.updatedAt,
+  });
+  if (res.status === 409) {
+    recordConflict(ctx, "chapter", cid, novelId, "conflict", {
+      base: versionOf(base, baseContent),
+      local: versionOf(chapterSnapshot(updated), merged.content),
+      remote: versionOf(remoteSnap, rc.content),
+    }, { mergePreview: merged.content, mergeConflicts: merged.conflicts });
+    return;
+  }
+  if (res.status !== 200 || !res.body) throw new Error(`merge push chapter HTTP ${res.status}`);
+  let updatedAt = String(res.body.updatedAt);
+  if (merged.fields.volumeId !== rc.volumeId || merged.fields.orderIndex !== rc.orderIndex) {
+    const moved = await hubFetch(ctx.opts, "POST", `/chapters/${cid}/move`, { volumeId: merged.fields.volumeId, orderIndex: merged.fields.orderIndex });
+    if (moved.status === 200 && moved.body) updatedAt = String(moved.body.updatedAt);
+    else throw new Error(`merge move chapter HTTP ${moved.status}`);
+  }
+  setBaseline(ctx, chapterSnapshot(updated), updatedAt, merged.content);
+  ctx.report.merged += 1;
+}
+
+/** 书/卷冲突字段级三方：干净 → 本地应用 + 推送；同字段双改 → 工件。 */
+async function arbitrateFieldsConflict(
+  ctx: SyncContext,
+  kind: "novel" | "volume",
+  id: string,
+  novelId: string,
+  base: BaselineEntry | undefined,
+  localSnap: SyncEntitySnapshot | undefined,
+  remoteSnap: SyncEntitySnapshot | undefined,
+  localObj: Record<string, unknown>,
+  remoteObj: Record<string, unknown>,
+): Promise<void> {
+  const fieldNames = kind === "novel"
+    ? ["title", "subtitle", "author", "genre", "tags", "synopsis", "coverKey", "status", "wordGoal", "targetChapters", "styleGuide", "pov", "forbiddenWords"]
+    : ["title", "summary", "orderIndex"];
+  if (!base || !localSnap || !remoteSnap) {
+    recordConflict(ctx, kind, id, novelId, "conflict", { base: versionOf(base), local: versionOf(localSnap), remote: versionOf(remoteSnap) });
+    return;
+  }
+  const baseValues = JSON.parse(base.struct) as unknown[];
+  const merged: Record<string, unknown> = {};
+  const fieldConflicts: MergeConflict[] = [];
+  fieldNames.forEach((name, i) => {
+    const r = mergeValue3(baseValues[i], localObj[name], remoteObj[name]);
+    merged[name] = r.value;
+    if (r.conflict) fieldConflicts.push({ type: "field", field: name, base: JSON.stringify(baseValues[i] ?? null), local: JSON.stringify(localObj[name] ?? null), remote: JSON.stringify(remoteObj[name] ?? null) });
+  });
+  if (fieldConflicts.length > 0) {
+    recordConflict(ctx, kind, id, novelId, "conflict", { base: versionOf(base), local: versionOf(localSnap), remote: versionOf(remoteSnap) }, { mergeConflicts: fieldConflicts });
+    return;
+  }
+  const localPatch = { ...merged };
+  const pushPayload = { ...merged };
+  if (kind === "volume") {
+    if (localPatch.orderIndex === localObj.orderIndex) delete localPatch.orderIndex;
+    if (pushPayload.orderIndex === remoteObj.orderIndex) delete pushPayload.orderIndex;
+  }
+  const updated = kind === "novel"
+    ? tx(() => repo.updateNovel(id, localPatch as Partial<Novel>))
+    : tx(() => repo.updateVolume(id, localPatch as Partial<Volume>));
+  if (Object.keys(pushPayload).length === 0) {
+    setBaseline(ctx, remoteSnap, remoteSnap.updatedAt);
+    ctx.report.converged += 1;
+    return;
+  }
+  const res = await hubFetch(ctx.opts, "PATCH", `/${kind === "novel" ? "novels" : "volumes"}/${id}`, { ...pushPayload, expectedUpdatedAt: remoteSnap.updatedAt });
+  if (res.status === 200 && res.body) {
+    const snap = kind === "novel" ? novelSnapshot(updated as Novel) : volumeSnapshot(updated as Volume);
+    setBaseline(ctx, snap, String(res.body.updatedAt));
+    ctx.report.merged += 1;
+  } else if (res.status === 409) {
+    recordConflict(ctx, kind, id, novelId, "conflict", { base: versionOf(base), local: versionOf(localSnap), remote: versionOf(remoteSnap) });
+  } else {
+    throw new Error(`merge push ${kind} HTTP ${res.status}`);
   }
 }
 
@@ -308,7 +462,7 @@ async function syncNovel(ctx: SyncContext, id: string): Promise<void> {
     setBaseline(ctx, localSnap, localNovel.updatedAt);
     report.converged += 1;
   } else if (decision === "conflict") {
-    recordConflict(ctx, "novel", id, id, "conflict", { base: versionOf(baseNovel), local: versionOf(localSnap), remote: versionOf(remoteSnap) });
+    await arbitrateFieldsConflict(ctx, "novel", id, id, baseNovel, localSnap, remoteSnap, localNovel as unknown as Record<string, unknown>, manifest.novel as unknown as Record<string, unknown>);
   } else {
     report.noop += 1;
   }
@@ -383,6 +537,8 @@ async function syncVolumes(ctx: SyncContext, novelId: string, manifest: SyncMani
       } else if (decision === "converge" && localSnap) {
         setBaseline(ctx, localSnap, localSnap.updatedAt);
         report.converged += 1;
+      } else if (decision === "conflict" && local && remote) {
+        await arbitrateFieldsConflict(ctx, "volume", vid, novelId, base, localSnap, remoteSnap, local as unknown as Record<string, unknown>, remote as unknown as Record<string, unknown>);
       } else if (decision === "conflict" || decision === "conflict-delete") {
         recordConflict(ctx, "volume", vid, novelId, decision, { base: versionOf(base), local: versionOf(localSnap), remote: versionOf(remoteSnap) });
       }
@@ -455,13 +611,7 @@ async function syncChapters(ctx: SyncContext, novelId: string, manifest: SyncMan
         const full = await hubFetch(ctx.opts, "GET", `/chapters/${cid}`);
         if (full.status !== 200 || !full.body) throw new Error(`get chapter HTTP ${full.status}`);
         const rc = full.body as unknown as Chapter;
-        const updated = tx(() => {
-          const next = repo.updateChapter(cid, { title: rc.title, content: rc.content, summary: rc.summary, notes: rc.notes, status: rc.status, wordCount: countWords(rc.content) });
-          if (local && (local.volumeId !== rc.volumeId || local.orderIndex !== rc.orderIndex)) {
-            return repo.moveChapter(cid, { volumeId: rc.volumeId, orderIndex: rc.orderIndex });
-          }
-          return next;
-        });
+        const updated = writeLocalChapter(cid, { title: rc.title, content: rc.content, summary: rc.summary, notes: rc.notes, status: rc.status, wordCount: countWords(rc.content) }, local ? { volumeId: rc.volumeId, orderIndex: rc.orderIndex } : undefined);
         setBaseline(ctx, remoteSnap, updated.updatedAt, rc.content);
         report.pulled += 1;
       } else if (decision === "delete-local") {
@@ -486,6 +636,8 @@ async function syncChapters(ctx: SyncContext, novelId: string, manifest: SyncMan
       } else if (decision === "converge" && localSnap && local) {
         setBaseline(ctx, localSnap, local.updatedAt, local.content);
         report.converged += 1;
+      } else if (decision === "conflict" && local && remote) {
+        await arbitrateChapterConflict(ctx, cid, novelId, base, local, remote);
       } else if (decision === "conflict" || decision === "conflict-delete") {
         let remoteContent: string | undefined;
         if (remote) {
@@ -509,7 +661,7 @@ export async function runSyncOnce(opts: SyncEngineOptions): Promise<SyncReport> 
   const report: SyncReport = {
     startedAt: new Date().toISOString(), finishedAt: "", ok: true, novels: 0,
     pulled: 0, pushed: 0, createdRemote: 0, createdLocal: 0, deletedLocal: 0, deletedRemote: 0,
-    converged: 0, noop: 0, conflicts: [], errors: [],
+    converged: 0, merged: 0, noop: 0, conflicts: [], errors: [],
   };
   const store = new SyncBaselineStore(opts.baselineDir);
   const { entries } = store.load();
@@ -541,3 +693,150 @@ export async function runSyncOnce(opts: SyncEngineOptions): Promise<SyncReport> 
   report.ok = report.errors.length === 0;
   return report;
 }
+
+/* ------------------------------ M3 冲突解决 ------------------------------ */
+
+export type ConflictResolutionAction = "keep-local" | "keep-remote" | "use-merged" | "copy-remote";
+
+/**
+ * 同步基线/冲突工件的统一目录：数据库同目录（便携模式跟随 DB，不写死 userData）。
+ * 桌面 worker、API 路由与测试必须共用它，否则面板会读不到工件。
+ */
+export function syncBaselineDir(dbPath: string): string {
+  return path.dirname(dbPath);
+}
+
+export interface ResolveConflictOptions {
+  baselineDir: string;
+  file: string;
+  action: ConflictResolutionAction;
+}
+
+export interface ResolveConflictResult {
+  ok: boolean;
+  action?: ConflictResolutionAction;
+  key?: string;
+  error?: string;
+}
+
+export interface SyncConflictSummary {
+  file: string;
+  kind: SyncEntityKind;
+  id: string;
+  novelId: string;
+  decision: string;
+  at: string;
+  hasMergePreview: boolean;
+}
+
+const CONFLICT_FILE_PATTERN = /^[A-Za-z0-9_-]+\.json$/;
+const NOVEL_FIELD_NAMES = ["title", "subtitle", "author", "genre", "tags", "synopsis", "coverKey", "status", "wordGoal", "targetChapters", "styleGuide", "pov", "forbiddenWords"] as const;
+
+/** 冲突工件清单（只回相对文件名，绝不暴露绝对用户路径）。 */
+export function listSyncConflicts(baselineDir: string): SyncConflictSummary[] {
+  const dir = path.join(baselineDir, SYNC_CONFLICT_DIR);
+  let names: string[] = [];
+  try { names = fs.readdirSync(dir); } catch { return []; }
+  const items: SyncConflictSummary[] = [];
+  for (const name of names) {
+    if (!CONFLICT_FILE_PATTERN.test(name)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")) as SyncConflict;
+      if (!parsed?.key || !parsed.kind || !parsed.id) continue;
+      items.push({ file: name, kind: parsed.kind, id: parsed.id, novelId: parsed.novelId, decision: parsed.decision, at: parsed.at, hasMergePreview: Boolean(parsed.mergePreview) });
+    } catch { /* 损坏工件跳过 */ }
+  }
+  return items.sort((a, b) => b.at.localeCompare(a.at));
+}
+
+export function readSyncConflict(baselineDir: string, file: string): SyncConflict | null {
+  if (!CONFLICT_FILE_PATTERN.test(file)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(path.join(baselineDir, SYNC_CONFLICT_DIR, file), "utf8")) as SyncConflict;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 冲突解决（基线语义经 G17–G19 实证）：
+ * - keep-local：基线 := 远端版本 → 下轮 push 本地；远端缺席则清基线 → create-remote；本地缺席则下轮 delete-remote；
+ * - keep-remote：远端版本应用到本地（缺席则重建）→ 基线 := 远端 → 下轮 noop；
+ * - use-merged：合并预览写本地正文 → 基线 := 远端 → 下轮 push 合并结果；
+ * - copy-remote：远端正文建副本章（自动新 ID）→ 原件按 keep-local 语义。
+ * 成功后删除工件；绝不静默覆盖未选择的一侧。
+ */
+export async function resolveSyncConflict(opts: ResolveConflictOptions): Promise<ResolveConflictResult> {
+  const artifact = readSyncConflict(opts.baselineDir, opts.file);
+  if (!artifact) return { ok: false, error: "冲突工件不存在" };
+  const store = new SyncBaselineStore(opts.baselineDir);
+  const { entries } = store.load();
+  const key = entityKey(artifact.kind, artifact.id);
+  const setBase = (v: SyncConflict["remote"]) => {
+    if (!v) { entries.delete(key); return; }
+    let contentRef = entries.get(key)?.contentRef;
+    if (artifact.kind === "chapter" && v.content !== undefined) contentRef = store.writeBaseContent(key, v.content);
+    entries.set(key, { kind: artifact.kind, id: artifact.id, novelId: artifact.novelId, updatedAt: v.updatedAt, hash: v.hash, struct: v.struct, contentRef, syncedAt: new Date().toISOString() });
+  };
+  const applyRemoteToLocal = (): boolean => {
+    const v = artifact.remote;
+    if (!v) return false;
+    if (artifact.kind === "chapter") {
+      const [title, orderIndex, status, volumeId, summary, notes] = JSON.parse(v.struct) as [string, number, string, string | null, string, string];
+      const content = v.content ?? "";
+      if (!repo.getChapter(artifact.id)) {
+        if (!repo.getNovel(artifact.novelId)) return false;
+        const created = repo.createChapter(artifact.novelId, { id: artifact.id, title, content, volumeId, orderIndex });
+        tx(() => repo.updateChapter(created.id, { summary, notes, status: status as Chapter["status"], wordCount: countWords(content) }));
+        return true;
+      }
+      writeLocalChapter(artifact.id, { title, content, summary, notes, status: status as Chapter["status"], wordCount: countWords(content) }, { volumeId, orderIndex });
+      return true;
+    }
+    if (artifact.kind === "volume") {
+      const [title, summary, orderIndex] = JSON.parse(v.struct) as [string, string, number];
+      if (!repo.getVolume(artifact.id)) {
+        if (!repo.getNovel(artifact.novelId)) return false;
+        repo.createVolume(artifact.novelId, { id: artifact.id, title, summary, orderIndex });
+        return true;
+      }
+      tx(() => repo.updateVolume(artifact.id, { title, summary, orderIndex }));
+      return true;
+    }
+    const values = JSON.parse(v.struct) as unknown[];
+    const patch = Object.fromEntries(NOVEL_FIELD_NAMES.map((n, i) => [n, values[i]])) as Partial<Novel>;
+    if (!repo.getNovel(artifact.id)) {
+      repo.createNovel({ ...(patch as Novel), id: artifact.id, title: String(patch.title ?? "未命名作品") });
+      return true;
+    }
+    tx(() => repo.updateNovel(artifact.id, patch));
+    return true;
+  };
+  try {
+    if (opts.action === "keep-local") {
+      setBase(artifact.remote);
+    } else if (opts.action === "keep-remote") {
+      if (!applyRemoteToLocal()) return { ok: false, error: "远端版本缺失或父级作品已不存在" };
+      setBase(artifact.remote);
+    } else if (opts.action === "use-merged") {
+      if (artifact.kind !== "chapter" || !artifact.mergePreview) return { ok: false, error: "该冲突没有合并预览" };
+      if (!repo.getChapter(artifact.id)) return { ok: false, error: "本地实体已不存在" };
+      writeLocalChapter(artifact.id, { content: artifact.mergePreview, wordCount: countWords(artifact.mergePreview) });
+      setBase(artifact.remote);
+    } else if (opts.action === "copy-remote") {
+      if (artifact.kind !== "chapter" || artifact.remote?.content === undefined) return { ok: false, error: "该冲突没有远端正文可副本" };
+      const current = repo.getChapter(artifact.id);
+      if (!current) return { ok: false, error: "本地实体已不存在" };
+      repo.createChapter(current.novelId, { title: `冲突副本 · ${current.title}`, content: artifact.remote.content, volumeId: current.volumeId, orderIndex: current.orderIndex + 1 });
+      setBase(artifact.remote);
+    } else {
+      return { ok: false, error: "未知解决动作" };
+    }
+    store.save(entries, new Date().toISOString());
+    fs.rmSync(path.join(opts.baselineDir, SYNC_CONFLICT_DIR, opts.file), { force: true });
+    return { ok: true, action: opts.action, key };
+  } catch (error) {
+    return { ok: false, error: sanitize(error, "") };
+  }
+}
+

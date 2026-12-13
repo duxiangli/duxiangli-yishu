@@ -32,7 +32,13 @@ export async function syncPendingDrafts(
   const pushed: string[] = [];
   for (const draft of pending) {
     const outcome = await syncOfflineDraft(storage, draft, deps);
-    if (outcome.status === "conflict") pushDraftConflict(outcome.draft);
+    if (outcome.status === "conflict") {
+      pushDraftConflict(outcome.draft, {
+        ...(outcome.mergePreview !== undefined ? { mergePreview: outcome.mergePreview } : {}),
+        ...(outcome.mergeConflicts ? { mergeConflicts: outcome.mergeConflicts } : {}),
+        ...(outcome.server?.content !== undefined ? { serverContent: outcome.server.content } : {}),
+      });
+    }
     else if (outcome.status === "pushed") {
       removeDraftConflict(draft.key);
       pushed.push(draft.chapterId);

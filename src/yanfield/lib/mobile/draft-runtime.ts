@@ -36,7 +36,16 @@ export function createChapterSyncDeps(): DraftSyncDeps {
   return {
     async fetchServerChapter(chapterId) {
       const chapter = await apiGet<Chapter>(`/api/chapters/${encodeURIComponent(chapterId)}`);
-      return { updatedAt: chapter.updatedAt, title: chapter.title, content: chapter.content };
+      return {
+        updatedAt: chapter.updatedAt,
+        title: chapter.title,
+        content: chapter.content,
+        summary: chapter.summary,
+        notes: chapter.notes,
+        status: chapter.status,
+        orderIndex: chapter.orderIndex,
+        volumeId: chapter.volumeId,
+      };
     },
     async pushDraft(draft, expectedUpdatedAt) {
       const updated = await apiPatch<Chapter>(`/api/chapters/${encodeURIComponent(draft.chapterId)}`, {

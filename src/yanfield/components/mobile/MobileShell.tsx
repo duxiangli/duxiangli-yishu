@@ -185,12 +185,12 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   const resolveConflict = React.useCallback(
-    async (draft: OfflineDraft, strategy: ConflictStrategy) => {
+    async (draft: OfflineDraft, strategy: ConflictStrategy, mergePreview?: string) => {
       const store = getDraftStorage();
       if (!store) return;
       setResolving(true);
       try {
-        const result = await resolveDraftConflict(store, draft, strategy, createChapterSyncDeps());
+        const result = await resolveDraftConflict(store, draft, strategy, createChapterSyncDeps(), mergePreview);
         if (result.status === "copied") {
           try {
             await navigator.clipboard.writeText(result.text);
@@ -200,6 +200,9 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
           }
         } else if (result.status === "pushed") {
           toast({ title: tr("已用手机草稿覆盖云端"), tone: "success" });
+          notifyDataChanged();
+        } else if (result.status === "merged") {
+          toast({ title: tr("已采用合并结果同步"), tone: "success" });
           notifyDataChanged();
         } else {
           toast({ title: tr("已放弃草稿，改用云端版"), tone: "success" });
@@ -231,6 +234,7 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
   }
 
   const conflict = draftStatus.conflicts[0];
+  const conflictArtifact = conflict ? draftStatus.artifacts[conflict.key] : undefined;
 
   return (
     <>
@@ -248,7 +252,10 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
         <DraftConflictCard
           draft={conflict}
           busy={resolving}
-          onResolve={(strategy) => void resolveConflict(conflict, strategy)}
+          mergePreview={conflictArtifact?.mergePreview}
+          mergeConflicts={conflictArtifact?.mergeConflicts}
+          serverContent={conflictArtifact?.serverContent}
+          onResolve={(strategy) => void resolveConflict(conflict, strategy, conflictArtifact?.mergePreview)}
         />
       ) : null}
     </>

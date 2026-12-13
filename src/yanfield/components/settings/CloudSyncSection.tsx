@@ -7,6 +7,7 @@ import { getDesktopCloudBridge, type DesktopCloudBridge, type DesktopCloudSaveIn
 import { useLocale, useT } from "@/lib/i18n";
 import { decodePairing } from "@/lib/pairing";
 import { encodeQrSvg } from "@/lib/qr";
+import { SyncConflictPanel } from "./SyncConflictPanel";
 
 function formatBytes(bytes: number | null): string {
   if (bytes === null || !Number.isFinite(bytes)) return "—";
@@ -433,6 +434,7 @@ export function CloudSyncSection() {
           </div>
         ) : null}
       </Card>
+      <SyncConflictPanel />
     </div>
   );
 }

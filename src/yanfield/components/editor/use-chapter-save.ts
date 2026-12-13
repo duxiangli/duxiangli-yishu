@@ -82,6 +82,11 @@ export function useChapterSave({
           title: safePatch.title ?? baseline?.title ?? "",
           content: safePatch.content ?? baseline?.content ?? "",
           baseUpdatedAt: expectedUpdatedAt ?? "",
+          ...(baseline?.content !== undefined ? { baseContent: baseline.content } : {}),
+          ...(baseline?.title !== undefined ? { baseTitle: baseline.title } : {}),
+          ...(baseline
+            ? { baseFields: { summary: baseline.summary, status: baseline.status } }
+            : {}),
         }).catch(() => undefined);
       }
 

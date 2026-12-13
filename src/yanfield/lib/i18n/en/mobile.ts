@@ -2,6 +2,13 @@ import type { TranslateValue } from "../core"
 
 /** 移动壳（Capacitor 安卓 App）专属文案：配对引导、离线草稿、冲突处理与原生交互。 */
 export const mobile: Record<string, TranslateValue> = {
+  "已采用合并结果同步": "Merged result adopted and synced",
+  "本地草稿": "Local draft",
+  "云端版本": "Cloud version",
+  "查看三方差异": "View three-way diff",
+  "收起三方差异": "Collapse three-way diff",
+  "没有可用的合并预览": "No merge preview available",
+  "云端找不到这一章，无法合并": "Chapter not found on the hub; cannot merge",
   // 连接引导
   "连接云端中枢": "Connect to your cloud hub",
   "手机端需要先接入你的云端中枢，才能打开书架与稿件。": "The mobile app must connect to your cloud hub before the library and manuscripts can open.",

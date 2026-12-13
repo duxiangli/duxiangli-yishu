@@ -79,6 +79,8 @@ export type SyncDecision =
   | "delete-remote"
   | "delete-converge";
 
+import type { MergeConflict } from "./merge";
+
 export interface SyncConflict {
   key: string;
   kind: SyncEntityKind;
@@ -89,6 +91,9 @@ export interface SyncConflict {
   base?: { updatedAt: string; hash: string; struct: string; content?: string };
   local?: { updatedAt: string; hash: string; struct: string; content?: string };
   remote?: { updatedAt: string; hash: string; struct: string; content?: string };
+  /** M3：自动合并预览（dirty 时仅供面板展示，绝不回写）。 */
+  mergePreview?: string;
+  mergeConflicts?: MergeConflict[];
 }
 
 export interface SyncError {
@@ -109,6 +114,7 @@ export interface SyncReport {
   deletedLocal: number;
   deletedRemote: number;
   converged: number;
+  merged: number;
   noop: number;
   conflicts: SyncConflict[];
   errors: SyncError[];
