@@ -46,6 +46,8 @@ export interface ModelProfile {
   allowLocalhost?: boolean;
   /** 前端只读态：绝不返回明文 API Key */
   hasApiKey?: boolean;
+  /** 公共载荷脱敏掩码（sk-****abcd）；绝不回传明文密钥。 */
+  apiKeyMasked?: string;
   enabled: boolean;
   /** 若由老版 Provider 平滑迁移而来，记录原 providerId 以兼容历史密钥读取 */
   legacyProviderId?: string;

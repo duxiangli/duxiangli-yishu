@@ -2,10 +2,11 @@
  * 手机端方案 1 · 阶段 4 专项回归（0 外网）：
  * - Group 1: 配对串 + 真 Bearer 端到端闭环（REST / SSE / runId 恢复接口，对照阶段 1 真实云端服务）
  * - Group 2: 离线草稿箱与双端冲突防覆盖（断网暂存 → 自动回写 / 冲突拦截 / 三种解决策略）
- * - Group 3: 安卓返回键优先级状态机（关抽屉 → 关弹窗 → 路由后退 → 根页 2 秒内二次确认退出）
+ * - Group 3: 安卓返回键优先级状态机（关抽屉 → 关弹窗 → 子页回上一页含空历史栈 → 根页 2 秒内二次确认退出）
  * - Group 4: 主仓零回归（根 package-lock 未被污染、本机回环免登行为不变、桌面默认解析不变）
  * - Group 5: 真实构建产物 mobile/www 首屏渲染冒烟（真实 Chromium + CDP）：
  *   0 未捕获异常 / 0 useToast 越界 / #root 非空 / 配对引导页核心控件可见 / Toast 只有一层容器
+ * - Group 6: local 态闭环冒烟（零输入入口真实点击 → 书架挂载 → 设置本地卡片 → 新增档位 POST 保存）。
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -746,8 +747,16 @@ try {
     assert.equal(route.target, "route", "再回退应用内路由");
     assert.equal(route.nextLastExitPromptAt, null, "非根页面不得记退出确认时间");
 
+    // 子页空历史栈（深链启动等）：仍回上一页，绝不落入退出确认
+    state = { ...createBackState(), atRoot: false, canGoBack: false };
+    assert.equal(resolveBackPress(state, 1000).target, "route", "子页空历史栈必须回上一页而非退出确认");
+
+    // 根页即使残留历史栈也走双击退出优先级
+    state = { ...createBackState(), atRoot: true, canGoBack: true };
+    assert.equal(resolveBackPress(state, 1000).target, "exit-confirm", "根页优先双击退出");
+
     // 根页面：第一次提示，2 秒内第二次才退出
-    state = createBackState();
+    state = { ...createBackState(), atRoot: true };
     const first = resolveBackPress(state, 5000);
     assert.equal(first.target, "exit-confirm", "根页面第一次按键只提示");
     assert.equal(first.nextLastExitPromptAt, 5000);
@@ -991,10 +1000,139 @@ try {
     }
   }
 
+  /* ============================== Group 6: local 态闭环冒烟 ============================== */
+  let group6Skipped = false;
+  {
+    const skip = process.env.YANFIELD_SKIP_BROWSER_SMOKE === "1";
+    const executable = findChromium();
+    if (!executable) {
+      const message = "找不到 Chromium 内核浏览器（Edge / Chrome），无法执行 local 态冒烟；可用 YANFIELD_BROWSER 指定可执行文件路径";
+      if (!skip) throw new Error(message);
+      group6Skipped = true;
+      console.warn("[mobile-stage4] Group 6 SKIPPED（YANFIELD_SKIP_BROWSER_SMOKE=1）：" + message);
+    } else {
+      const wwwDir = path.join(root, "mobile", "www");
+      const routes = new Map([
+        ["/", { file: path.join(wwwDir, "index.html"), type: "text/html; charset=utf-8" }],
+        ["/index.html", { file: path.join(wwwDir, "index.html"), type: "text/html; charset=utf-8" }],
+        ["/app.js", { file: path.join(wwwDir, "app.js"), type: "text/javascript; charset=utf-8" }],
+        ["/theme-init.js", { file: path.join(wwwDir, "theme-init.js"), type: "text/javascript; charset=utf-8" }],
+        ["/icon.svg", { file: path.join(wwwDir, "icon.svg"), type: "image/svg+xml" }],
+        ["/favicon.ico", { status: 204 }],
+      ]);
+      const site = await startStaticServer(routes);
+      const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "yanfield-stage4-local-"));
+      const exceptions = [];
+      let browser = null;
+      let cdp = null;
+      try {
+        browser = await launchChromium(executable, userDataDir);
+        cdp = await connectCdp(browser.pageWsUrl);
+        cdp.on("Runtime.exceptionThrown", (params) => {
+          const details = params.exceptionDetails ?? {};
+          exceptions.push(details.exception?.description ?? details.text ?? "未知异常");
+        });
+        await cdp.send("Runtime.enable");
+        await cdp.send("Page.enable");
+        // 只固定语言；绝不预置 mobile-mode，Phase A 必须真实点击零输入入口。
+        await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+          source: 'try { window.localStorage.setItem("yanfield:locale", "zh"); } catch (error) { /* 忽略 */ }',
+        });
+        const evaluate = async (expression) => {
+          const result = await cdp.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+          if (result.exceptionDetails) {
+            throw new Error("页面内求值失败：" + (result.exceptionDetails.exception?.description ?? result.exceptionDetails.text));
+          }
+          return result.result.value;
+        };
+        const SHADOW_TEXT = [
+          '(() => {',
+          '  const root = document.getElementById("root");',
+          '  const shadow = root && root.firstElementChild ? root.firstElementChild.shadowRoot : null;',
+          '  const mount = shadow ? shadow.querySelector(".yf-app") : null;',
+          '  return mount ? mount.innerText : "";',
+          '})()',
+        ].join("\n");
+        const clickByText = (label) => [
+          '(() => {',
+          '  const root = document.getElementById("root");',
+          '  const shadow = root && root.firstElementChild ? root.firstElementChild.shadowRoot : null;',
+          '  if (!shadow) return false;',
+          '  const btn = [...shadow.querySelectorAll("button")].find((b) => (b.innerText || "").includes(' + JSON.stringify(label) + '));',
+          '  if (!btn) return false;',
+          '  btn.click();',
+          '  return true;',
+          '})()',
+        ].join("\n");
+
+
+        // Phase A：首屏引导 → 点击「先本地离线使用」→ 书架挂载
+        await navigate(cdp, site.origin + "/index.html");
+        const first = await pollUntil(() => evaluate(FIRST_SCREEN_EXPR), (s) => s.onboarding, 20000, "local 冒烟首屏");
+        assert.ok(first.text.includes("先本地离线使用"), "引导页必须可见零输入本地入口");
+        assert.equal(await evaluate(clickByText("先本地离线使用")), true, "零输入入口必须可点击");
+        await pollUntil(() => evaluate(FIRST_SCREEN_EXPR), (s) => !s.onboarding && s.mountChildren >= 1, 20000, "local 书架挂载");
+        const libText = await evaluate(SHADOW_TEXT);
+        assert.ok(libText.includes("新建作品") || libText.includes("书架"), "local 态必须挂载书架，实际文本：" + libText.slice(0, 200));
+
+        // Phase B：设置页本地卡片 + 网关新增档位保存闭环（假密钥）
+        await evaluate('(() => { try { sessionStorage.setItem("yanfield:dsh-path", "/settings"); } catch (error) { /* 忽略 */ } location.reload(); return true; })()');
+        await pollUntil(() => evaluate(SHADOW_TEXT), (t) => t.includes("本地离线模式") && t.includes("绑定云端中枢") && t.includes("新增模型档位"), 20000, "设置页 local 卡片");
+        const entryCount = await evaluate([
+          '(() => {',
+          '  const root = document.getElementById("root");',
+          '  const shadow = root && root.firstElementChild ? root.firstElementChild.shadowRoot : null;',
+          '  if (!shadow) return -1;',
+          '  return [...shadow.querySelectorAll("button")].filter((b) => (b.innerText || "").includes("新增模型档位")).length;',
+          '})()',
+        ].join("\n"));
+        assert.equal(entryCount, 1, "整页必须只有一个新增模型档位入口");
+        const settingsText = await evaluate(SHADOW_TEXT);
+        assert.ok(!settingsText.includes("还没有接入模型服务"), "legacy 空态卡片必须完全隐藏");
+        assert.equal(await evaluate(clickByText("新增模型档位")), true, "唯一新增模型档位按钮必须可点击");
+        await pollUntil(() => evaluate(SHADOW_TEXT), (t) => t.includes("保存档位"), 10000, "档位表单打开");
+        const FILL = [
+          '(() => {',
+          '  const root = document.getElementById("root");',
+          '  const shadow = root && root.firstElementChild ? root.firstElementChild.shadowRoot : null;',
+          '  if (!shadow) return false;',
+          '  const setVal = (el, value) => {',
+          '    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;',
+          '    setter.call(el, value);',
+          '    el.dispatchEvent(new Event("input", { bubbles: true }));',
+          '  };',
+          '  const labels = [...shadow.querySelectorAll("label")];',
+          '  const inputOf = (text) => { const lab = labels.find((l) => (l.innerText || "").includes(text)); return lab ? lab.querySelector("input") : null; };',
+          '  const name = inputOf("档位名称");',
+          '  const base = inputOf("接口 Base URL");',
+          '  const model = shadow.querySelector(\'input[placeholder*="手动输入模型 ID"]\');',
+          '  const key = shadow.querySelector(\'input[type="password"]\');',
+          '  if (!name || !base || !model || !key) return false;',
+          '  setVal(name, "Stage6 本地档位");',
+          '  setVal(base, "https://api.deepseek.com");',
+          '  setVal(model, "deepseek-chat");',
+          '  setVal(key, "sk-stage6-fake-000000000000");',
+          '  return true;',
+          '})()',
+        ].join("\n");
+        assert.equal(await evaluate(FILL), true, "表单四要素必须可填写");
+        assert.equal(await evaluate(clickByText("保存档位")), true, "保存档位按钮必须可点击");
+        // 统一面板契约：密钥以掩码展示（sk-****0000），不再显示「已配密钥」文案
+        await pollUntil(() => evaluate(SHADOW_TEXT), (t) => t.includes("Stage6 本地档位") && (t.includes("sk-****0000") || t.includes("已配密钥")), 10000, "档位保存闭环");
+        assert.deepEqual(exceptions, [], "local 态冒烟不得有未捕获异常：" + exceptions.join(" | "));
+        console.log("[mobile-stage4] Group 6 passed (local 零输入入口 → 书架 → 设置本地卡片 → 新增档位 POST 保存闭环 0 异常)");
+      } finally {
+        cdp?.close();
+        browser?.kill();
+        await site.close();
+        try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch { /* 临时 profile 清理失败不影响结论 */ }
+      }
+    }
+  }
   console.log(
-    group5Skipped
-      ? "[mobile-stage4] ALL GROUPS PASSED（Group 5 真实渲染冒烟被显式跳过）"
-      : "[mobile-stage4] ALL 5 GROUPS PASSED",
+    group5Skipped || group6Skipped
+      ? "[mobile-stage4] ALL GROUPS PASSED（部分真实渲染冒烟被显式跳过）"
+      : "[mobile-stage4] ALL 6 GROUPS PASSED",
   );
 } catch (error) {
   failed = true;

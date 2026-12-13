@@ -475,6 +475,11 @@ export const settings: Record<string, TranslateValue> = {
   // 模型服务弹窗
   "编辑模型服务": "Edit model service",
   "添加模型服务": "Add model service",
+  "多平台模型档位与历史服务记录统一管理：支持 DeepSeek、Qwen、OpenAI 兼容 / 本地推理、Anthropic、Gemini 与 Ollama。": "Unified management of multi-platform model profiles and legacy service records: DeepSeek, Qwen, OpenAI-compatible / local inference, Anthropic, Gemini, and Ollama.",
+  "多平台协议网关（5 协议）与历史服务记录统一列表管理，支持开关、编辑、删除与密钥掩码。": "The multi-protocol gateway (5 protocols) and legacy service records share one list, with toggles, editing, deletion, and masked keys.",
+  "历史服务记录": "Legacy service records",
+  "历史 DeepSeek 渠道仍兼容启动环境变量 DEEPSEEK_API_KEY；新档位请在上方统一新增弹窗中填写密钥。": "Legacy DeepSeek channels still honor the DEEPSEEK_API_KEY startup environment variable; for new profiles, enter the key in the unified add dialog above.",
+  "LM Studio / vLLM / llama.cpp 等本地推理：协议选 OpenAI Chat Completions，接口地址填本地服务（如 http://127.0.0.1:1234/v1），再填写模型 ID 与上下文窗口，并勾选「允许本机回环地址」。": "For local inference such as LM Studio / vLLM / llama.cpp: choose the OpenAI Chat Completions protocol, point the base URL at the local server (e.g. http://127.0.0.1:1234/v1), fill in the model ID and context window, and enable \"Allow loopback addresses\".",
   "DeepSeek 官方接口。模型列表和可用权限以账户实时返回为准。": "Official DeepSeek API. Available models and permissions depend on your account.",
   "去 DeepSeek 控制台申请 API Key": "Get an API key in the DeepSeek console",
   "API Key（可选）": "API key (optional)",

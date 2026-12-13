@@ -9,11 +9,12 @@
  * - 存量热搜噪音：命中时显示紧凑提示条，预检 → 二次确认 → 软删 → 可撤销。
  */
 import * as React from "react";
-import { BookOpen, BookPlus, Check, PenLine, Plus, Search, Sparkles, SlidersHorizontal } from "lucide-react";
-import { Badge, Button, Input, Select, useToast } from "@/components/ui/kit";
-import { apiGet, apiPost, notifyDataChanged, useDataChanged } from "@/lib/client/api";
+import { BookOpen, BookPlus, Check, PenLine, Pencil, Plus, Search, Sparkles, SlidersHorizontal, Trash2 } from "lucide-react";
+import { Badge, Button, ConfirmDialog, IconButton, Input, Select, useToast } from "@/components/ui/kit";
+import { apiDelete, apiGet, apiPost, notifyDataChanged, useDataChanged } from "@/lib/client/api";
 import { useEditorBridge } from "@/lib/editor/bridge";
 import { handToAssistant } from "@/lib/editor/hand-off";
+import { isLocalModeActive } from "@/lib/mobile/hub-connection";
 import { useT } from "@/lib/i18n";
 import { copyText } from "@/lib/ui/clipboard";
 import type { Meme, MemeAudienceLayer, MemeCarrierForm, MemeTaxonomySource, MemeTriggerMechanism, MemeVitalityTier } from "@/lib/types";
@@ -90,6 +91,8 @@ export function MemeLibraryPanel({
   const [dictOpen, setDictOpen] = React.useState(false);
   const [pullingId, setPullingId] = React.useState<string | null>(null);
   const [detail, setDetail] = React.useState<Meme | null>(null);
+  const [deleting, setDeleting] = React.useState<Meme | null>(null);
+  const [deleteBusy, setDeleteBusy] = React.useState(false);
 
   const [noise, setNoise] = React.useState<NoisePreview | null>(null);
   const [noiseConfirm, setNoiseConfirm] = React.useState(false);
@@ -150,14 +153,14 @@ export function MemeLibraryPanel({
   }, []);
 
   React.useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || isLocalModeActive()) return;
     void load();
     void loadNoise();
     void loadSeeds();
   }, [enabled, load, loadNoise, loadSeeds]);
 
   useDataChanged(() => {
-    if (!enabled) return;
+    if (!enabled || isLocalModeActive()) return;
     void load();
     void loadNoise();
   }, ["memes"]);
@@ -186,6 +189,17 @@ export function MemeLibraryPanel({
         .filter(Boolean).length + (filter.quick ? 1 : 0),
     [filter],
   );
+
+  /** 快捷芯片计数：按当前视图词条 + 防雷预警实时计算；编辑/删除后重载即同步刷新。 */
+  const chipCounts = React.useMemo(() => {
+    const source = view === "book" ? bookItems : techniqueItems;
+    return {
+      calibrate: source.filter((meme) => meme.fermentationStage === "seeded").length,
+      recall: source.filter((meme) => meme.fermentationStage === "inverted").length,
+      warning: source.filter((meme) => warningIds.has(meme.id)).length,
+      unplaced: source.filter((meme) => !meme.fermentationStage).length,
+    } as Record<NonNullable<MemeTaxonomyFilter["quick"]>, number>;
+  }, [view, bookItems, techniqueItems, warningIds]);
 
   const handleCleanNoise = async () => {
     setNoiseBusy(true);
@@ -258,6 +272,24 @@ export function MemeLibraryPanel({
     [load, novelId, pullingId, toast, tr],
   );
 
+  const handleDelete = async () => {
+    if (!deleting) return;
+    setDeleteBusy(true);
+    try {
+      await apiDelete(`/api/memes/${encodeURIComponent(deleting.id)}`);
+      if (detail?.id === deleting.id) setDetail(null);
+      if (editing?.id === deleting.id) setEditing(null);
+      toast({ title: tr("已删除"), description: deleting.phrase, tone: "success" });
+      setDeleting(null);
+      notifyDataChanged("memes");
+      await load();
+    } catch (error) {
+      toast({ title: tr("删除失败"), description: error instanceof Error ? error.message : String(error), tone: "error" });
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
   const handleUseInWriting = React.useCallback(
     (source: WritableMemeSource) => {
       handToAssistant(buildMemeWritingHandOff(source, { chapterId }));
@@ -287,6 +319,16 @@ export function MemeLibraryPanel({
     },
     [bridge, chapterId, novelId, onMemeInserted, toast, tr],
   );
+
+  if (isLocalModeActive()) {
+    // 纯本地离线模式：梗库属云端中枢能力，优雅降级为说明文案，零接口调用、零 404。
+    return (
+      <div data-yf-layout="memes" className="space-y-1.5 px-3 py-4 text-[12.5px] text-ink-3">
+        <p>{tr("梗库是云端中枢功能，本地离线模式暂不可用。")}</p>
+        <p className="text-[11.5px] text-ink-4">{tr("绑定云端中枢后即可使用梗库；本地模式不会加载词条，也不会产生请求报错。")}</p>
+      </div>
+    );
+  }
 
   if (!enabled) {
     // 关闭态不调用任何梗库接口（含 /api/memes/noise，避免 400 误报错），只给清晰引导
@@ -400,6 +442,7 @@ export function MemeLibraryPanel({
                 }`}
               >
                 {tr(chip.label)}
+                <span className="ml-1 text-[10px] text-ink-4">{chipCounts[chip.key]}</span>
               </button>
             );
           })}
@@ -529,23 +572,24 @@ export function MemeLibraryPanel({
                   >
                     <div className="flex items-center gap-1.5">
                       <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink">{meme.phrase}</span>
+                      {meme.usageCount ? <Badge>{tr("引用 {count}", { count: meme.usageCount })}</Badge> : null}
                       {warningCount.get(meme.id) ? <Badge tone="danger">{warningCount.get(meme.id)}</Badge> : null}
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-1">
                       <MemeTaxonomyBadges meme={meme} warningCount={warningCount.get(meme.id) ?? 0} />
                     </div>
                   </button>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-line/40 pt-1.5">
+                  <div className="mt-1.5 flex items-center gap-1 border-t border-line/40 pt-1.5">
                     {view === "technique" ? (
                       alreadyInBook ? (
-                        <Button size="sm" variant="subtle" disabled className="h-6 px-1.5 text-[10.5px]" icon={<Check className="size-3" />}>
+                        <Button size="sm" variant="subtle" disabled className="h-6 shrink-0 whitespace-nowrap px-1.5 text-[10.5px]" icon={<Check className="size-3" />}>
                           {tr("已在本书")}
                         </Button>
                       ) : (
                         <Button
                           size="sm"
                           variant="secondary"
-                          className="h-6 px-1.5 text-[10.5px]"
+                          className="h-6 shrink-0 whitespace-nowrap px-1.5 text-[10.5px]"
                           icon={<BookPlus className="size-3" />}
                           loading={pullingId === meme.id}
                           onClick={() => void handlePullTechniqueToBook(meme)}
@@ -557,7 +601,7 @@ export function MemeLibraryPanel({
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="h-6 px-1.5 text-[10.5px]"
+                      className="h-6 shrink-0 whitespace-nowrap px-1.5 text-[10.5px]"
                       icon={<Sparkles className="size-3" />}
                       onClick={() => handleUseInWriting({ kind: sourceKind, meme })}
                     >
@@ -566,13 +610,21 @@ export function MemeLibraryPanel({
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="h-6 px-1.5 text-[10.5px]"
+                      className="h-6 shrink-0 whitespace-nowrap px-1.5 text-[10.5px]"
                       aria-label={tr("插入光标处")}
                       icon={<PenLine className="size-3" />}
                       onClick={() => handleInsertToEditor({ kind: sourceKind, meme })}
                     >
                       {tr("插入正文")}
                     </Button>
+                    <div className="ml-auto flex shrink-0 items-center gap-0.5">
+                      <IconButton label={tr("编辑梗条目")} size="sm" onClick={() => setEditing(meme)}>
+                        <Pencil className="size-3.5" />
+                      </IconButton>
+                      <IconButton label={tr("删除梗条目")} size="sm" onClick={() => setDeleting(meme)}>
+                        <Trash2 className="size-3.5" />
+                      </IconButton>
+                    </div>
                   </div>
                 </li>
               );
@@ -631,6 +683,24 @@ export function MemeLibraryPanel({
           notifyDataChanged("memes");
           void load();
         }}
+      />
+
+      <ConfirmDialog
+        open={deleting !== null}
+        title={tr("删除梗「{phrase}」", { phrase: deleting?.phrase ?? "" })}
+        description={
+          deleting && (warningCount.get(deleting.id) || deleting.usageCount)
+            ? tr("该条目有 {warnings} 条防雷预警、{usages} 次章节引用；删除后不再出现在梗库与注入候选，已写好的章节正文不受影响。", {
+                warnings: warningCount.get(deleting.id) ?? 0,
+                usages: deleting.usageCount ?? 0,
+              })
+            : tr("删除后不再出现在梗库与注入候选，已写好的章节正文不受影响。")
+        }
+        confirmText={tr("删除条目")}
+        danger
+        loading={deleteBusy}
+        onConfirm={() => void handleDelete()}
+        onClose={() => setDeleting(null)}
       />
     </div>
   );

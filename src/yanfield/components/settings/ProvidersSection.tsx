@@ -1,15 +1,13 @@
 "use client";
 
 import * as React from "react";
-import { ChevronDown, Pencil, Plus, RefreshCw, Server, Trash, TriangleAlert, Zap } from "lucide-react";
+import { ChevronDown, Cpu, KeyRound, Pencil, Plus, RefreshCw, Server, Trash, TriangleAlert, Zap } from "lucide-react";
 import {
   Badge,
   Button,
   Card,
   ConfirmDialog,
-  EmptyState,
   IconButton,
-  Skeleton,
   Spinner,
   Switch,
   useToast,
@@ -20,10 +18,9 @@ import type { AppSettings, ProviderConfig } from "@/lib/types";
 import { providerShowsBalance, type ProviderBalance } from "@/lib/ai/balance";
 import { cn } from "@/lib/ui/cn";
 import { useT } from "@/lib/i18n";
-import { MultiProviderGatewayCard } from "./MultiProviderGatewayCard";
+import { MultiProviderGatewayCard, type GatewayCardHandle } from "./MultiProviderGatewayCard";
 import { ProviderDialog } from "./ProviderDialog";
 import { providerKindLabel } from "./settings-utils";
-import { isStandaloneApp } from "@/lib/app-mode";
 
 export interface ProvidersSectionProps {
   settings: AppSettings | undefined;
@@ -31,7 +28,8 @@ export interface ProvidersSectionProps {
 }
 
 interface ProviderListResponse {
-  items: ProviderConfig[];
+  /** GET /api/providers 一律脱敏回传：apiKey 恒为空串，另带掩码与是否有密钥标记。 */
+  items: Array<ProviderConfig & { apiKeyMasked?: string; hasKey?: boolean }>;
 }
 
 interface TestResult {
@@ -48,13 +46,13 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
   const providersApi = useApi<ProviderListResponse>("/api/providers");
   const gatewayApi = useApi<AiProfilesStatePublic>("/api/ai/providers");
   const { toast } = useToast();
+  const gatewayRef = React.useRef<GatewayCardHandle>(null);
 
   useDataChanged(() => {
     void providersApi.refresh();
     void gatewayApi.refresh();
   }, ["providers"]);
 
-  const gatewayRef = React.useRef<HTMLDivElement>(null);
   const [dialogOpen, setDialogOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<ProviderConfig | null>(null);
   const [removing, setRemoving] = React.useState<ProviderConfig | null>(null);
@@ -74,10 +72,6 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
     finally{setBalanceLoading(prev=>({...prev,[key]:false}));}
   };
   const items = providersApi.data?.items ?? [];
-  // 新增一律走混合模型网关；本组件只保留历史记录的编辑 / 删除
-  const openGateway = () => {
-    gatewayRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  };
 
   const openEdit = (provider: ProviderConfig) => {
     setEditing(provider);
@@ -235,27 +229,10 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
         <div className="min-w-0">
           <h2 className="font-serif text-lg text-ink">{tr("模型服务")}</h2>
           <p className="mt-1 max-w-[62ch] text-[12px] leading-6 text-ink-3">
-            {tr("统一走混合模型连接方式：多平台模型档位支持 DeepSeek、Qwen 与 OpenAI 兼容服务；历史模型服务记录仍可编辑、删除。")}
+            {tr("多平台模型档位与历史服务记录统一管理：支持 DeepSeek、Qwen、OpenAI 兼容 / 本地推理、Anthropic、Gemini 与 Ollama。")}
           </p>
         </div>
-        <Button variant="primary" size="sm" className="shrink-0" icon={<Plus className="size-3.5" />} onClick={openGateway}>
-          {tr("新增模型档位")}
-        </Button>
       </div>
-
-      {(isStandaloneApp() || items.some(provider => provider.kind === "harness")) && (
-        <div className="flex items-start justify-between gap-3">
-          <p className="max-w-[72ch] text-[11px] leading-relaxed text-ink-3">
-            {isStandaloneApp()
-              ? tr("使用 LM Studio、vLLM、llama.cpp 或其他 OpenAI 兼容接口？在「多平台协议网关」新增 OpenAI 兼容档位，把地址填成本地服务（如 http://127.0.0.1:1234/v1），再填写模型 ID 与上下文窗口。")
-              : tr("使用 LM Studio、vLLM、llama.cpp 或其他 OpenAI 兼容接口？在 DSH 的「设置 → 模型」添加自定义模型 API，协议选择「OpenAI Chat Completions」，再回到砚田刷新模型列表。")}
-          </p>
-          <Button size="sm" variant="secondary" className="shrink-0" icon={<RefreshCw className="size-3.5" />}
-            loading={providersApi.loading} onClick={() => void providersApi.refresh().then(() => notifyDataChanged("providers"))}>
-            {tr("刷新模型列表")}
-          </Button>
-        </div>
-      )}
 
       <Card className="p-4">
         <h3 className="text-[13px] font-medium text-ink">{tr("默认模型")}</h3>
@@ -320,37 +297,51 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
         )}
       </Card>
 
-      {providersApi.loading && items.length === 0 ? (
-        <div className="space-y-2">
-          <Skeleton className="h-20 w-full" />
-          <Skeleton className="h-20 w-full" />
-        </div>
-      ) : providersApi.error ? (
-        <Card className="flex items-center justify-between gap-3 border-danger/30 bg-danger/5 p-3.5">
-          <p className="text-[12px] text-danger">{tr("模型服务加载失败：{error}", { error: providersApi.error })}</p>
-          <Button variant="ghost" size="sm" icon={<RefreshCw className="size-3.5" />} onClick={() => void providersApi.refresh()}>
-            {tr("重试")}
-          </Button>
-        </Card>
-      ) : items.length === 0 ? (
-        <EmptyState
-          icon={<Server className="size-5" />}
-          title={tr("还没有接入模型服务")}
-          description={tr("还没有历史模型服务记录。新接入请在「多平台协议网关」新增模型档位并启用。")}
-          action={
-            <Button variant="primary" icon={<Plus className="size-4" />} onClick={openGateway}>
+      {/* 统一「模型服务」主面板：唯一新增入口 + 网关档位与历史服务记录同列表收纳 */}
+      <Card className="space-y-3 p-3.5 text-[12px] text-ink" data-yf-providers-panel>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 font-medium text-ink">
+              <Cpu className="size-4 text-accent" />
+              <span>{tr("模型服务")}</span>
+            </div>
+            <p className="mt-0.5 text-[11px] text-ink-3">
+              {tr("多平台协议网关（5 协议）与历史服务记录统一列表管理，支持开关、编辑、删除与密钥掩码。")}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <IconButton
+              label={tr("刷新模型列表")}
+              size="sm"
+              disabled={providersApi.loading || gatewayApi.loading}
+              onClick={() => void Promise.all([providersApi.refresh(), gatewayApi.refresh()]).then(() => notifyDataChanged("providers"))}
+            >
+              <RefreshCw className={cn("size-3.5", (providersApi.loading || gatewayApi.loading) && "animate-spin")} />
+            </IconButton>
+            <Button size="sm" variant="secondary" onClick={() => gatewayRef.current?.openCreate()} icon={<Plus className="size-3.5" />}>
               {tr("新增模型档位")}
             </Button>
-          }
-        />
-      ) : (
-        <div className="space-y-3">
+          </div>
+        </div>
+
+        <MultiProviderGatewayCard ref={gatewayRef} embedded />
+
+        {providersApi.error ? (
+          <div className="flex items-center justify-between gap-3 rounded-md border border-danger/30 bg-danger/5 p-2.5">
+            <p className="text-[12px] text-danger">{tr("模型服务加载失败：{error}", { error: providersApi.error })}</p>
+            <Button variant="ghost" size="sm" icon={<RefreshCw className="size-3.5" />} onClick={() => void providersApi.refresh()}>
+              {tr("重试")}
+            </Button>
+          </div>
+        ) : items.length === 0 ? null : (
+          <div className="space-y-2">
+            <div className="text-[11px] font-medium text-ink-2">{tr("历史服务记录")}</div>
           {[...items].sort((a, b) => Number(a.kind === "demo") - Number(b.kind === "demo")).map((provider) => {
             const result = testResults[provider.id];
             const balanceKey = `${provider.id}:${provider.baseUrl}`;
             const kindLabel = provider.kind === "demo" ? tr("离线演示模式") : providerKindLabel(provider.kind);
             return (
-              <Card key={provider.id} className={cn("p-3.5", !provider.enabled && "opacity-60")}>
+              <div key={provider.id} className={cn("rounded-md border border-line bg-surface-2/40 p-2.5", !provider.enabled && "opacity-60")}>
                 <div className="flex items-start gap-3">
                   <span className="flex size-8 shrink-0 items-center justify-center rounded-sm bg-surface-2 text-ink-3">
                     <Server className="size-4" aria-hidden />
@@ -379,6 +370,12 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
                         {provider.baseUrl || tr("本地演示 · 无需网络")}
                       </p>
                     )}
+                    {provider.hasKey ? (
+                      <p className="mt-0.5 inline-flex items-center gap-0.5 text-[10px] text-jade">
+                        <KeyRound className="size-2.5" aria-hidden />
+                        {provider.apiKeyMasked || tr("已配密钥")}
+                      </p>
+                    ) : null}
                     {provider.models.length > 0 ? (
                       <details className="mt-1.5 text-[11px] text-ink-3">
                       <summary className="cursor-pointer">{tr("模型列表")}</summary>
@@ -445,20 +442,17 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
                     )}
                   </div>
                 </div>
-              </Card>
+              </div>
             );
           })}
-        </div>
-      )}
+          </div>
+        )}
 
-      <div ref={gatewayRef}>
-        <MultiProviderGatewayCard />
-      </div>
-
-      <details className="text-[11px] text-ink-3">
-        <summary className="cursor-pointer">{tr("环境变量配置")}</summary>
-        <p className="mt-1">{tr("历史 DeepSeek 渠道仍兼容启动环境变量 DEEPSEEK_API_KEY；新档位请在多平台协议网关中填写密钥。")}</p>
-      </details>
+        <details className="border-t border-line pt-2.5 text-[11px] text-ink-3">
+          <summary className="cursor-pointer">{tr("环境变量配置")}</summary>
+          <p className="mt-1">{tr("历史 DeepSeek 渠道仍兼容启动环境变量 DEEPSEEK_API_KEY；新档位请在上方统一新增弹窗中填写密钥。")}</p>
+        </details>
+      </Card>
 
       {/* 仅用于编辑历史模型服务记录；新增入口已收敛到多平台协议网关 */}
       <ProviderDialog

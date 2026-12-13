@@ -139,7 +139,7 @@ export function ProviderDialog({ open, provider, preset, onClose, onSaved }: Pro
     <Dialog
       open={open}
       onClose={onClose}
-      title={provider ? tr("编辑模型服务") : tr("添加模型服务")}
+      title={tr("编辑模型服务")}
       description={form.kind === "harness"
         ? tr("这一项走宿主中已经配置好的模型路由，不需要再填 API Key。")
         : isStandaloneApp()

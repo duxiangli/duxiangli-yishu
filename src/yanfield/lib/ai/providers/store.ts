@@ -177,10 +177,19 @@ function readStoredFile(): StoredProfilesFile {
   }
 }
 
+/** 与 legacy maskApiKey 同约定：sk-****abcd；短 key 只给 ****；空 key 空串。 */
+function maskProfileApiKey(key: string): string {
+  if (!key) return "";
+  if (key.length <= 12) return "****";
+  return `${key.slice(0, 3)}****${key.slice(-4)}`;
+}
+
 function toPublicProfile(profile: ModelProfile): ModelProfile {
+  const key = readProfileApiKey(profile);
   return {
     ...profile,
-    hasApiKey: readProfileApiKey(profile).length > 0,
+    hasApiKey: key.length > 0,
+    apiKeyMasked: maskProfileApiKey(key),
   };
 }
 

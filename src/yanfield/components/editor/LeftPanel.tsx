@@ -12,6 +12,7 @@ import { OutlineInlinePanel } from "./OutlineInlinePanel";
 import { NarrativeWorkbenchPanel } from "@/components/narrative/NarrativeWorkbenchPanel";
 import { MemeLibraryPanel } from "./MemeLibraryPanel";
 import { useT } from "@/lib/i18n";
+import { isLocalModeActive } from "@/lib/mobile/hub-connection";
 import type { AppSettings } from "@/lib/types";
 
 /** 左栏页签：目录 / 章纲 / 设定 / 档案 / 叙事；梗库模块开启时追加「梗库」。 */
@@ -70,7 +71,7 @@ export const LeftPanel = React.memo(function LeftPanel({
     { value: "codex", label: tr("设定"), icon: <BookOpen className="size-3.5" /> },
     { value: "archives", label: tr("档案"), icon: <Archive className="size-3.5" /> },
     { value: "relations", label: tr("叙事"), icon: <Network className="size-3.5" /> },
-    ...(memeEnabled ? [{ value: "memes", label: tr("梗库"), icon: <Sparkles className="size-3.5" /> }] : []),
+    ...(memeEnabled && !isLocalModeActive() ? [{ value: "memes", label: tr("梗库"), icon: <Sparkles className="size-3.5" /> }] : []),
   ];
 
   return (
@@ -141,7 +142,7 @@ export const LeftPanel = React.memo(function LeftPanel({
             <NarrativeWorkbenchPanel novelId={novelId} currentChapterId={currentChapterId} onSelectChapter={onSelectChapter} />
           </div>
         ) : null}
-        {memeEnabled && visited.has("memes") ? (
+        {memeEnabled && !isLocalModeActive() && visited.has("memes") ? (
           <div className={tab === "memes" ? "h-full min-h-0" : "hidden"}>
             <MemeLibraryPanel novelId={novelId} chapterId={currentChapterId} enabled={memeEnabled} onMemeInserted={onMemeInserted} />
           </div>

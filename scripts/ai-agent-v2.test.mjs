@@ -670,10 +670,11 @@ try {
   });
   assert.equal(authed.status, 200);
   const toolsJson = await authed.json();
-  assert.equal(toolsJson.skills.length, 5, "Must expose 5 specialized skills");
+  // 技能清单随 research_qa 加入扩至 6（chief_editor/scene_writer/continuity_auditor/character_polish/plot_architect/research_qa）
+  assert.equal(toolsJson.skills.length, 6, "Must expose 6 specialized skills");
   assert.ok(toolsJson.tools.length >= 9, "Must expose at least 9 built-in writing tools");
   assert.equal(toolsJson.mcp.activeSubprocesses, 0, "Cold start / unauthorized MCP must spawn 0 subprocesses");
-  console.log("[ai-agent-v2] Group 6 & 7 passed (standalone 401 auth + 5 skills + 9 tools + 0 MCP subprocesses + SCHEMA_VERSION=19)");
+  console.log("[ai-agent-v2] Group 6 & 7 passed (standalone 401 auth + 6 skills + 9 tools + 0 MCP subprocesses + SCHEMA_VERSION=19)");
 
   console.log("[ai-agent-v2] ALL 7 GROUPS PASSED");
   failed = false;

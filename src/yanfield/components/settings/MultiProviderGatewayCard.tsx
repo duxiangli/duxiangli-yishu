@@ -18,7 +18,7 @@ import type {
   RoleAssignmentValue,
 } from "@/lib/ai/providers/types";
 import { cn } from "@/lib/ui/cn";
-import { Button, Card, useToast } from "@/components/ui/kit";
+import { Button, Card, Switch, useToast } from "@/components/ui/kit";
 
 interface GatewayApiResponse extends AiProfilesStatePublic {
   presets: ProviderPreset[];
@@ -60,9 +60,15 @@ function currentRoleValue(assigned: RoleAssignmentValue | undefined): string {
 }
 
 /**
- * A-1 多平台协议网关与任务分流管理卡片（收敛于设置 → 模型服务，零自动外网探测）
+ * A-1 多平台协议网关与任务分流管理卡片（收敛于设置 → 模型服务，零自动外网探测）。
+ * embedded=true 时不渲染外层 Card 与标题/新增按钮：由 ProvidersSection 的统一「模型服务」主面板提供唯一新增入口。
  */
-export function MultiProviderGatewayCard() {
+export interface GatewayCardHandle {
+  openCreate: () => void;
+}
+
+export const MultiProviderGatewayCard = React.forwardRef<GatewayCardHandle, { embedded?: boolean }>(
+  function MultiProviderGatewayCard({ embedded = false }, ref) {
   const tr = useT();
   const { toast } = useToast();
   const [state, setState] = React.useState<GatewayApiResponse | null>(null);
@@ -169,6 +175,8 @@ export function MultiProviderGatewayCard() {
     setFormModelsError(null);
     setEditorOpen(true);
   };
+
+  React.useImperativeHandle(ref, () => ({ openCreate: openCreateForm }));
 
   const openEditForm = (p: ModelProfile) => {
     setEditingId(p.id);
@@ -369,6 +377,22 @@ export function MultiProviderGatewayCard() {
     }
   };
 
+  const handleToggleProfile = async (profileId: string, nextEnabled: boolean) => {
+    try {
+      const next = await apiPatch<GatewayApiResponse>("/api/ai/providers", {
+        profile: { id: profileId, enabled: nextEnabled },
+      });
+      setState(next);
+      notifyDataChanged("providers");
+    } catch (error) {
+      toast({
+        title: tr("切换失败"),
+        description: error instanceof Error ? error.message : String(error),
+        tone: "error",
+      });
+    }
+  };
+
   const handleTest = async (profileId: string) => {
     if (testingId) return;
     setTestingId(profileId);
@@ -490,23 +514,8 @@ export function MultiProviderGatewayCard() {
     return curated.map((id) => ({ id, label: id }));
   }, [activeEndpoint, activePreset, formModels]);
 
-  return (
-    <Card className="space-y-3 p-3.5 text-[12px] text-ink">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5 font-medium text-ink">
-            <Cpu className="size-4 text-accent" />
-            <span>{tr("多平台协议网关（5 协议）")}</span>
-          </div>
-          <p className="mt-0.5 text-[11px] text-ink-3">
-            {tr("支持 OpenAI Chat / Responses、Anthropic、Gemini 与本地 Ollama，按任务分流写作与记忆提取。")}
-          </p>
-        </div>
-        <Button size="sm" variant="secondary" onClick={openCreateForm} icon={<Plus className="size-3.5" />}>
-          {tr("新增模型档位")}
-        </Button>
-      </div>
-
+  const content = (
+    <>
       {/* 新增 / 编辑表单 */}
       {editorOpen ? (
         <div className="space-y-2.5 rounded-md border border-line bg-surface-2/50 p-3">
@@ -527,6 +536,12 @@ export function MultiProviderGatewayCard() {
               </button>
             ))}
           </div>
+
+          {presetId === "custom" ? (
+            <p className="text-[10.5px] leading-relaxed text-ink-3">
+              {tr("LM Studio / vLLM / llama.cpp 等本地推理：协议选 OpenAI Chat Completions，接口地址填本地服务（如 http://127.0.0.1:1234/v1），再填写模型 ID 与上下文窗口，并勾选「允许本机回环地址」。")}
+            </p>
+          ) : null}
 
           {activePreset?.endpoints && activePreset.endpoints.length > 0 ? (
             <div className="space-y-1">
@@ -862,7 +877,7 @@ export function MultiProviderGatewayCard() {
             return (
               <div
                 key={p.id}
-                className="flex flex-col gap-1.5 rounded-md border border-line bg-surface-2/40 p-2.5"
+                className={cn("flex flex-col gap-1.5 rounded-md border border-line bg-surface-2/40 p-2.5", !p.enabled && "opacity-60")}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -874,7 +889,7 @@ export function MultiProviderGatewayCard() {
                     {p.hasApiKey ? (
                       <span className="inline-flex items-center gap-0.5 text-[10px] text-jade">
                         <KeyRound className="size-2.5" />
-                        {tr("已配密钥")}
+                        {p.apiKeyMasked || tr("已配密钥")}
                       </span>
                     ) : null}
                     {isDefault ? (
@@ -885,6 +900,11 @@ export function MultiProviderGatewayCard() {
                     ) : null}
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center gap-1">
+                    <Switch
+                      checked={p.enabled}
+                      aria-label={tr("启用该档位")}
+                      onChange={(checked) => void handleToggleProfile(p.id, checked)}
+                    />
                     {!isDefault ? (
                       <button
                         type="button"
@@ -1036,6 +1056,29 @@ export function MultiProviderGatewayCard() {
           </p>
         </div>
       ) : null}
+    </>
+  );
+
+  if (embedded) {
+    return <div className="space-y-3 text-[12px] text-ink">{content}</div>;
+  }
+  return (
+    <Card className="space-y-3 p-3.5 text-[12px] text-ink">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 font-medium text-ink">
+            <Cpu className="size-4 text-accent" />
+            <span>{tr("多平台协议网关（5 协议）")}</span>
+          </div>
+          <p className="mt-0.5 text-[11px] text-ink-3">
+            {tr("支持 OpenAI Chat / Responses、Anthropic、Gemini 与本地 Ollama，按任务分流写作与记忆提取。")}
+          </p>
+        </div>
+        <Button size="sm" variant="secondary" onClick={openCreateForm} icon={<Plus className="size-3.5" />}>
+          {tr("新增模型档位")}
+        </Button>
+      </div>
+      {content}
     </Card>
   );
-}
+});
