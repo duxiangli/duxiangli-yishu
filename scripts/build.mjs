@@ -1,6 +1,4 @@
-import { build } from "esbuild"
-import { existsSync, statSync } from "node:fs"
-import { mkdir, readdir, readFile, writeFile, rm } from "node:fs/promises"
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { spawn } from "node:child_process"
@@ -8,47 +6,6 @@ import { spawn } from "node:child_process"
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const deskRoot = path.join(root, "src", "yanfield")
 const apiRoot = path.join(deskRoot, "app", "api")
-
-function cssModulePlugin() {
-  return {
-    name: "yanfield-css-module",
-    setup(build) {
-      build.onResolve({ filter: /\.module\.css$/ }, (args) => ({
-        path: path.resolve(args.resolveDir, args.path),
-        namespace: "cssmod",
-      }))
-      build.onLoad({ filter: /.*/, namespace: "cssmod" }, async (args) => {
-        const css = await readFile(args.path, "utf8")
-        const names = new Set()
-        for (const match of css.matchAll(/\.(-?[_a-zA-Z][\w-]*)/g)) names.add(match[1])
-        const map = Object.fromEntries([...names].map((name) => [name, name]))
-        return {
-          contents: `export default ${JSON.stringify(map)}\n`,
-          loader: "js",
-        }
-      })
-    },
-  }
-}
-function atAliasPlugin() {
-  return {
-    name: "yanfield-at",
-    setup(build) {
-      build.onResolve({ filter: /^@\// }, (args) => {
-        if (args.path === "@/package.json") return { path: path.join(root, "package.json") }
-        const base = path.join(deskRoot, args.path.slice(2))
-        const candidates = [
-          base,
-          ...[".tsx", ".ts", ".jsx", ".js", ".mjs", ".css"].map((ext) => base + ext),
-          ...["tsx", "ts", "js"].map((ext) => path.join(base, `index.${ext}`)),
-        ]
-        const found = candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile())
-        if (!found) return { errors: [{ text: `找不到 ${args.path}` }] }
-        return { path: found }
-      })
-    },
-  }
-}
 
 async function walk(dir, acc = []) {
   const entries = await readdir(dir, { withFileTypes: true })
@@ -82,7 +39,7 @@ async function generateRoutes() {
   const out = path.join(root, "src", "generated", "routes.js")
   await mkdir(path.dirname(out), { recursive: true })
   await writeFile(out, lines.join("\n"))
-  console.log(`[dsh-yanfield] routes ${files.length}`)
+  console.log(`[yishu] routes ${files.length}`)
 }
 
 function run(command, args) {
@@ -92,53 +49,9 @@ function run(command, args) {
   })
 }
 
-const buildStamp = new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
-
 await generateRoutes()
 await run("npx", ["@tailwindcss/cli", "-i", "client/app.css", "-o", "client/styles.generated.css", "--minify"])
 const statusBarCss = await readFile(path.join(deskRoot, "components", "editor", "EditorStatusBar.module.css"), "utf8")
 await writeFile(path.join(root, "client", "styles.generated.css"), `\n${statusBarCss}`, { flag: "a" })
 
-await build({
-  entryPoints: [path.join(root, "client", "index.tsx")],
-  outfile: path.join(root, "dist", "client.js"),
-  bundle: true,
-  format: "cjs",
-  platform: "browser",
-  target: "chrome120",
-  jsx: "automatic",
-  external: ["react", "react/jsx-runtime", "react-dom", "react-dom/client"],
-  alias: {
-    "next/link": path.join(root, "client", "shims", "link.tsx"),
-    "next/navigation": path.join(root, "client", "shims", "navigation.ts"),
-  },
-  plugins: [atAliasPlugin(), cssModulePlugin()],
-  loader: { ".css": "text" },
-  define: { __YANFIELD_BUILD__: JSON.stringify(buildStamp) },
-  minify: true,
-  keepNames: true,
-  legalComments: "none",
-  logLevel: "info",
-  banner: {
-    js: 'window.__ModuleLoader__.load({id:"dsh-yanfield",factory:(require)=>{const module={exports:{}};const exports=module.exports;',
-  },
-  footer: { js: "return module.exports}})" },
-})
-
-await build({
-  entryPoints: [path.join(root, "src", "host.ts")],
-  outfile: path.join(root, "dist", "host.js"),
-  bundle: true,
-  format: "esm",
-  platform: "node",
-  target: "node22",
-  alias: {
-    "next/server": path.join(root, "src", "shims", "next-server.ts"),
-  },
-  plugins: [atAliasPlugin()],
-  legalComments: "none",
-  logLevel: "info",
-  banner: { js: "// dsh-yanfield host bundle. Built by scripts/build.mjs.\nimport { createRequire as __yfCreateRequire } from \"node:module\"; const require = __yfCreateRequire(import.meta.url);" },
-})
-await rm(path.join(root, "dist", "client.css"), { force: true })
-console.log("[dsh-yanfield] built dist/host.js and dist/client.js")
+console.log("[yishu] built routes and styles")

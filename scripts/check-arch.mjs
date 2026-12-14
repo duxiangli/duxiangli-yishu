@@ -150,8 +150,8 @@ function checkBrowserReachable(entryFile) {
 }
 
 for (const entry of [
-  path.join(root, "client", "index.tsx"),
   path.join(root, "standalone", "main.tsx"),
+  path.join(root, "mobile", "src", "main.tsx"),
 ]) {
   if (existsSync(entry)) checkBrowserReachable(entry);
 }
