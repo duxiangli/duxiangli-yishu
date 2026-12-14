@@ -1,4 +1,4 @@
-appId: com.yanfield.desktop
+appId: com.yishu.desktop
 productName: 易书 Yishu
 directories:
   output: release
@@ -8,7 +8,7 @@ files:
   - dist/standalone/**/*
   - package.json
 asar: true
-# 源码 package.json 的 main 必须继续指向 DSH 插件；只在桌面包内覆盖。
+# 源码 package.json 没有 main 入口；只在桌面包内覆盖为桌面主进程。
 extraMetadata:
   main: dist/desktop/main.cjs
 win:
@@ -19,7 +19,7 @@ nsis:
   perMachine: false
   allowToChangeInstallationDirectory: true
   deleteAppDataOnUninstall: false
-  artifactName: yanfield-${version}-win-${arch}.${ext}
+  artifactName: yishu-${version}-win-${arch}.${ext}
   shortcutName: 易书 Yishu
 fileAssociations:
   - ext: yanfield
@@ -29,4 +29,4 @@ fileAssociations:
 publish:
   provider: github
   owner: duxiangli
-  repo: dsh-yanfield
+  repo: duxiangli-yishu

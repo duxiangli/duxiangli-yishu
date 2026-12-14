@@ -110,7 +110,7 @@ Pushing the tag is what triggers the [release workflow](../../.github/workflows/
 
 The npm Trusted Publisher binds `release.yml` in `ZzimaR/dsh-yanfield` and permits `npm publish`. The workflow authenticates with OIDC. Test the package in an isolated profile by creating a novel, connecting a model, and reviewing an AI edit.
 
-Builds generate `dist/` and ship it in the archive. Developers link the checkout. The catalog entry uses [market-entry.yml](../market-entry.yml), while [screenshots.json](../../screenshots.json) provides gallery images. The market links npm using the manifest's `repository` field.
+Builds generate `dist/` and ship it in the archive. Developers link the checkout. Screenshots live under `docs/screenshots/`; the marketplace catalog entry and gallery order are provided separately by the repository owner.
 
 ## 8. Layout
 

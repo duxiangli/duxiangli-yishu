@@ -29,4 +29,4 @@ Notes:
 - Static screenshots are captured at 1440×900 and cropped to the panel area.
 - Regenerate static screenshots at the same size and theme, and keep them under 300 KB.
 - The demo GIF is 1440×960, keeps the DSH sidebar to show the plugin entry, and includes captions.
-- [`screenshots.json`](../../screenshots.json) controls the marketplace gallery and its order.
+- The marketplace gallery order is maintained by the repository owner; this directory only holds the images.

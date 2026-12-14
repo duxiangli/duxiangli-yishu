@@ -8,10 +8,10 @@ def androidxJunitVersion = rootProject.ext.androidxJunitVersion
 def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 
 android {
-    namespace = "com.yanfield.mobile"
+    namespace = "com.yishu.mobile"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.yanfield.mobile"
+        applicationId "com.yishu.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         versionCode 1
         versionName "1.0"

@@ -16,7 +16,7 @@ import { handleBackupHash } from "@/lib/backup-handoff"
 import { YanfieldApp } from "../client/app"
 
 /** Tailwind v4 @property rules must be registered at document level to work
- *  inside a shadow root (same workaround as client/index.tsx). */
+ *  inside a shadow root, so this entry registers them before mounting. */
 const AT_PROPERTY_RE = /@property\s+--[\w-]+\s*\{[^}]*\}/g
 
 function registerAtProperties(cssText: string) {

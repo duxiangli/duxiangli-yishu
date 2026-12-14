@@ -1,8 +1,7 @@
 /**
  * App-owned locale bridge for the standalone build.
  *
- * The DSH plugin mirrors the host locale service instead (client/index.tsx);
- * here the language lives in localStorage and is changed from
+ * The language lives in localStorage and is changed from
  * Settings → Appearance. Author content is never translated.
  */
 import { installLocaleBridge, normalizeLocale, type YanfieldLocale } from "./core";

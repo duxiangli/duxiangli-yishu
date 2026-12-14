@@ -94,7 +94,7 @@ const pkg = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
 const lock = JSON.parse(await readFile(path.join(root, "package-lock.json"), "utf8"));
 const packages = lock.packages && typeof lock.packages === "object" ? lock.packages : {};
 
-const rootName = pkg.name || lock.name || "dsh-yanfield";
+const rootName = pkg.name || lock.name || "yishu";
 const rootVersion = pkg.version || lock.version || "0.0.0";
 const rootRef = buildPurl(rootName, rootVersion);
 
@@ -166,7 +166,7 @@ const bom = {
     timestamp: new Date().toISOString(),
     tools: [
       {
-        vendor: "dsh-yanfield",
+        vendor: "yishu",
         name: "scripts/generate-sbom.mjs",
         version: rootVersion,
       },
@@ -192,4 +192,4 @@ const bom = {
 await mkdir(path.dirname(outPath), { recursive: true });
 await writeFile(outPath, `${JSON.stringify(bom, null, 2)}\n`, "utf8");
 const relOut = path.relative(root, outPath).replaceAll("\\", "/");
-console.log(`[dsh-yanfield] sbom ok (${bom.components.length} components -> ${relOut})`);
+console.log(`[yishu] sbom ok (${bom.components.length} components -> ${relOut})`);

@@ -2,6 +2,6 @@
 <resources>
     <string name="app_name">易书</string>
     <string name="title_activity_main">易书</string>
-    <string name="package_name">com.yanfield.mobile</string>
-    <string name="custom_url_scheme">com.yanfield.mobile</string>
+    <string name="package_name">com.yishu.mobile</string>
+    <string name="custom_url_scheme">com.yishu.mobile</string>
 </resources>

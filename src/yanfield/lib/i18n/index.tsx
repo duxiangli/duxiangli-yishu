@@ -3,7 +3,7 @@
 /**
  * React bindings for the workbench localization core.
  *
- * `client/index.tsx` installs the DSH locale bridge once; `useT()` re-renders
+ * `standalone/main.tsx` installs the app locale bridge once; `useT()` re-renders
  * components when the language changes. Server code should import
  * `@/lib/i18n/core` instead so the React runtime stays out of the host bundle.
  */

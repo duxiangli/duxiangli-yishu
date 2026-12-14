@@ -112,7 +112,7 @@ git push origin vX.Y.Z
 
 npm 的 Trusted Publisher 绑定 `ZzimaR/dsh-yanfield` 的 `release.yml`，并允许 `npm publish`。工作流使用 OIDC，无需仓库 Token。可在隔离 profile 安装产物验证新建作品、模型连接和 AI 审阅。
 
-`dist/` 由构建生成，随安装包交付。开发者用本地链接调试。市场收录条目可使用 [market-entry.yml](market-entry.yml)，截图由 [screenshots.json](../screenshots.json) 提供，市场通过包清单的 `repository` 关联 npm。
+`dist/` 由构建生成，随安装包交付。开发者用本地链接调试。截图放在 `docs/screenshots/` 下；市场收录条目与画廊顺序由仓库所有者另行提供。
 
 ## 八、目录速览
 

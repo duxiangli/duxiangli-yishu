@@ -15,7 +15,7 @@ const sdk = process.env.ANDROID_HOME ?? path.join(process.env.LOCALAPPDATA ?? ""
 const adb = path.join(sdk, "platform-tools", "adb.exe");
 const SERIAL = process.env.YANFIELD_AVD_SERIAL ?? "emulator-5554";
 const APK = process.argv[2] ?? path.join(root, "mobile", "android", "app", "build", "outputs", "apk", "debug", "app-debug.apk");
-const PKG = "com.yanfield.mobile";
+const PKG = "com.yishu.mobile";
 const CDP_PORT = 9333;
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "yanfield-avd-verify-"));
 process.on("unhandledRejection", (e) => { console.error("[verify-avd] unhandledRejection:", e); process.exitCode = 1; });

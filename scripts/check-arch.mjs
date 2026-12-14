@@ -222,4 +222,4 @@ if (failures.length) {
   console.error(failures.map((item) => `- ${item}`).join("\n"));
   process.exit(1);
 }
-console.log(`[dsh-yanfield] arch check ok (${allFiles.length} files, ${cycles.size} known cycles)`);
+console.log(`[yishu] arch check ok (${allFiles.length} files, ${cycles.size} known cycles)`);

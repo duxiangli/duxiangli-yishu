@@ -1,34 +1,31 @@
 {
-  "name": "dsh-yanfield",
+  "name": "yishu",
   "version": "0.2.1",
   "private": true,
-  "description": "A long-form fiction writing desk for DeepSeek Harness: manuscript, outline, story notes, and reviewable AI revisions. 在 DeepSeek Harness 里写长篇小说。",
+  "description": "A local-first long-form fiction writing desk: manuscript, outline, story notes, and reviewable AI revisions, shared across the desktop app, the cloud hub, and mobile. 易书：本地优先的长篇小说写作台，桌面端、云端中枢与移动端共用一套书稿库。",
   "type": "module",
   "icon": "./icon.svg",
   "author": {
-    "name": "ZzimaR",
-    "url": "https://github.com/ZzimaR"
+    "name": "duxiangli",
+    "url": "https://github.com/duxiangli"
   },
   "license": "PolyForm-Noncommercial-1.0.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ZzimaR/dsh-yanfield.git"
+    "url": "git+https://github.com/duxiangli/duxiangli-yishu.git"
   },
-  "homepage": "https://github.com/ZzimaR/dsh-yanfield#readme",
+  "homepage": "https://github.com/duxiangli/duxiangli-yishu#readme",
   "bugs": {
-    "url": "https://github.com/ZzimaR/dsh-yanfield/issues"
+    "url": "https://github.com/duxiangli/duxiangli-yishu/issues"
   },
   "keywords": [
-    "dsh",
-    "dsh-plugin",
-    "deepseek-harness",
+    "yishu",
     "novel-writing",
     "fiction",
-    "writing-app",
-    "cordis-plugin",
-    "yanfield",
     "writing",
-    "novel"
+    "writing-app",
+    "novel",
+    "local-first"
   ],
   "engines": {
     "node": ">=22.19.0"

@@ -27,8 +27,7 @@ export const BANNED_OFFLINE_DOMAINS = [
 export const BUSINESS_URL_ALLOWLIST = [
   { url: "https://api.deepseek.com", purpose: "Default DeepSeek API endpoint" },
   { url: "https://api-docs.deepseek.com", purpose: "Official pricing documentation endpoint" },
-  { url: "https://github.com/ZzimaR/dsh-yanfield", purpose: "Repository, documentation, and issue links" },
-  { url: "https://github.com/duxiangli/dsh-yanfield", purpose: "Fork repository and release feed" },
+  { url: "https://github.com/duxiangli/duxiangli-yishu", purpose: "Repository, documentation, issue links, and release feed" },
   { url: "http://www.w3.org/2000/svg", purpose: "SVG XML namespace" },
   { url: "http://www.w3.org/1999/xhtml", purpose: "XHTML XML namespace" },
   { url: "http://www.w3.org/1999/xlink", purpose: "XLink XML namespace" },
