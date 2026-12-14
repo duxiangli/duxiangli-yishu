@@ -1358,8 +1358,10 @@
     },
     {
       "path": "src/yanfield/lib/client/api.ts",
-      "phase": "CR-5",
-      "status": "pending"
+      "phase": "CR-1b",
+      "status": "replaced",
+      "contractTest": "scripts/cr1b-contracts.test.mjs",
+      "replacedAt": "2026-12-14T12:37:18.790Z"
     },
     {
       "path": "src/yanfield/lib/cover.ts",
@@ -1409,182 +1411,182 @@
     },
     {
       "path": "src/yanfield/lib/diff/blocks.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/agent-review.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/bridge.tsx",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/codex-order.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/draft-recovery.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/events.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/find-highlight.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/find.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/hand-off.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/inactive-selection.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/navigation.tsx",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/normalize.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/reorder.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/save-queue.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/selection-reference.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/settings.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/types.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/useChapterContent.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/useChapterDraft.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/useEditorBridgeValue.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/useNovelTree.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/editor/world-tree.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/i18n/core.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/i18n/en.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/i18n/en/ai.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/i18n/en/archives.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/i18n/en/cards.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/i18n/en/common.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/i18n/en/editor.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/i18n/en/landing.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/i18n/en/library.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/i18n/en/outline.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/i18n/en/presets.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/i18n/en/server.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/i18n/en/settings.ts",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
       "path": "src/yanfield/lib/i18n/index.tsx",
-      "phase": "CR-5",
+      "phase": "CR-4",
       "status": "pending"
     },
     {
@@ -1611,53 +1613,73 @@
     },
     {
       "path": "src/yanfield/lib/types.ts",
-      "phase": "CR-5",
-      "status": "pending"
+      "phase": "CR-1b",
+      "status": "replaced",
+      "contractTest": "scripts/cr1b-contracts.test.mjs",
+      "replacedAt": "2026-12-14T12:37:18.790Z"
     },
     {
       "path": "src/yanfield/lib/ui/clipboard.ts",
-      "phase": "CR-5",
-      "status": "pending"
+      "phase": "CR-1b",
+      "status": "replaced",
+      "contractTest": "scripts/cr1b-contracts.test.mjs",
+      "replacedAt": "2026-12-14T12:37:18.790Z"
     },
     {
       "path": "src/yanfield/lib/ui/cn.ts",
-      "phase": "CR-5",
-      "status": "pending"
+      "phase": "CR-1b",
+      "status": "replaced",
+      "contractTest": "scripts/cr1b-contracts.test.mjs",
+      "replacedAt": "2026-12-14T12:37:18.790Z"
     },
     {
       "path": "src/yanfield/lib/ui/composed.ts",
-      "phase": "CR-5",
-      "status": "pending"
+      "phase": "CR-1b",
+      "status": "replaced",
+      "contractTest": "scripts/cr1b-contracts.test.mjs",
+      "replacedAt": "2026-12-14T12:37:18.790Z"
     },
     {
       "path": "src/yanfield/lib/ui/entity-tone.ts",
-      "phase": "CR-5",
-      "status": "pending"
+      "phase": "CR-1b",
+      "status": "replaced",
+      "contractTest": "scripts/cr1b-contracts.test.mjs",
+      "replacedAt": "2026-12-14T12:37:18.790Z"
     },
     {
       "path": "src/yanfield/lib/ui/hooks.ts",
-      "phase": "CR-5",
-      "status": "pending"
+      "phase": "CR-1b",
+      "status": "replaced",
+      "contractTest": "scripts/cr1b-contracts.test.mjs",
+      "replacedAt": "2026-12-14T12:37:18.790Z"
     },
     {
       "path": "src/yanfield/lib/ui/overlay-motion.ts",
-      "phase": "CR-5",
-      "status": "pending"
+      "phase": "CR-1b",
+      "status": "replaced",
+      "contractTest": "scripts/cr1b-contracts.test.mjs",
+      "replacedAt": "2026-12-14T12:37:18.790Z"
     },
     {
       "path": "src/yanfield/lib/ui/portal.ts",
-      "phase": "CR-5",
-      "status": "pending"
+      "phase": "CR-1b",
+      "status": "replaced",
+      "contractTest": "scripts/cr1b-contracts.test.mjs",
+      "replacedAt": "2026-12-14T12:37:18.790Z"
     },
     {
       "path": "src/yanfield/lib/ui/session-cache.ts",
-      "phase": "CR-5",
-      "status": "pending"
+      "phase": "CR-1b",
+      "status": "replaced",
+      "contractTest": "scripts/cr1b-contracts.test.mjs",
+      "replacedAt": "2026-12-14T12:37:18.790Z"
     },
     {
       "path": "src/yanfield/lib/ui/theme.ts",
-      "phase": "CR-5",
-      "status": "pending"
+      "phase": "CR-1b",
+      "status": "replaced",
+      "contractTest": "scripts/cr1b-contracts.test.mjs",
+      "replacedAt": "2026-12-14T12:37:18.790Z"
     },
     {
       "path": "src/yanfield/package.json",
