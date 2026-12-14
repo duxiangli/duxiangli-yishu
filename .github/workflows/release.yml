@@ -27,6 +27,7 @@ jobs:
             exit 1
           fi
       - run: npm ci
+      - run: npm ci --prefix mobile
       - run: npm test
       - run: npm run check
       - name: 生成 SBOM

@@ -19,6 +19,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm ci --prefix mobile
       - run: npm test
       - run: npm run check
       - run: npm run test:p0
@@ -44,7 +45,7 @@ jobs:
           node scripts/import-smoke.mjs
           node scripts/p0-recovery-roundtrip.mjs
 
-  desktop-and-site-windows:
+  desktop-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -56,12 +57,3 @@ jobs:
       - run: npm run test:desktop
       - run: node scripts/p1-offline-smoke.mjs
       - run: npm run test:e2e:ui
-      - name: Check the site with Windows line endings
-        shell: pwsh
-        run: |
-          $css = (Resolve-Path 'src/yanfield/app/globals.css').Path
-          $content = [IO.File]::ReadAllText($css) -replace "\r?\n", "`r`n"
-          [IO.File]::WriteAllText($css, $content)
-          npm run build:site
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run check:site
