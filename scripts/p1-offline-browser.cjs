@@ -143,6 +143,47 @@ app.whenReady().then(async () => {
     const rect = node?.getBoundingClientRect();
     return Boolean(rect && rect.width > 0 && rect.height > 0);
   })()`);
+  // 窄屏（<768px）下书架页头是 hidden md:flex，桌面入口 [data-yf-import-entry="library"] 不可见；
+  // 「导入书稿」收进 AppShell 顶栏 ⋯（aria-label 更多 / More）下拉菜单，必须走真实交互：
+  // 点可见触发器 → 菜单项真实可见且不溢出视口 → 点菜单项，而不是 .click() 一个隐藏节点。
+  const MORE_TRIGGER_LABELS = ["更多", "More"];
+  const IMPORT_MENU_ITEM_LABELS = ["导入书稿", "Import manuscript"];
+  const clickVisibleLabel = (labels) => evaluate(`(() => {
+    function all(root, out = []) { for (const el of root.querySelectorAll('*')) { out.push(el); if (el.shadowRoot) all(el.shadowRoot, out); } return out; }
+    const wanted = ${JSON.stringify(labels)};
+    const node = all(document).find((el) => {
+      if (el.tagName !== 'BUTTON' || !wanted.includes(el.getAttribute('aria-label'))) return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= window.innerWidth + 1;
+    });
+    if (!node) return false; node.click(); return true;
+  })()`);
+  const importMenuItemMetrics = () => evaluate(`(() => {
+    function all(root, out = []) { for (const el of root.querySelectorAll('*')) { out.push(el); if (el.shadowRoot) all(el.shadowRoot, out); } return out; }
+    const wanted = ${JSON.stringify(IMPORT_MENU_ITEM_LABELS)};
+    const menu = all(document).find((el) => el.getAttribute && el.getAttribute('role') === 'menu');
+    const item = menu ? [...menu.querySelectorAll('button[role="menuitem"]')].find((el) => wanted.includes((el.textContent || '').trim())) : null;
+    const rect = item?.getBoundingClientRect();
+    const menuRect = menu?.getBoundingClientRect();
+    const box = (r) => (r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height } : null);
+    return {
+      menu: box(menuRect),
+      item: box(rect),
+      visible: Boolean(rect && rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= window.innerWidth + 1),
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+    };
+  })()`);
+  const clickImportMenuItem = () => evaluate(`(() => {
+    function all(root, out = []) { for (const el of root.querySelectorAll('*')) { out.push(el); if (el.shadowRoot) all(el.shadowRoot, out); } return out; }
+    const wanted = ${JSON.stringify(IMPORT_MENU_ITEM_LABELS)};
+    const menu = all(document).find((el) => el.getAttribute && el.getAttribute('role') === 'menu');
+    const item = menu ? [...menu.querySelectorAll('button[role="menuitem"]')].find((el) => {
+      if (!wanted.includes((el.textContent || '').trim())) return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= window.innerWidth + 1;
+    }) : null;
+    if (!item) return false; item.click(); return true;
+  })()`);
   const closeImportDialog = () => evaluate(`(() => {
     function all(root, out = []) { for (const el of root.querySelectorAll('*')) { out.push(el); if (el.shadowRoot) all(el.shadowRoot, out); } return out; }
     const dialog = all(document).find((el) => el.getAttribute && el.getAttribute('data-yf-layout') === 'import-dialog');
@@ -430,13 +471,42 @@ app.whenReady().then(async () => {
     await sleep(400);
     await evaluate(`sessionStorage.setItem('yanfield:dsh-path', '/library'); location.reload(); true`);
     await sleep(1800);
+    // 宽屏入口在 <768px 被隐藏（页头是 hidden md:flex）；窄屏入口收进顶栏 ⋯ 菜单。
     const libraryEntryVisible = await importEntryVisible("library");
-    await clickImportEntry("library");
+    const libraryEntryPath = libraryEntryVisible ? "desktop-entry" : "more-menu";
+    let libraryMenu = null;
+    let libraryMenuClicked = false;
+    if (libraryEntryVisible) {
+      await clickImportEntry("library");
+    } else {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const before = await importMenuItemMetrics();
+        if (before.menu) {
+          // 上一轮菜单开着但菜单项不可见：先关掉，避免 toggle 之后仍是关闭态。
+          await clickVisibleLabel(MORE_TRIGGER_LABELS);
+          await sleep(200);
+        }
+        if (!(await clickVisibleLabel(MORE_TRIGGER_LABELS))) { await sleep(250); continue; }
+        // Dropdown 用 useLayoutEffect + rAF 定位，等菜单项真正落进视口再判定。
+        for (let wait = 0; wait < 16; wait += 1) {
+          await sleep(120);
+          libraryMenu = await importMenuItemMetrics();
+          if (libraryMenu.visible) break;
+        }
+        if (libraryMenu?.visible) break;
+      }
+      libraryMenuClicked = Boolean(libraryMenu?.visible) && await clickImportMenuItem();
+    }
     await sleep(700);
     const libraryDialog = await importMetrics();
     importDebug.libraryEntryVisible = libraryEntryVisible;
+    importDebug.libraryEntryPath = libraryEntryPath;
+    importDebug.libraryMenu = libraryMenu;
+    importDebug.libraryMenuClicked = libraryMenuClicked;
     importDebug.libraryDialog = libraryDialog;
-    layoutChecks.N16 = libraryEntryVisible && Boolean(libraryDialog.panel)
+    const libraryEntryOk = libraryEntryVisible
+      || (libraryEntryPath === "more-menu" && Boolean(libraryMenu?.visible) && libraryMenuClicked);
+    layoutChecks.N16 = libraryEntryOk && Boolean(libraryDialog.panel)
       && libraryDialog.panel.left >= 0 && libraryDialog.panel.right <= libraryDialog.viewport.width + 1
       && libraryDialog.dialog && libraryDialog.dialog.scrollWidth <= libraryDialog.dialog.clientWidth + 1;
 
