@@ -1,6 +1,6 @@
 # Features
 
-Everything the Yishu plugin can do, by area. The interface follows the Harness language (English or Chinese); this guide uses the English labels.
+Everything Yishu can do, by area. The interface follows the app language (English or Chinese); this guide uses the English labels.
 
 ## 1. Shelf
 
@@ -38,7 +38,7 @@ Writing features:
 - Typography: serif or sans, size, weight, line height, letter spacing, paragraph spacing, margins, max line width, with a live preview.
 - Find and replace in the chapter. Press `Ctrl / ⌘ + F` to open the panel in the lower-right corner of the editor while the formatting toolbar stays in place. Typing highlights matches in place. Use Previous or Next to jump. Press `Ctrl / ⌘ + Z` to undo a replacement and return to the edited passage.
 - The formatting toolbar stays at the top while you scroll the manuscript. `Alt + 1` toggles the outline and `Alt + J` focuses the AI composer.
-- In windowed mode on macOS, drag the empty area at the top of the bookshelf or in the writing desk header to move the Harness window.
+- In windowed mode on macOS, drag the empty area at the top of the bookshelf or in the writing desk header to move the desktop window.
 - Menus, dialogs, and narrow-window drawers use brief opening and closing transitions. Turn off interface motion in the editor settings or reduce motion in your system settings.
 - Returning to a chapter in the workbench restores its caret and scroll position. Switching chapters starts a fresh undo history.
 
@@ -125,7 +125,7 @@ When prose is selected, a revision replaces only the selected text in the curren
 
 ## 7. Settings
 
-- **Model services** syncs the DSH model catalog, groups default-model options by route, and lets you check your DeepSeek balance. LM Studio, vLLM, and llama.cpp connect through a [custom DSH model route](ai-and-cost.md).
+- **Model services**: a **five-protocol AI gateway** (OpenAI Chat, OpenAI Responses, Anthropic, Gemini, and Ollama, plus their compatible endpoints). Group default-model options by service, refresh the model list, and check balances; timeouts and the error contract are unified. LM Studio, vLLM, and llama.cpp connect through an OpenAI Chat Completions compatible endpoint — see [AI and cost](ai-and-cost.md).
 - **Prompt presets**: opens to custom presets. View or duplicate built-in templates and manage your own prompts for specific shortcuts and editor panels.
 - **Persona**: assistant identity and limits.
 - **MCP**: manage local stdio reference tools, explicit trust, tool allowlists, connection tests, and single-tool calls. Disabled by default; resolved secrets are never stored.
@@ -135,7 +135,14 @@ When prose is selected, a revision replaces only the selected text in the curren
 - **Data**: database path, open folder, copy path, export everything, import manuscript, danger zone (regenerate sample novel).
 - **About**: version, repository, docs, issues, build time, license, stack, credits.
 
-## 8. Shortcuts
+## 8. Multi-device
+
+- **Cloud Hub**: run the same Yishu service as a long-lived container (`deploy/cloud-hub/`) so the phone can reconnect at any time. A non-loopback bind requires `YANFIELD_ACCESS_TOKEN` (≥ 16 chars) or it fails closed.
+- **Desktop background two-way sync**: the diff3 three-way merge engine in `lib/sync/`. Conflicts are never silently overwritten — same-paragraph conflicts produce a merge preview and keep both ends, and delete-edit conflicts never auto-delete.
+- **Android mobile**: a Capacitor shell reusing the same frontend, with offline drafts, resume-after-disconnect, and QR-code pairing. See the [mobile notes](../../mobile/README.md).
+- **Memory engine**: each work derives its own `books/<novelId>/memory.db`; character, relationship, and event extraction is replayable and cold-rebuildable.
+
+## 9. Shortcuts
 
 | Shortcut | Action |
 | --- | --- |
@@ -147,9 +154,9 @@ When prose is selected, a revision replaces only the selected text in the curren
 | `Shift + Enter` | Newline in the AI input |
 | `Esc` | Close overlay / leave immersive mode |
 
-## 9. Known limits
+## 10. Known limits
 
-- Only DeepSeek official API and the DeepSeek service configured in Harness are supported; no third-party gateways.
-- The offline demo model only produces template text and cannot really perform multi-step edits.
+- Model services require endpoints and credentials you configure yourself; the offline demo model only produces template text and cannot really perform multi-step edits.
 - One AI task is capped at 12 decision rounds; very large multi-chapter tasks may need several runs.
 - Cost figures are estimates and may differ from the actual bill (cache hits, missing usage reports).
+- Cleartext HTTP is disabled on mobile except for loopback; self-hosted LAN hosts must be listed explicitly in `mobile/cleartext-hosts.json` and `patch-android.mjs` re-run.

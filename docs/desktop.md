@@ -1,18 +1,18 @@
-# 独立版与桌面版（本 fork）
+# 独立版与桌面版
 
-本文对应 `duxiangli/dsh-yanfield` 的 M0–M5.3 增量。上游 DSH 插件的构建、安装与发布流程保持不变；桌面版是同一领域核心的另一种运行形态。
+本文说明易书的两个本地运行形态：纯本地 Web 服务与 Electron 桌面壳。二者共用同一套领域核心与路由表，桌面壳只是把本地服务包进一个沙箱窗口。
 
 ## 构建与运行
 
 要求：Node.js ≥ 22.19。当前锁定 Electron 45.5.0（内置 Node 24.22.3，`node:sqlite` 可用）与 electron-builder 26.18.0。
 
 - `npm ci`：安装依赖。
-- `npm run build:desktop`：构建插件、独立 Web 版与桌面壳；产物在 `dist/desktop/` 与 `dist/standalone/`。
+- `npm run build:desktop`：构建独立 Web 版与桌面壳；产物在 `dist/desktop/` 与 `dist/standalone/`。
 - `npm run start:desktop`：开发模式启动 Electron 窗口。
 - `npm run test:desktop`：构建并跑桌面冒烟（OS 加密、Key 编解码、备份暂存、单实例锁）。
 - `npm run dist:win`：生成 Windows NSIS 安装包到 `release/`。
 
-纯本地服务仍可用 `npm run build:standalone` 后运行 `npm run start:standalone`，浏览器打开 `http://127.0.0.1:4780`。
+纯本地服务：`npm run build:standalone` 后运行 `npm run start:standalone`。**必须用终端打印的带令牌链接**（`http://127.0.0.1:4780/?token=…`）打开；裸地址 `http://127.0.0.1:4780` 缺少一次性会话令牌，会被直接拒绝。令牌每次启动随机生成。
 
 ## 桌面壳行为
 
@@ -20,7 +20,16 @@
 - 单实例锁：第二次启动会聚焦已有窗口；Windows 文件参数与 macOS `open-file` 都会转发给已有实例。
 - 关闭窗口默认最小化到托盘；托盘菜单或应用菜单「退出」才结束进程。
 - 应用菜单提供打开备份、重新加载、缩放、全屏、检查更新、文档与关于。
-- 默认数据目录与独立版一致：Windows `%APPDATA%\Yanfield`；`YANFIELD_DB_PATH` 可覆盖。
+- 桌面窗口自动带上会话令牌，不需要手动粘贴链接。
+
+## 数据目录分工
+
+| 目录 | 内容 | 说明 |
+| --- | --- | --- |
+| `%APPDATA%\Yanfield` | 书稿库 `yanfield.db` 与加密凭据库 `secrets.enc.json` | `YANFIELD_DB_PATH` 可覆盖数据库文件 |
+| `%APPDATA%\dsh-yanfield` | 桌面偏好与 DPAPI 密钥（Electron `userData`） | `desktop/main.ts` 用 `app.setName("dsh-yanfield")` + `app.setPath("userData", …)` 钉死，**不得改名或迁移** |
+
+数据库结构版本 `SCHEMA_VERSION = 19`。
 
 ## API Key 凭据库
 
@@ -28,7 +37,7 @@ Provider API Key 不再写入 SQLite。业务库的 `providers.api_key` 列保�
 
 - **桌面版**：使用系统 `safeStorage`（Windows DPAPI / macOS Keychain / Linux libsecret）加密，`secretStorageMode=os_keychain`。系统加密不可用时，自动降级为本地独立主密钥文件（AES-256-GCM）并明确提示，不再以明文落库。
 - **独立版**：默认 AES-256-GCM + 同目录 `secrets.master.key`（`local_encrypted_vault`）。主密钥与密文同目录可防误备份/误拷数据库/WAL 泄露，但**不能防整个数据目录被整体拷走**；可设置 `YANFIELD_SECRET_KEY` 外部注入主密钥（`env_master_key`），此时不落主密钥文件。
-- **DSH 插件**：`YANFIELD_IN_DSH=1` 时 `DEEPSEEK_API_KEY` 不写入数据库或凭据库，运行时从环境变量只读解析（`host_env`）；用户手工保存的自定义 Provider Key 仍进入独立凭据库。
+- **云端中枢 / 容器**：`YANFIELD_IN_DSH=1` 时 `DEEPSEEK_API_KEY` 不写入数据库或凭据库，运行时从环境变量只读解析（`host_env`）；用户手工保存的自定义 Provider Key 仍进入独立凭据库。
 - 冷启动会把旧库 `providers.api_key` 中的明文/旧密文迁入凭据库，回读确认后清空原列，并执行 `wal_checkpoint(TRUNCATE)` + `VACUUM` 清除残影。
 - `YANFIELD_SECRET_KEY` 变更、主密钥文件缺失或凭据解密失败时 fail-closed：拒绝覆盖凭据库并返回 `SECRET_STORE_UNAVAILABLE` / `SECRET_DECRYPT_FAILED`，需要重新填写 Key。
 - POSIX 平台会把 `secrets.enc.json` 与 `secrets.master.key` 收紧为 `0600`；Windows 依赖当前用户目录 ACL，不宣称 POSIX `0600` 语义。
@@ -47,7 +56,7 @@ NSIS 安装包注册 `.yanfield`。双击文件后：
 3. 渲染器通过 `#import-backup=<id>` 取回文件并打开「设置 → 数据 → 导入备份」。
 4. 仍按原流程预览、核对指纹、确认后才写入；不会自动恢复。
 
-插件环境没有暂存内容，对应接口返回 404。
+纯本地服务环境下没有暂存内容，对应接口返回 404。
 
 ## 首次运行向导
 
@@ -125,7 +134,7 @@ AI 面板顶部新增「多模型对比」Sheet：选择 2–4 个模型，对�
 - **道具账本**：独立道具定义与获取、转移、遗失、使用、变化流水；可关联现有道具设定、章节与角色。
 - **情绪板**：私有图片与文字卡片、标签、笔记、拖拽布局；支持 PNG/JPEG/WebP，单图最大 5MB。
 - **资产安全**：服务端校验图片签名、尺寸、像素、大小与 SHA-256；数据库只存安全相对路径，默认不进入 AI 上下文。
-- **备份与便携**：v11 新表与图片字节进入 `.yanfield` 备份；单作品复制会重映射宇宙、地图、道具、情绪板和资产 ID。桌面便携模式与 DSH 旧库采用会同步资产目录。
+- **备份与便携**：v11 新表与图片字节进入 `.yanfield` 备份；单作品复制会重映射宇宙、地图、道具、情绪板和资产 ID。桌面便携模式与旧库采用会同步资产目录。
 
 地图是地点卡的几何投影或独立地图节点；道具账本使用专用条目，并可链接现有 `item` 设定。迁徙和账本保留历史，不用“当前位置”覆盖过去。情绪板资产缺失或损坏时会明确提示，备份导出不会静默省略图片。
 
@@ -178,11 +187,11 @@ AI 面板顶部新增「多模型对比」Sheet：选择 2–4 个模型，对�
 
 ## 自动更新与签名
 
-- 使用 `electron-updater`，发布渠道配置为 GitHub Releases：`duxiangli/dsh-yanfield`。
+- 使用 `electron-updater`，发布渠道配置为 GitHub Releases：`duxiangli/duxiangli-yishu`。
 - 启动自动检查默认关闭，偏好保存在 `app.getPath("userData")/desktop-preferences.json`；文件缺失或损坏时安全回退为关闭。可在「设置 → 关于 → 离线与更新」显式开启，开启后也只在启动时检查，离线自动跳过。
 - 可从「帮助 → 检查更新」或关于页手动检查；手动检查在离线时快速给出提示，默认不自动下载，由用户确认。
 - 默认零后台外联：冷启动、写作、主题切换和本地面板不会主动请求外网；云端模型、手动更新、外部链接和用户配置的远程 MCP 属于显式在线能力。
-- 目前仓库没有发布 Release，因此更新链路尚未端到端验证。发布、打 Tag、推送 npm 都必须由仓库所有者明确决定。
+- 目前仓库没有发布 Release，因此更新链路尚未端到端验证。发布与打 Tag 必须由仓库所有者明确决定。
 - 当前没有代码签名证书，Windows 安装包跳过签名，可能出现 SmartScreen 提示。正式分发前应配置签名与公证。
 
 ## 网络受限环境
@@ -194,7 +203,7 @@ Electron 与 electron-builder 的二进制默认从 GitHub 下载。国内网络
 
 ## 验证清单
 
-- `npm test`：插件构建、清单、i18n、备份与完整冒烟，以及热梗库四维分级、v19 迁移与 AI 联动套件。
+- `npm test`：构建、清单、i18n、备份与完整冒烟，以及热梗库四维分级、v19 迁移与 AI 联动套件。
 - `npm run test:standalone`：独立服务、FTS 触发器、定时备份、M3 / M4.1 / M4.2 / M4.3 / M4.4 / M4.5 / M5.1 / M5.2 / M5.3 冒烟、热梗库冒烟，以及零外网运行时门禁。
 - Standalone / Desktop 构建会扫描产物外链；Desktop smoke 断言默认不武装更新调度且更新器调用次数为 0。
 - `npm run smoke:m3`：FTS、RAG 索引/检索/Agent 注入、关系图/时间线、多模型并行与错误隔离。

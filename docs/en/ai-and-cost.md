@@ -2,48 +2,44 @@
 
 ## 1. Where the model comes from
 
-When you connect through DeepSeek Harness, DSH manages models and credentials. Yishu can use custom routes registered in DSH as well as the following DeepSeek routes:
+Yishu ships a **multi-platform protocol gateway**; you configure the services and credentials yourself under Settings → Model services. The gateway speaks five protocols:
 
-| Route | Display name | Credential | When to use |
-| --- | --- | --- | --- |
-| `deepseek-account` | DeepSeek account | The DeepSeek account signed in to Harness | Recommended; zero setup, balance readable |
-| `deepseek-official` | DeepSeek official API key | `DEEPSEEK_API_KEY` (env or Harness model page) | Pay per token; no account sign-in on the client |
+| Protocol | Notes |
+| --- | --- |
+| `openai_chat` | OpenAI Chat Completions and every compatible endpoint |
+| `openai_responses` | OpenAI Responses API |
+| `anthropic` | Anthropic Messages and compatible endpoints |
+| `gemini` | Google Gemini |
+| `ollama` | Local Ollama (no key; loopback is allowed) |
 
-Settings → Model services syncs the routes registered in DSH. Pick a model under Default model or directly in the writing assistant. Unavailable routes show their status:
+The settings page offers a set of built-in preset templates (DeepSeek, Qwen, Zhipu GLM, Volcengine Ark, Moonshot Kimi, MiniMax, SiliconFlow, OpenAI Chat, OpenAI Responses, Anthropic Claude, Google Gemini, OpenRouter, local Ollama, and a custom compatible endpoint). Most presets also expose several endpoints (standard pay-as-you-go / coding plans / regional variants). Pick a preset, paste an API key, and you are done; you can also set `baseUrl`, model ID, and context window entirely by hand.
 
-- account route not ready: "Not signed in to DeepSeek yet: sign in to DSH and this route works immediately"
-- key route not ready: "No DeepSeek API key yet: add one under Model services in DSH, or set the DEEPSEEK_API_KEY environment variable"
+- Credentials live in an **independent encrypted vault** (`secrets.enc.json`, OS keychain or a local AES-256-GCM master key). They never enter the manuscript database and never reach the browser bundle.
+- Timeouts and the error contract are unified: 15 s for non-streaming model lists; AI runs get a total deadline plus connect/first-frame and stream-idle watchdogs; timeouts are wrapped as `AI_RUN_DEADLINE_EXCEEDED` (504, retryable).
+- Addresses go through SSRF guards: private, loopback, link-local, and cloud-metadata addresses are rejected by default. Only the `ollama` protocol or an explicit `allowLocalhost` allows loopback.
 
-On first setup, Yishu prefers a signed-in account route, then an official key route with credentials. Restarting preserves the selected route. If the official route reports a missing credential, the request can fall back to a signed-in account route.
-
-For a local inference server, go to Settings → Models in DSH and add a Custom model API using OpenAI Chat Completions. Enter the server URL, model ID, and context window allocated by the server. In Yishu, select the model from the model list. If the list is already open, click Refresh models. The full writing assistant workflow requires the server to stream tool calls and accept tool results for the next response.
+Model profiles are assigned per task role (writing / extraction / rewrite / utility / audit). With no usable profile, Yishu falls back to the offline demo (template text only).
 
 ## 2. Model catalog
 
-DeepSeek's built-in catalog (as returned by Harness):
+Built-in presets carry recommended model lists (for example DeepSeek's `deepseek-chat` / `deepseek-reasoner`). Opening the model services page fetches the model list from that service once and caches it; if the service does not implement a list endpoint, type the model ID manually.
 
-| Model ID | Name | Context | Input |
-| --- | --- | --- | --- |
-| `deepseek-flash` | DeepSeek-V4.1-Flash | 1,048,576 | text and images |
-| `deepseek-v4-pro` | DeepSeek-V4-Pro | 1,048,576 | text |
-
-- Opening the model services page syncs the catalog into the provider; new models in Harness are picked up automatically.
-- You can also type a model ID manually.
-- Reasoning levels: default / off / low / high / max, executed by Harness; thinking text is never written into the manuscript.
+- A service can hold several selectable models sharing one base URL and key, with one-click switching of the active model.
+- Reasoning levels: default / off / low / medium / high; thinking text is never written into the manuscript.
 
 ## 3. Balance
 
-The **Balance** button under the composer queries the signed-in Harness account:
+Balance lookup is available **only for the official DeepSeek base URL** (`https://api.deepseek.com`): it calls the official `/user/balance` endpoint with that service's API key.
 
-- readable: shows an amount such as `Balance ¥68.87`;
-- not signed in: tells you to sign in to DSH first;
+- readable: shows an amount such as `Balance ¥68.87` (with granted / topped-up breakdown);
+- no key, or a non-official base URL: reports that this service has no official balance lookup;
 - service error: asks you to retry — it never pretends the balance is zero.
 
-Credentials stay on the host side (Harness credential store); the browser bundle never sees them.
+Credentials stay on the server; the browser bundle never sees them.
 
 ## 4. Prices and peak hours
 
-Built-in DeepSeek price table (CNY per million tokens):
+Built-in DeepSeek price table (CNY per million tokens), used only for local cost estimation:
 
 | Model | Period | Cached input | Uncached input | Output |
 | --- | --- | --- | --- | --- |
@@ -55,7 +51,8 @@ Built-in DeepSeek price table (CNY per million tokens):
 - **Peak**: Beijing time, Monday–Friday 09:00–12:00 and 14:00–18:00, excluding Chinese public holidays.
 - **Off-peak**: everything else (weekends and holidays all day); half the peak price.
 - Legacy names `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp` are billed as Flash.
-- When DeepSeek changes prices, updating the plugin updates the table; you can also override the three unit prices in Settings.
+- When DeepSeek changes prices, updating the app updates the table; you can also override the three unit prices in Settings.
+- The built-in table only covers official DeepSeek models. For other services, enter that service's three unit prices under Settings → AI & context, otherwise cost shows as "cost unknown".
 
 ## 5. How cost is estimated
 
@@ -66,7 +63,7 @@ Built-in DeepSeek price table (CNY per million tokens):
 
 ## 6. Context budget (unlimited by default)
 
-Unlimited by default: DeepSeek's window is 1,048,576 tokens, so Yishu carries as much outline, material and previous prose as fits. To cap cost, pick 96k / 128k / 256k / 512k or choose Custom and enter up to 2,000,000 tokens under Settings → AI & context.
+Unlimited by default: Yishu carries as much outline, material and previous prose as fits, bounded by the context window declared on the selected model profile. To cap cost, pick 96k / 128k / 256k / 512k or choose Custom and enter up to 2,000,000 tokens under Settings → AI & context.
 
 `0 = unlimited` still has a guard: each request reserves roughly 10% of the model window plus the output allowance (`max output`, 8k when set to auto) and trims the oldest observations first. If a request still exceeds the window it fails with an explicit context-overflow message (required vs. available tokens) instead of being silently truncated.
 

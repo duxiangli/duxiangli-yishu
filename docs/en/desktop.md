@@ -1,18 +1,18 @@
-# Standalone and desktop builds (this fork)
+# Standalone and desktop builds
 
-This document covers the M0–M5.3 additions in `duxiangli/dsh-yanfield`. The upstream DSH plugin build, installation, and release flow remain unchanged; the desktop app is another runtime form over the same domain core.
+This document covers Yishu's two local runtime forms: the plain local web service and the Electron desktop shell. Both share the same domain core and route table; the desktop shell simply wraps the local service in a sandboxed window.
 
 ## Build and run
 
 Requirements: Node.js ≥ 22.19. The current pins are Electron 45.5.0 (Node 24.22.3 with working `node:sqlite`) and electron-builder 26.18.0.
 
 - `npm ci`: install dependencies.
-- `npm run build:desktop`: build the plugin, standalone web app, and desktop shell into `dist/desktop/` and `dist/standalone/`.
+- `npm run build:desktop`: build the standalone web app and desktop shell into `dist/desktop/` and `dist/standalone/`.
 - `npm run start:desktop`: launch Electron in development mode.
 - `npm run test:desktop`: build and run the desktop smoke test (OS encryption, key codec, staged backup, single-instance lock).
 - `npm run dist:win`: produce a Windows NSIS installer in `release/`.
 
-The plain local service is still available: run `npm run build:standalone`, then `npm run start:standalone`, and open `http://127.0.0.1:4780`.
+Plain local service: run `npm run build:standalone`, then `npm run start:standalone`. **Open the tokenized link printed in the terminal** (`http://127.0.0.1:4780/?token=…`). The bare address `http://127.0.0.1:4780` carries no one-time session token and is rejected. A fresh token is generated on every start.
 
 ## Desktop shell behavior
 
@@ -20,7 +20,16 @@ The plain local service is still available: run `npm run build:standalone`, then
 - Single-instance lock: a second launch focuses the existing window. Windows file arguments and macOS `open-file` events are forwarded to that instance.
 - Closing the window hides it to the tray by default. Quit from the tray or application menu to end the process.
 - The application menu provides Open backup, Reload, Zoom, Full screen, Check for updates, Documentation, and About.
-- The default data directory matches the standalone app: `%APPDATA%\Yanfield` on Windows. `YANFIELD_DB_PATH` overrides it.
+- The desktop window attaches the session token automatically, so there is no link to paste.
+
+## Data directory split
+
+| Directory | Contents | Notes |
+| --- | --- | --- |
+| `%APPDATA%\Yanfield` | Manuscript database `yanfield.db` and encrypted vault `secrets.enc.json` | `YANFIELD_DB_PATH` overrides the database file |
+| `%APPDATA%\dsh-yanfield` | Desktop preferences and DPAPI keys (Electron `userData`) | Pinned by `desktop/main.ts` via `app.setName("dsh-yanfield")` + `app.setPath("userData", …)`; **never rename or relocate it** |
+
+Database schema version: `SCHEMA_VERSION = 19`.
 
 ## API key vault
 
@@ -28,7 +37,7 @@ Provider API keys are no longer written to SQLite. The `providers.api_key` colum
 
 - **Desktop**: keys are encrypted with the system `safeStorage` service (Windows DPAPI / macOS Keychain / Linux libsecret), `secretStorageMode=os_keychain`. If system encryption is unavailable, Yishu falls back to a local master-key file (AES-256-GCM) with an explicit warning instead of storing plaintext.
 - **Standalone**: AES-256-GCM with `secrets.master.key` in the same folder (`local_encrypted_vault`). Keeping the key and ciphertext together protects against accidentally backing up or copying the database/WAL, but **not against copying the whole data directory**. Set `YANFIELD_SECRET_KEY` to inject the master key externally (`env_master_key`); no master-key file is written in that mode.
-- **DSH plugin**: with `YANFIELD_IN_DSH=1`, `DEEPSEEK_API_KEY` is never written to the database or vault; it is resolved read-only from the environment at runtime (`host_env`). Custom provider keys saved by the user still go to the separate vault.
+- **Cloud Hub / container**: with `YANFIELD_IN_DSH=1`, `DEEPSEEK_API_KEY` is never written to the database or vault; it is resolved read-only from the environment at runtime (`host_env`). Custom provider keys saved by the user still go to the separate vault.
 - On cold start, legacy `providers.api_key` values are moved into the vault, verified by reading them back, then cleared from SQLite with `wal_checkpoint(TRUNCATE)` + `VACUUM` to remove residual plaintext.
 - Changing `YANFIELD_SECRET_KEY`, a missing master-key file, or a decryption failure fails closed: Yishu refuses to overwrite the vault and returns `SECRET_STORE_UNAVAILABLE` / `SECRET_DECRYPT_FAILED`; re-enter the key.
 - On POSIX, `secrets.enc.json` and `secrets.master.key` are restricted to `0600`. Windows relies on the current user's directory ACL; it does not claim POSIX `0600` semantics.
@@ -47,7 +56,7 @@ The NSIS installer registers `.yanfield`. Double-clicking a backup works as foll
 3. The renderer fetches it through `#import-backup=<id>` and opens Settings → Data → Import backup.
 4. The normal preview, fingerprint check, and confirmation flow still applies; nothing is restored automatically.
 
-The plugin has no staged entries, so the endpoint returns 404 there.
+The plain local service has no staged entries, so the endpoint returns 404 there.
 
 ## First-run wizard
 
@@ -125,7 +134,7 @@ Narrative data is derived read-only without new database tables. The board chang
 - **Story item ledger**: dedicated item definitions and acquired, transferred, lost, used, or changed entries linked to existing item lore, chapters, and characters.
 - **Moodboards**: private image/text cards with tags, notes, and drag layouts. PNG/JPEG/WebP images are supported up to 5 MB each.
 - **Asset safety**: server-side signature, dimension, pixel, size, and SHA-256 validation. The database stores only safe relative paths, and moodboard assets stay out of AI context by default.
-- **Backup and portable mode**: v11 tables and image bytes travel in `.yanfield` backups. Book-copy imports remap universe, map, item, moodboard, and asset IDs. Desktop portable mode and DSH legacy adoption also copy assets.
+- **Backup and portable mode**: v11 tables and image bytes travel in `.yanfield` backups. Book-copy imports remap universe, map, item, moodboard, and asset IDs. Desktop portable mode and legacy-database adoption also copy assets.
 
 A map node can project an existing place card or stand alone. The item ledger uses dedicated entries that may link to existing `item` lore. Migration and ledger history is preserved rather than overwritten by a single current location. Missing or damaged assets are reported explicitly; backup export never silently omits images.
 
@@ -178,11 +187,11 @@ Settings has a separate **MCP** section. The first version is a stdio client onl
 
 ## Updates and signing
 
-- `electron-updater` is configured for GitHub Releases at `duxiangli/dsh-yanfield`.
+- `electron-updater` is configured for GitHub Releases at `duxiangli/duxiangli-yishu`.
 - Startup update checks are off by default. The preference lives in `app.getPath("userData")/desktop-preferences.json`; a missing or corrupt file fails closed to off. Users can opt in under Settings → About → Offline & updates, and even then checks run only at startup and are skipped while offline.
 - Help → Check for updates and the About page provide manual checks. Offline checks return quickly, and downloads require user confirmation.
 - Zero silent outbound traffic is the default: cold start, writing, theme changes, and local panels do not contact the internet. Cloud models, manual update checks, external links, and user-configured remote MCP servers are explicit online actions.
-- The repository has no published Release yet, so the update path is not end-to-end verified. Publishing, tagging, and npm releases require an explicit owner decision.
+- The repository has no published Release yet, so the update path is not end-to-end verified. Publishing and tagging require an explicit owner decision.
 - No code-signing certificate is configured, so Windows packages are unsigned and may trigger SmartScreen. Configure signing and notarization before public distribution.
 
 ## Network-restricted environments
@@ -194,7 +203,7 @@ Electron and electron-builder download binaries from GitHub by default. For rest
 
 ## Verification checklist
 
-- `npm test`: plugin build, manifest, i18n, backup smoke, full smoke, plus the meme library 4D taxonomy, v19 migration, and AI integration suites.
+- `npm test`: build, manifest, i18n, backup smoke, full smoke, plus the meme library 4D taxonomy, v19 migration, and AI integration suites.
 - `npm run smoke:standalone`: static shell, novel CRUD, demo provider, cross-site rejection.
 - `npm run test:standalone`: standalone service, FTS triggers, scheduled backups, the M3 / M4.1 / M4.2 / M4.3 / M4.4 / M4.5 / M5.1 / M5.2 / M5.3 smokes, the meme library smoke, and the zero-external-request runtime gate.
 - Standalone / Desktop builds scan shipped artifacts for external resources; Desktop smoke asserts that the update scheduler is not armed and the updater call count is zero by default.

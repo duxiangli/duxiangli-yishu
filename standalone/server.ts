@@ -354,22 +354,45 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
     res.end(JSON.stringify({ error: "接口不存在" }))
   })
 
-  await new Promise<void>((resolve, reject) => {
-    const onError = (error: NodeJS.ErrnoException) => {
-      server.removeListener("listening", onListening)
-      reject(error)
-    }
-    const onListening = () => {
-      server.removeListener("error", onError)
-      resolve()
-    }
-    server.once("error", onError)
-    server.once("listening", onListening)
-    server.listen(requestedPort, config.host)
-  })
+  // WHATWG fetch 会直接拒绝这些端口（bad port），客户端在 connect 之前就抛 "fetch failed"。
+  // 冒烟脚本传 YANFIELD_PORT=0 让 OS 分配临时端口时偶发命中，这里换一个端口重试。
+  const FETCH_BAD_PORTS = new Set<number>([
+    1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95,
+    101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161,
+    179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563,
+    587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061,
+    6000, 6566, 6665, 6666, 6667, 6668, 6669, 6697, 10080,
+  ])
+  const MAX_BAD_PORT_RETRIES = 8
 
-  const address = server.address()
-  actualPort = typeof address === "object" && address ? address.port : requestedPort
+  const listenOnce = () =>
+    new Promise<void>((resolve, reject) => {
+      const onError = (error: NodeJS.ErrnoException) => {
+        server.removeListener("listening", onListening)
+        reject(error)
+      }
+      const onListening = () => {
+        server.removeListener("error", onError)
+        resolve()
+      }
+      server.once("error", onError)
+      server.once("listening", onListening)
+      server.listen(requestedPort, config.host)
+    })
+
+  const closeQuietly = () =>
+    new Promise<void>((resolve) => {
+      server.close(() => resolve())
+    })
+
+  // 用户显式指定的端口（requestedPort !== 0）不重试：冲突仍走原有报错路径。
+  for (let attempt = 0; ; attempt += 1) {
+    await listenOnce()
+    const address = server.address()
+    actualPort = typeof address === "object" && address ? address.port : requestedPort
+    if (requestedPort !== 0 || !FETCH_BAD_PORTS.has(actualPort) || attempt >= MAX_BAD_PORT_RETRIES) break
+    await closeQuietly()
+  }
   const stopBackupScheduler = startBackupScheduler()
   const url = `http://${config.host}:${actualPort}`
   const authUrl = cloudMode ? url : `${url}/?token=${sessionToken}`

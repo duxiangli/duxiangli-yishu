@@ -61,10 +61,7 @@
     "start:desktop": "electron dist/desktop/main.cjs",
     "smoke:desktop": "node scripts/smoke-desktop.mjs",
     "test:desktop": "npm run build:desktop && node scripts/smoke-desktop.mjs",
-    "dist:win": "npm run build:desktop && electron-builder --win",
-    "build:site": "node scripts/build-site.mjs",
-    "check:site": "node scripts/check-site.mjs",
-    "preview:site": "node scripts/preview-site.mjs"
+    "dist:win": "npm run build:desktop && electron-builder --win"
   },
   "devDependencies": {
     "@tailwindcss/cli": "^4.1.16",
