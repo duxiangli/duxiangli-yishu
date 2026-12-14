@@ -1,32 +1,39 @@
 /**
- * 首次启动引导：内置提示词预设、演示 Provider、示例作品
- * 幂等：多次调用不会重复插入；内置提示词与代码不一致时会同步。
+ * 首次启动引导：把「空库」变成「能立刻开始写」的状态。
+ *
+ * 只做编排——Provider / 设置的准备在 `seed-providers.ts`，示例作品内容在 `demo-book.ts`。
+ * 幂等：`ensureReady()` 全局只成功执行一次，且每个步骤自身重复执行也不会多写一行。
  */
-import { getHarnessBridge } from "./ai/harness-bridge";
 import { get } from "./db";
+import { BUILTIN_PRESETS } from "./defaults";
 import {
-  BUILTIN_PRESETS,
   DEMO_BLUEPRINTS,
   DEMO_CHARACTERS,
   DEMO_CHAPTERS,
+  DEMO_CHAT,
   DEMO_FORESHADOWS,
+  DEMO_LOCATIONS,
   DEMO_NOVEL,
   DEMO_NOVEL_OUTLINE,
-  DEMO_VOLUMES,
   DEMO_VOLUME_OUTLINES,
-  DEMO_LOCATIONS,
+  DEMO_VOLUMES,
   DEMO_WORLD,
-  demoArchiveContent,
-  getProviderPreset,
-} from "./defaults";
+  demoArchives,
+} from "./demo-book";
 import * as repo from "./repo";
 import { recoverInterruptedSandboxes } from "./sandbox/repo";
 import { reconcileInterruptedRuns } from "./db/runtime-reconcile";
-import type { AppSettings, Novel, ProviderConfig, Volume } from "./types";
-import { DEFAULT_APP_SETTINGS } from "./types";
+import { ensureDefaultSettings, ensureDemoProvider, ensureEnvProviders, ensureHarnessProvider } from "./seed-providers";
+import type { Chapter, Novel, Volume } from "./types";
+
+/** 旧版示例作品的痕迹：`resetDemo()` 一并清掉，免得旧装残留。 */
+const LEGACY_DEMO_AUTHORS = ["易书示例", "砚田示例"];
+const LEGACY_DEMO_TITLES = ["长夜行", "潮信"];
 
 let ready = false;
 let initializing: Promise<void> | undefined;
+
+export { ensureDefaultSettings, ensureDemoProvider, ensureEnvProviders, ensureHarnessProvider };
 
 export function isReady(): boolean {
   return ready;
@@ -35,12 +42,14 @@ export function isReady(): boolean {
 export async function ensureReady(): Promise<void> {
   if (ready) return;
   initializing ??= initialize().catch((error) => {
+    // 失败要清掉在途 Promise，否则后续请求会永远拿到同一个 rejected。
     initializing = undefined;
     throw error;
   });
   await initializing;
 }
 
+/** 顺序即依赖：先修复中断残留，再补预设与 Provider，最后才铺示例书。 */
 async function initialize(): Promise<void> {
   const firstRun = !get("SELECT 1 FROM app_settings WHERE key = 'app'");
   recoverInterruptedSandboxes();
@@ -54,217 +63,108 @@ async function initialize(): Promise<void> {
   ready = true;
 }
 
-export function ensureDefaultSettings(): AppSettings {
-  const current = repo.getSettings();
-  if (JSON.stringify(current) !== JSON.stringify(DEFAULT_APP_SETTINGS)) {
-    return repo.saveSettings({});
-  }
-  return current;
+/* ------------------------------------------------------------------ *
+ * 示例作品
+ * ------------------------------------------------------------------ */
+
+function createVolumes(novel: Novel): Volume[] {
+  return DEMO_VOLUMES.map((seed) => repo.createVolume(novel.id, { title: seed.title, summary: seed.summary }));
 }
 
-export function ensureDemoProvider(): ProviderConfig {
-  const existing = repo.listProviders();
-  if (existing.length > 0) {
-    if (!repo.getSettings().models.chat.providerId) {
-      const first = existing.find((p) => p.enabled) ?? existing[0];
-      repo.saveSettings({
-        models: {
-          chat: { providerId: first.id, model: first.models[0]?.id ?? "" },
-          prose: { providerId: first.id, model: first.models[0]?.id ?? "" },
-        },
-      });
-    }
-    return existing[0];
-  }
-  const provider = repo.createProvider({
-    name: "离线演示模式",
-    kind: "demo",
-    baseUrl: "",
-    apiKey: "",
-    models: [
-      { id: "yanfield-demo", label: "易书演示模型（离线，无需 Key）" },
-      { id: "yanfield-demo-prose", label: "易书演示模型 · 正文" },
-    ],
-    enabled: true,
-  });
-  repo.saveSettings({
-    models: {
-      chat: { providerId: provider.id, model: "yanfield-demo" },
-      prose: { providerId: provider.id, model: "yanfield-demo-prose" },
-    },
-  });
-  return provider;
-}
-
-/** 按环境变量自动创建真实模型服务（Docker / 自托管一键接上 DeepSeek） */
-export function ensureEnvProviders(): ProviderConfig[] {
-  if (process.env.YANFIELD_IN_DSH === "1") return [];
-  const created: ProviderConfig[] = [];
-  const existing = repo.listProviders();
-  const order = ["deepseek"];
-
-  const readEnv = (keys: string[]): string => {
-    for (const key of keys) {
-      const value = process.env[key];
-      if (value && value.trim()) return value.trim();
-    }
-    return "";
-  };
-
-  for (const presetKey of order) {
-    const preset = getProviderPreset(presetKey);
-    if (!preset) continue;
-    const apiKey = readEnv(preset.envKeys);
-    if (!apiKey) continue;
-    if (existing.some((provider) => provider.name === preset.name)) continue;
-    created.push(
-      repo.createProvider({
-        name: preset.name,
-        kind: preset.kind,
-        baseUrl: preset.baseUrl,
-        apiKey,
-        models: [],
-        enabled: true,
-      }),
+function createChapters(novel: Novel, volumes: Volume[]): Chapter[] {
+  return DEMO_CHAPTERS.map((seed) => {
+    const volume = volumes[seed.volumeIndex] ?? volumes[0];
+    const chapter = repo.createChapter(
+      novel.id,
+      { title: seed.title, volumeId: volume?.id ?? null, content: seed.content },
+      { trackWriting: false },
     );
-  }
-
-  if (created.length === 0) return created;
-
-  // 如果当前模型还指向演示模式（或未设置），自动切到刚创建的真实服务
-  const settings = repo.getSettings();
-  const current = settings.models.chat.providerId
-    ? repo.listProviders().find((provider) => provider.id === settings.models.chat.providerId)
-    : undefined;
-  if (!current || current.kind === "demo") {
-    const first = created[0];
-    const chatModel = first.models[0]?.id ?? "";
-    repo.saveSettings({
-      models: {
-        chat: { providerId: first.id, model: chatModel },
-        prose: { providerId: first.id, model: chatModel },
-      },
-    });
-  }
-  return created;
-}
-
-/** DSH 插件里优先使用 Harness 已经配好的模型。已有官方 Key 服务时不抢默认值。 */
-export async function ensureHarnessProvider(): Promise<ProviderConfig | undefined> {
-  if (process.env.YANFIELD_IN_DSH !== "1") return undefined;
-  const bridge = getHarnessBridge();
-  const model = bridge?.defaultModel() || "deepseek-flash";
-  let provider = repo.listProviders().find((item) => item.kind === "harness");
-  if (!provider) {
-    const route = await bridge?.preferredProviderRoute?.() ?? bridge?.providerRoute() ?? "deepseek";
-    const discovered = await bridge?.discoverModels(route).catch(() => []) ?? [];
-    const models = discovered.length ? discovered : [{ id: model, label: model }];
-    provider = repo.createProvider({
-      name: "DeepSeek Harness",
-      kind: "harness",
-      baseUrl: `harness:${route}`,
-      apiKey: "",
-      models,
-      enabled: true,
-    });
-  }
-  const settings = repo.getSettings();
-  const current = settings.models.chat.providerId
-    ? repo.listProviders().find((item) => item.id === settings.models.chat.providerId)
-    : undefined;
-  if (!current || current.kind === "demo" || !settings.models.chat.model) {
-    const defaultModel = provider.models.find((item) => item.id === model)?.id ?? provider.models[0]?.id ?? model;
-    repo.saveSettings({
-      models: {
-        chat: { providerId: provider.id, model: defaultModel },
-        prose: { providerId: provider.id, model: defaultModel },
-      },
-    });
-  }
-  return provider;
-}
-
-/** 写入示例作品《潮信》：卷/章/大纲/角色/设定/伏笔/档案/对话 */
-export function seedDemo(): Novel {
-  const novel = repo.createNovel(DEMO_NOVEL);
-  const volumes: Volume[] = DEMO_VOLUMES.map((v) => {
-    const volume = repo.createVolume(novel.id, { title: v.title, summary: v.summary });
-    return volume;
-  });
-
-  const chapters = DEMO_CHAPTERS.map((ch, i) => {
-    const volume = volumes[ch.volumeIndex] ?? volumes[0];
-    const chapter = repo.createChapter(novel.id, {
-      title: ch.title,
-      volumeId: volume?.id ?? null,
-      content: ch.content,
-    }, { trackWriting: false });
-    if (ch.summary || ch.status !== "draft") {
-      repo.updateChapter(chapter.id, { summary: ch.summary, status: ch.status });
+    // 只有真的写了摘要/状态才补一次更新，避免示例书产生多余的历史写入。
+    if (seed.summary || seed.status !== "draft") {
+      repo.updateChapter(chapter.id, { summary: seed.summary, status: seed.status });
     }
     return chapter;
   });
+}
 
+function writePlans(novel: Novel, volumes: Volume[], chapters: Chapter[]): void {
   repo.saveNovelOutline(novel.id, DEMO_NOVEL_OUTLINE);
-  volumes.forEach((v, i) => {
-    const plan = DEMO_VOLUME_OUTLINES[i];
-    if (plan) repo.saveVolumeOutline(v.id, plan);
+  volumes.forEach((volume, index) => {
+    const plan = DEMO_VOLUME_OUTLINES[index];
+    if (plan) repo.saveVolumeOutline(volume.id, plan);
   });
-
-  DEMO_BLUEPRINTS.forEach((bp, i) => {
-    const chapter = chapters[i];
-    if (chapter) repo.saveBlueprint(chapter.id, bp);
+  DEMO_BLUEPRINTS.forEach((blueprint, index) => {
+    const chapter = chapters[index];
+    if (chapter) repo.saveBlueprint(chapter.id, blueprint);
   });
+}
 
-  const characterIdByName = new Map<string, string>();
-  for (const def of DEMO_CHARACTERS) {
-    const created = repo.createCharacter(novel.id, { ...def });
-    characterIdByName.set(def.name, created.id);
+function writeCharacters(novel: Novel): void {
+  const idByName = new Map<string, string>();
+  for (const seed of DEMO_CHARACTERS) {
+    idByName.set(seed.name, repo.createCharacter(novel.id, { ...seed }).id);
   }
-  // 把 relations 里的姓名替换成真实 ID
-  for (const def of DEMO_CHARACTERS) {
-    const id = characterIdByName.get(def.name);
-    if (!id) continue;
-    const relations = (def.relations ?? []).map((r) => ({ ...r, targetId: characterIdByName.get(r.targetId) ?? r.targetId }));
-    repo.updateCharacter(id, { relations });
+  // 关系表在示例数据里写的是姓名，落库必须换成真实 id，否则详情页跳不过去。
+  for (const seed of DEMO_CHARACTERS) {
+    const selfId = idByName.get(seed.name);
+    if (!selfId) continue;
+    const relations = (seed.relations ?? []).map((relation) => ({
+      ...relation,
+      targetId: idByName.get(relation.targetId) ?? relation.targetId,
+    }));
+    repo.updateCharacter(selfId, { relations });
   }
+}
 
-  for (const def of DEMO_WORLD) repo.createWorld(novel.id, { ...def });
-  for (const def of DEMO_LOCATIONS) repo.createLocation(novel.id, { ...def });
-  for (const def of DEMO_FORESHADOWS) repo.createForeshadow(novel.id, { ...def });
+function writeReferenceData(novel: Novel): void {
+  for (const entry of DEMO_WORLD) repo.createWorld(novel.id, { ...entry });
+  for (const entry of DEMO_LOCATIONS) repo.createLocation(novel.id, { ...entry });
+  for (const entry of DEMO_FORESHADOWS) repo.createForeshadow(novel.id, { ...entry });
+}
 
-  const archives = demoArchiveContent();
-  archives.forEach((def, i) => {
-    const chapter = chapters[i];
-    if (!chapter) return;
-    repo.upsertArchive({ ...def, novelId: novel.id, chapterId: chapter.id });
+function writeArchives(novel: Novel, chapters: Chapter[]): void {
+  demoArchives().forEach((archive, index) => {
+    const chapter = chapters[index];
+    if (chapter) repo.upsertArchive({ ...archive, novelId: novel.id, chapterId: chapter.id });
   });
+}
 
-  const session = repo.createChatSession(novel.id, { agentId: "supervisor", chapterId: chapters[0]?.id ?? null, title: "开篇怎么抓人" });
-  repo.addMessage(session.id, {
-    role: "user",
-    content: "我写了一章，但感觉开头有点慢，总觉得抓不住人。你帮我看看问题在哪？",
+function writeIntroChat(novel: Novel, chapters: Chapter[]): void {
+  const session = repo.createChatSession(novel.id, {
+    agentId: "supervisor",
+    chapterId: chapters[0]?.id ?? null,
+    title: DEMO_CHAT.title,
   });
+  repo.addMessage(session.id, { role: "user", content: DEMO_CHAT.userMessage });
   repo.addMessage(session.id, {
     role: "assistant",
-    content:
-      "我看了《第一章 空信》。问题不是慢，是**前两段还在点信，第三封才让记账人自己被卷进去**。\n\n三点建议：\n\n1. **先看见自己的名字。** 现在第三封信出现得够早，但周晚马上翻过去去登记别的。让他的手指在自己的名字上停一下，读者才知道这封信不一样。\n2. **规矩用动作写。** 「别拆」已经很好，可以再补一个他平时会做、今天没做的动作，比如把信角对齐。\n3. **纸船不要解释。** 章末停在「自取」两个字就够了，不要补谁放的。\n\n要不要我按这个思路给你两版开头？一版更冷，一版让小满更早入画。",
+    content: DEMO_CHAT.assistantMessage,
     model: "离线演示模式 · 主编",
   });
+}
+
+/** 写入示例作品：卷 → 章 → 大纲/章纲 → 角色 → 设定 → 档案 → 示例对话。 */
+export function seedDemo(): Novel {
+  const novel = repo.createNovel(DEMO_NOVEL);
+  const volumes = createVolumes(novel);
+  const chapters = createChapters(novel, volumes);
+
+  writePlans(novel, volumes, chapters);
+  writeCharacters(novel);
+  writeReferenceData(novel);
+  writeArchives(novel, chapters);
+  writeIntroChat(novel, chapters);
 
   return novel;
 }
 
-/** 供 `pnpm db:seed` 使用 */
+/** 开发脚本用：清掉示例作品再重新铺一份。 */
 export function resetDemo(): { ok: true; novelId: string } {
-  for (const nv of repo.listNovels()) {
-    // 旧版本的示例作者名为「砚田示例」，一并识别，避免老安装残留清不掉。
-    if (nv.author === "易书示例" || nv.author === "砚田示例" || nv.title === "长夜行" || nv.title === "潮信") {
-      repo.deleteNovel(nv.id);
-    }
+  for (const novel of repo.listNovels()) {
+    const looksLikeDemo = LEGACY_DEMO_AUTHORS.includes(novel.author) || LEGACY_DEMO_TITLES.includes(novel.title);
+    if (looksLikeDemo) repo.deleteNovel(novel.id);
   }
-  const novel = seedDemo();
-  return { ok: true, novelId: novel.id };
+  return { ok: true, novelId: seedDemo().id };
 }
 
 // 供脚本/调试使用
