@@ -18,6 +18,8 @@ interface BaselineFile {
   version: 1;
   entries: Record<string, BaselineEntry>;
   lastSyncAt?: string;
+  /** 基线写入时的工作区修订号；整库恢复/回滚会 bump 它，不一致即表示旧基线整体失效。 */
+  workspaceRevision?: string;
 }
 
 function atomicWrite(file: string, text: string): void {
@@ -34,7 +36,7 @@ export class SyncBaselineStore {
     return path.join(this.dir, SYNC_STATE_FILE);
   }
 
-  load(): { entries: Map<string, BaselineEntry>; lastSyncAt?: string } {
+  load(): { entries: Map<string, BaselineEntry>; lastSyncAt?: string; workspaceRevision?: string } {
     try {
       const parsed = JSON.parse(fs.readFileSync(this.stateFile, "utf8")) as BaselineFile;
       if (parsed?.version !== 1 || typeof parsed.entries !== "object" || parsed.entries === null) {
@@ -44,15 +46,28 @@ export class SyncBaselineStore {
       for (const [key, entry] of Object.entries(parsed.entries)) {
         if (entry && typeof entry.hash === "string" && typeof entry.struct === "string") entries.set(key, entry);
       }
-      return { entries, lastSyncAt: parsed.lastSyncAt };
+      return {
+        entries,
+        lastSyncAt: parsed.lastSyncAt,
+        workspaceRevision: typeof parsed.workspaceRevision === "string" ? parsed.workspaceRevision : undefined,
+      };
     } catch {
       return { entries: new Map() };
     }
   }
 
-  save(entries: Map<string, BaselineEntry>, lastSyncAt: string): void {
-    const file: BaselineFile = { version: 1, entries: Object.fromEntries(entries), lastSyncAt };
+  save(entries: Map<string, BaselineEntry>, lastSyncAt: string, workspaceRevision?: string): void {
+    const file: BaselineFile = { version: 1, entries: Object.fromEntries(entries), lastSyncAt, workspaceRevision };
     atomicWrite(this.stateFile, JSON.stringify(file, null, 2));
+  }
+
+  /** 整库恢复/回滚后调用：清空正文基线缓存，让下一轮以无基线状态重新比对。 */
+  clearBaseContents(): void {
+    try {
+      fs.rmSync(path.join(this.dir, SYNC_BASE_DIR), { recursive: true, force: true });
+    } catch {
+      /* 清不掉的基线缓存不影响同步正确性 */
+    }
   }
 
   writeBaseContent(key: string, content: string): string {

@@ -43,6 +43,20 @@ function secretKeyForProfile(profileId: string): string {
   return `ai_profile:${profileId}`;
 }
 
+/** 端点等价归一化：协议 + host + 去尾斜杠 pathname；无法解析时退化为去尾斜杠的原串。 */
+function normalizeEndpointKey(raw: string): string {
+  const trimmed = raw.trim();
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol === "http:" || url.protocol === "https:") {
+      return `${url.protocol}//${url.host.toLowerCase()}${url.pathname.replace(/\/+$/, "")}`;
+    }
+  } catch {
+    /* 非 URL 写法按原串比较 */
+  }
+  return trimmed.replace(/\/+$/, "");
+}
+
 export function readProfileApiKey(profile: ModelProfile): string {
   try {
     const direct = getProviderSecret(secretKeyForProfile(profile.id));
@@ -355,6 +369,10 @@ export async function patchAiProfiles(input: PatchProfilesInput): Promise<AiProf
       deleteProviderSecret(secretKeyForProfile(updated.id));
     } else if (typeof input.profile.apiKey === "string" && input.profile.apiKey.trim()) {
       setProviderSecret(secretKeyForProfile(updated.id), input.profile.apiKey.trim());
+    } else if (normalizeEndpointKey(nextBaseUrl) !== normalizeEndpointKey(prev.baseUrl)) {
+      // 换了接口地址却没重填 Key：旧密钥不得跟着新地址发出去（定向窃取），
+      // 宁可让该档位暂时无密钥，也不把已存密钥送到未经确认的新目标。
+      deleteProviderSecret(secretKeyForProfile(updated.id));
     }
   }
 

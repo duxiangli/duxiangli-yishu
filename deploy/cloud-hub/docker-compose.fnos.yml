@@ -1,4 +1,4 @@
-# 砚田 24 小时云端中枢 · 飞牛 fnOS 专用编排（仅 yanfield 容器 + Tailscale HTTPS 反代，不启 Caddy）
+# 易书 24 小时云端中枢 · 飞牛 fnOS 专用编排（仅 yanfield 容器 + Tailscale HTTPS 反代，不启 Caddy）
 #
 # 与 docker-compose.yml 的差异：
 #  - 不启 Caddy：TLS 与对外暴露交给 `tailscale serve`；
@@ -23,12 +23,15 @@ services:
       YANFIELD_HOST: 0.0.0.0
       YANFIELD_PORT: "4780"
       YANFIELD_DB_PATH: /data/yanfield.db
-      YANFIELD_TRUST_PROXY: "true"
+      # 默认**不**信任 X-Forwarded-*：本模板是「手机直连 / tailscale serve 直连」，
+      # 没有可信反代时采信 XFF 等于把客户端 IP 交给攻击者伪造（可绕过登录限频）。
+      # 只有确实经 Caddy/Nginx 反代（由它覆盖 XFF）时才改成 "true"。
+      YANFIELD_TRUST_PROXY: "${YANFIELD_TRUST_PROXY:-false}"
     ports:
       # 回环：tailscale serve 反代与容器/宿主自检走这条，行为与原来完全一致
       - "127.0.0.1:4780:4780"
       # 局域网：同网段手机直连（明文 HTTP + 令牌鉴权），不绑 0.0.0.0 以免听在公网/IPv6 接口
-      - "192.168.31.2:4780:4780"
+      - "${YANFIELD_BIND_IP:-127.0.0.1}:4780:4780"
     volumes:
       - ./data:/data
       # 运行镜像只含 dist/standalone；每日热备直接复用仓库脚本，故只读挂载它和它的依赖

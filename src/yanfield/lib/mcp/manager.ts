@@ -5,6 +5,7 @@ import { StringDecoder } from "node:string_decoder";
 import { version as APP_VERSION } from "@/package.json";
 import { getDbPath } from "@/lib/db";
 import { ApiError } from "@/lib/api-utils";
+import { getAuthGuard } from "@/lib/server/auth";
 import { getMcpServers } from "./config";
 import type { McpCallResult, McpServerConfig, McpServerStatus, McpToolInfo } from "@/lib/types";
 
@@ -18,9 +19,24 @@ const WINDOWS_SHELL_BIN = /^(?:cmd|powershell|pwsh|wscript|cscript)(?:\.exe)?$/i
 export class McpError extends ApiError {
   code: string;
   constructor(code: string, message: string) {
-    super(message, code === "MCP_NOT_FOUND" ? 404 : 400);
+    super(message, code === "MCP_NOT_FOUND" ? 404 : code === "MCP_REMOTE_FORBIDDEN" ? 403 : 400);
     this.name = "McpError";
     this.code = code;
+  }
+}
+
+/**
+ * Cloud Hub 远程模式（已启用访问令牌）判定。
+ * 远程暴露时 MCP 的 stdio transport 等于「让攻击者指定的任意可执行文件在宿主机上跑」，
+ * 必须连同路由层与底层 spawn 一起彻底封死。
+ */
+export function isRemoteHubMode(): boolean {
+  return getAuthGuard()?.authRequired === true;
+}
+
+function assertNotRemoteHub(): void {
+  if (isRemoteHubMode()) {
+    throw new McpError("MCP_REMOTE_FORBIDDEN", "远程模式下不允许启动本地 MCP 服务");
   }
 }
 
@@ -308,6 +324,8 @@ export class McpManager {
   }
 
   async connect(id: string, signal?: AbortSignal): Promise<McpToolInfo[]> {
+    // 底层兜底：即使路由层被绕过，也绝不在远程模式下 spawn 任何可执行文件
+    assertNotRemoteHub();
     const config = this.config(id);
     const existing = this.connections.get(id);
     if (existing?.isReady() && JSON.stringify(existing.config) === JSON.stringify(config)) {
@@ -349,6 +367,7 @@ export class McpManager {
   }
 
   async call(id: string, toolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<McpCallResult> {
+    assertNotRemoteHub();
     const config = this.config(id);
     if (!config.allowedTools.includes(toolName)) throw new McpError("MCP_TOOL_NOT_ALLOWED", "MCP 工具未获授权");
     if (WRITE_TOOL.test(toolName)) throw new McpError("MCP_WRITE_DENIED", "不允许调用写入类 MCP 工具");

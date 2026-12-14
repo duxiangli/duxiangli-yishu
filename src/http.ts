@@ -1,6 +1,7 @@
 import { routes } from "./generated/routes.js"
 import { MAX_BACKUP_FILE } from "./yanfield/lib/backup-format"
 import { redactSecrets } from "./yanfield/lib/security/redact"
+import { isWorkspaceMutationLocked } from "./yanfield/lib/workspace/mutation-lock"
 
 interface RouteModule {
   [method: string]: unknown
@@ -68,12 +69,27 @@ function rejection(ctx: { get?: (name: string) => unknown }, req: NodeRequest): 
   }
 }
 
+/**
+ * API 响应统一安全头：仅在响应尚未设置时补齐，绝不覆盖路由自己显式声明的值。
+ * standalone 入口已有同名头；DSH 宿主模式下这里才是唯一出口。
+ */
+function applySecurityHeaders(res: NodeResponse): void {
+  const setIfAbsent = (name: string, value: string) => {
+    const existing = typeof res.getHeader === "function" ? res.getHeader(name) : undefined
+    if (existing === undefined || existing === null || existing === "") res.setHeader(name, value)
+  }
+  setIfAbsent("x-content-type-options", "nosniff")
+  setIfAbsent("x-frame-options", "DENY")
+  setIfAbsent("referrer-policy", "no-referrer")
+}
+
 function json(res: NodeResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body)
   res.statusCode = status
   res.setHeader("content-type", "application/json; charset=utf-8")
   res.setHeader("cache-control", "no-store")
   res.setHeader("content-length", Buffer.byteLength(text))
+  applySecurityHeaders(res)
   res.end(text)
 }
 
@@ -103,6 +119,19 @@ function headersOf(req: NodeRequest): Headers {
     }
   }
   return headers
+}
+
+/**
+ * 恢复/回滚自身必须放行：它们正是持有工作区变更锁的一方（内部再靠 tryAcquire 互斥），
+ * 在 http 层拦掉会把整个恢复流程自己锁死。
+ */
+const WORKSPACE_LOCK_EXEMPT = /^\/api\/(?:recovery(?:\/|$)|backup\/import$)/
+
+/** 整库恢复/回滚期间，除恢复自身与只读请求外，一律 409，绝不让普通写入与库替换并发。 */
+function workspaceMutationBlocked(method: string, pathname: string): boolean {
+  if (method === "GET" || method === "HEAD") return false
+  if (WORKSPACE_LOCK_EXEMPT.test(pathname)) return false
+  return isWorkspaceMutationLocked()
 }
 
 function waitDrain(res: NodeResponse): Promise<void> {
@@ -135,6 +164,8 @@ async function writeWebResponse(res: NodeResponse, response: Response): Promise<
     if (key === "transfer-encoding" || key === "content-length") return
     res.setHeader(key, value)
   })
+  // JSON 与 SSE 流式响应都要带安全头（SSE 尤其需要 nosniff，避免被当 HTML 嗅探渲染）
+  applySecurityHeaders(res)
   if (!response.body) {
     res.end()
     return
@@ -178,6 +209,10 @@ export async function handleHttp(
   const url = new URL(req.url || "/", "http://yanfield.local")
   const pathname = url.pathname.replace(new RegExp(`^${prefix}`), "") || "/"
   const method = (req.method || "GET").toUpperCase()
+  if (workspaceMutationBlocked(method, pathname)) {
+    json(res, 409, { error: "工作区正在恢复或回滚，暂时不能写入数据", code: "WORKSPACE_BUSY" })
+    return
+  }
   const match = compiled.find((route) => route.regex.test(pathname))
   if (!match) {
     json(res, 404, { error: `接口不存在：${method} ${pathname}` })

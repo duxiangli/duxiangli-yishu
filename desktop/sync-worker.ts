@@ -4,6 +4,7 @@
  * 云端模式（mode=cloud）写入直达 hub，不需要本地同步。
  */
 import { runSyncOnce } from "../src/yanfield/lib/sync/engine"
+import { isWorkspaceMutationLocked } from "../src/yanfield/lib/workspace/mutation-lock"
 import type { SyncReport } from "../src/yanfield/lib/sync/types"
 
 export interface SyncWorkerOptions {
@@ -40,6 +41,12 @@ export function createSyncWorker(opts: SyncWorkerOptions) {
 
   async function tick(): Promise<SyncReport | null> {
     if (!enabled() || running) return null
+    // 整库恢复/回滚期间本地库正在被整体替换：本轮直接跳过，绝不与恢复流程抢写
+    if (isWorkspaceMutationLocked()) {
+      lastError = "工作区正在恢复或回滚，已跳过本轮同步"
+      lastRunAt = new Date().toISOString()
+      return null
+    }
     running = true
     try {
       const report = await runSyncOnce({ hubUrl: opts.getHubUrl(), token: opts.getToken(), baselineDir: opts.getBaselineDir() })

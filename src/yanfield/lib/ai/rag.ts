@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { ApiError } from "@/lib/api-utils";
 import { flattenChapters } from "@/lib/ai/context";
 import { assertProviderTransport, openAiEndpointUrl, ProviderError } from "@/lib/ai/provider";
+import { assertSafeProviderUrl, isRemoteHubMode, ProviderGatewayError } from "@/lib/ai/providers/security";
 import { replaceNovelIndex, listVectorRows, ragStatus } from "@/lib/db/rag";
 import * as repo from "@/lib/repo";
 import { stripHtml } from "@/lib/ui/cn";
@@ -57,6 +58,13 @@ async function embed(provider: ProviderConfig, model: string, inputs: string[]):
     assertProviderTransport(provider);
   } catch (error) {
     if (error instanceof ProviderError) throw new ApiError(error.message, 400);
+    throw error;
+  }
+  // RAG embedding 同样是可被作者配置的出站目标：fetch 前必须过 SSRF 护栏
+  try {
+    await assertSafeProviderUrl(provider.baseUrl, { protocol: "openai_chat", allowLocalhost: !isRemoteHubMode() });
+  } catch (error) {
+    if (error instanceof ProviderGatewayError) throw new ApiError(error.message, error.status);
     throw error;
   }
   const output: number[][] = [];

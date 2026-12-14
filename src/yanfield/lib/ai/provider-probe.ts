@@ -8,6 +8,7 @@
 import type { ModelOption, ModelRuntimeCapabilities, ProviderConfig } from "@/lib/types";
 import { discoverModelCapabilities } from "./model-capabilities";
 import { assertProviderTransport, openAiEndpointUrl, testProvider } from "./provider";
+import { assertSafeProviderUrl, isRemoteHubMode } from "./providers/security";
 
 export interface ProviderProbeResult {
   ok: boolean;
@@ -139,6 +140,8 @@ export async function probeProvider(provider: ProviderConfig, model: string): Pr
 
   try {
     assertProviderTransport(provider)
+    // 能力探测会直接 fetch chat/completions 与 /models：必须先过 DNS 解析级 SSRF 护栏
+    await assertSafeProviderUrl(provider.baseUrl, { protocol: "openai_chat", allowLocalhost: !isRemoteHubMode() })
   } catch (error) {
     return {
       ok: false,

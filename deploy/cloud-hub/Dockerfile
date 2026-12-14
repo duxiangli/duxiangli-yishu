@@ -19,7 +19,9 @@ ENV NODE_ENV=production \
 WORKDIR /app
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/dist/standalone ./dist/standalone
-RUN mkdir -p /data && chown -R node:node /data /app
+RUN mkdir -p /data && chown -R node:node /data
+# /app 保持 root 属主：运行用户 node 不得改写 /app/dist/standalone/，
+# 容器被攻破后无法把恶意代码写回应用目录（只对 /data 数据卷有写权限）。
 USER node
 VOLUME ["/data"]
 EXPOSE 4780

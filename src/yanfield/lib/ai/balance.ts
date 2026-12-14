@@ -1,5 +1,5 @@
 import type { ProviderConfig } from "@/lib/types";
-import { ProviderError } from "./provider";
+import { ProviderError } from "./provider-error";
 import { getHarnessBridge, harnessRouteOf, type HarnessWallet } from "./harness-bridge";
 
 export interface ProviderBalance {

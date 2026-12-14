@@ -239,10 +239,31 @@ export function mergeText3(baseText: string, localText: string, remoteText: stri
   return { clean: conflicts.length === 0, text: out.join(""), conflicts, mergedRegions, conflictRegions };
 }
 
+/**
+ * 稳定结构相等：数组/对象按内容比较，避免 `tags` / `forbiddenWords` 这类字段
+ * 因两侧是不同引用而恒判为「双改冲突」，导致字段级三方合并彻底失效。
+ */
+function structurallyEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((v, i) => structurallyEqual(v, b[i]));
+  }
+  if (a && b && typeof a === "object" && typeof b === "object") {
+    const ra = a as Record<string, unknown>;
+    const rb = b as Record<string, unknown>;
+    const ka = Object.keys(ra);
+    const kb = Object.keys(rb);
+    if (ka.length !== kb.length) return false;
+    return ka.every((k) => Object.hasOwn(rb, k) && structurallyEqual(ra[k], rb[k]));
+  }
+  return false;
+}
+
 export function mergeValue3<T>(base: T, local: T, remote: T): { value: T; conflict: boolean } {
-  if (local === remote) return { value: local, conflict: false };
-  if (local === base) return { value: remote, conflict: false };
-  if (remote === base) return { value: local, conflict: false };
+  if (structurallyEqual(local, remote)) return { value: local, conflict: false };
+  if (structurallyEqual(local, base)) return { value: remote, conflict: false };
+  if (structurallyEqual(remote, base)) return { value: local, conflict: false };
   return { value: local, conflict: true };
 }
 

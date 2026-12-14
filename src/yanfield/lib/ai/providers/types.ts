@@ -202,6 +202,8 @@ export interface UnifiedCompletionRequest {
   tools?: UnifiedToolDefinition[];
   toolChoice?: UnifiedToolChoice;
   signal?: AbortSignal;
+  /** 可选超时覆盖（单测注入较短超时；不传则用 gateway-timeouts.ts 的默认值）。 */
+  timeouts?: import("./gateway-timeouts").GatewayTimeoutOverrides;
 }
 
 export type UnifiedStreamEvent =
@@ -232,6 +234,20 @@ export interface ProviderModelInfo {
   id: string;
   label?: string;
   contextWindow?: number;
+  /** 上游 /models 的 created 时间戳（秒或毫秒），用于「较新在前」排序；缺失时保持上游顺序。 */
+  created?: number;
+}
+
+/**
+ * 模型目录拉取结果：显式区分「上游实时拉取」与「回退参考」，禁止静默伪装成功。
+ * - source=live：models 为上游 /models 的实时结果（已去重，可能为空数组）；
+ * - source=fallback：上游不可达/不支持自动枚举/鉴权失败，models 恒为空，
+ *   upstream 携带脱敏后的 HTTP 状态与原因，前端必须如实提示并引导手填模型 ID。
+ */
+export interface ModelCatalogResult {
+  models: ProviderModelInfo[];
+  source: "live" | "fallback";
+  upstream?: { status?: number; reason?: string };
 }
 
 export interface ProviderPlanEndpoint {

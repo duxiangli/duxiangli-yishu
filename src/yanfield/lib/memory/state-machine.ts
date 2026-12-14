@@ -115,7 +115,7 @@ export function recoverStaleExtractionLock(
     db.prepare(
       `UPDATE extraction_runs
        SET status = 'failed',
-           error_message = 'stale_lock_recovered',
+           error = 'stale_lock_recovered',
            finished_at = ?
        WHERE id = ? AND status = 'running'`,
     ).run(nowIso, runRow.id);
@@ -158,10 +158,13 @@ export function beginExtraction(
     const staleTtlMs = options?.staleTtlMs ?? DEFAULT_STALE_EXTRACTION_LOCK_TTL_MS;
     const nowMs = options?.nowMs ?? Date.now();
     // 尝试自动回收超时孤儿锁（未超时绝不抢占，保持并发锁强互斥）
+    // 只吞掉「章节尚不存在」（由下方 UPDATE 的 changes 判定统一处理）；
+    // 任何其他异常（SQL 列名错误、锁占用、IO 失败）必须原样抛出，
+    // 否则 memoryTx 会带着半途状态继续，章节永久卡在 extracting。
     try {
       recoverStaleExtractionLock(db, chapterId, staleTtlMs, nowMs);
-    } catch {
-      /* chapter may not exist yet; handled below */
+    } catch (error) {
+      if (!(error instanceof MemoryStateError && error.code === "CHAPTER_NOT_FOUND")) throw error;
     }
     const now = memoryNowIso();
     const res = db

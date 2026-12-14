@@ -6,6 +6,7 @@ import { getDbPath, getWorkspaceRevision, hasCustomDbPath, SCHEMA_VERSION } from
 import { getSecretStorageMode } from "@/lib/secrets/store";
 import { getUnrecoverableLegacyProviderIds } from "@/lib/secrets/provider-credentials";
 import { openFolder } from "@/app/api/_lib/open-folder";
+import { getAuthGuard } from "@/lib/server/auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,6 +28,9 @@ function systemInfo(): SystemInfo {
 export const GET = handle(async () => ok(systemInfo()));
 
 export const POST = handle(async (request) => {
+  // 远程模式下「打开宿主机目录」等于把容器/宿主文件系统操作权交给公网请求，必须 403。
+  // GET /api/system 保持放行：设置页要读版本、schema 与数据目录信息。
+  if (getAuthGuard()?.authRequired === true) throw new ApiError("远程模式下不允许打开宿主机目录", 403);
   // 只接受 JSON：跨站网页发不出不经 CORS 预检的 JSON 请求，避免被外部页面随意触发。
   if (!request.headers.get("content-type")?.includes("application/json")) {
     throw new ApiError("需要 JSON 请求", 415);

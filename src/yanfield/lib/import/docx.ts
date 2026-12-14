@@ -29,7 +29,9 @@ function paragraphText(body: string): string {
   ).replace(/<[^>]+>/g, "");
 }
 
-const BLOCK = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g;
+// 模块级带 /g 的正则自带 lastIndex 状态：多次调用 parseDocx 会互相污染，
+// 这里改为函数内新建实例（BLOCK_PATTERN 只作为源码常量保留）。
+const BLOCK_PATTERN = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g;
 const STYLE = /<w:pStyle\b[^>]*w:val="([^"]+)"/i;
 
 export function parseDocx(bytes: Uint8Array, fileName: string): { chapters: ImportPreviewChapter[]; warnings: ImportWarning[] } {
@@ -49,8 +51,9 @@ export function parseDocx(bytes: Uint8Array, fileName: string): { chapters: Impo
   }
 
   const paragraphs: DocxParagraph[] = [];
+  const block = new RegExp(BLOCK_PATTERN.source, BLOCK_PATTERN.flags);
   let match: RegExpExecArray | null;
-  while ((match = BLOCK.exec(xml))) {
+  while ((match = block.exec(xml))) {
     const body = match[1];
     const text = paragraphText(body).trim();
     if (!text) continue;

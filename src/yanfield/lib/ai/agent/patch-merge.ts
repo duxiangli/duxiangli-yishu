@@ -86,18 +86,20 @@ function mergeWithPreservedContext(
 /**
  * 将单条 propose_text_patch 安全合入目标段落：
  * - 若 anchorQuote 仅命中段落局部子串（无论位于前半句、中段还是后半句），自动保留原段未命中的前后文；
- * - 只有当 anchorQuote 覆盖整段，或 replacementText 已完整包含未改前后文时，才执行整段替换。
+ * - 只有当 anchorQuote 覆盖整段，或 replacementText 已完整包含未改前后文时，才执行整段替换；
+ * - anchorQuote 在目标段完全找不到（精确与归一化均未命中）时返回 null，绝不静默整段覆写。
  */
-export function mergePatchIntoParagraph(
+export function tryMergePatchIntoParagraph(
   paragraphText: string,
   anchorQuote: string,
   replacementText: string,
-): string {
+): string | null {
   const target = stripEdgeNewlines(paragraphText);
   const orig = stripParagraphTag(stripEdgeNewlines(anchorQuote)).trim();
   const repl = stripParagraphTag(stripEdgeNewlines(replacementText)).trim();
 
   if (!repl) return target;
+  // 空锚点 / 锚点即整段：合法的整段替换（既有单测契约）
   if (!orig || orig === target) return repl;
 
   const exactIdx = target.indexOf(orig);
@@ -110,5 +112,19 @@ export function mergePatchIntoParagraph(
     return mergeWithPreservedContext(target, normSpan[0], normSpan[1], repl);
   }
 
-  return repl;
+  // 锚点未命中：返回 null，调用方必须按「未能定位」处理，绝不能用 repl 整段吃掉原段其余正文
+  return null;
+}
+
+/**
+ * 兼容旧调用方的整段兜底：锚点未命中时保留原段（不截断、不覆写）。
+ * 新代码请使用 tryMergePatchIntoParagraph 并显式处理 null。
+ */
+export function mergePatchIntoParagraph(
+  paragraphText: string,
+  anchorQuote: string,
+  replacementText: string,
+): string {
+  const merged = tryMergePatchIntoParagraph(paragraphText, anchorQuote, replacementText);
+  return merged ?? stripEdgeNewlines(paragraphText);
 }

@@ -71,7 +71,7 @@ function backupValidationError(issues: BackupIssue[]): ApiError {
     return new ApiError("备份内容超出安全上限", 422, { code: "BACKUP_LIMIT_EXCEEDED", errors: issues })
   }
   if (codes.has("BACKUP_FUTURE_SCHEMA")) {
-    return new ApiError("此备份版本不受支持，请升级砚田后重试", 409, { code: "BACKUP_UNSUPPORTED_SCHEMA", errors: issues })
+    return new ApiError("此备份版本不受支持，请升级易书后重试", 409, { code: "BACKUP_UNSUPPORTED_SCHEMA", errors: issues })
   }
   return new ApiError("备份校验未通过", 400, { code: "BACKUP_INVALID", errors: issues })
 }
@@ -705,6 +705,7 @@ export async function importSnapshot(snapshot: Snapshot, selected: string[] | nu
 
   const db = getDb()
   db.exec("BEGIN IMMEDIATE")
+  const providerKeys: Array<{ id: string; key: string }> = []
   try {
     db.exec("PRAGMA defer_foreign_keys = ON")
     const destinationVaultKeys = new Map<string, string>()
@@ -719,7 +720,6 @@ export async function importSnapshot(snapshot: Snapshot, selected: string[] | nu
       }
     }
     if (!selected) for (const table of [...tables].reverse()) db.exec(`DELETE FROM ${table}`)
-    const providerKeys: Array<{ id: string; key: string }> = []
     for (const table of tables) {
       const prepared = rows[table].map(source => {
         const row = prepareRow(table, source, ids)
@@ -731,19 +731,32 @@ export async function importSnapshot(snapshot: Snapshot, selected: string[] | nu
           if (key) providerKeys.push({ id, key })
           row.api_key = ""
         }
+        if (table === "app_settings" && row.key === "mcpServers") {
+          // 导入侧同样必须清洗：备份里的 enabled/trusted/allowedTools 一律不采信，
+          // 否则「导入一个 .yanfield 备份」就能在作者机器上直接启用并信任任意 MCP 命令（本地 RCE）。
+          try {
+            row.value = JSON.stringify(sanitizeMcpServersForBackup(JSON.parse(String(row.value))))
+          } catch {
+            row.value = "[]"
+          }
+        }
         return row
       })
       insertRows(db, table, prepared)
     }
-    for (const { id, key } of providerKeys) setProviderSecret(id, key)
     if (!selected) workspaceRevision = bumpWorkspaceRevision()
     db.exec("COMMIT")
   } catch (error) {
     db.exec("ROLLBACK")
     if (journal) await compensateRestoreJournal(journal).catch(() => undefined)
+    // 本次已落盘的图片资产必须一并清理，否则失败的导入会在资产目录留下无主文件
+    if (restoredAssets.length > 0) await removeAssetFiles(restoredAssets).catch(() => undefined)
     if (error instanceof ApiError) throw error
     throw new ApiError("无法写入备份，原有数据已保留", 500)
   }
+  // 密钥写入独立加密库（secrets.enc.json），不属于 SQLite 事务：
+  // 必须放在 COMMIT 之后，否则提交失败时密钥已落盘而数据回滚，密钥与数据不一致。
+  for (const { id, key } of providerKeys) setProviderSecret(id, key)
 
   let rebuiltMemoryBooks = 0
   if (!selected) {

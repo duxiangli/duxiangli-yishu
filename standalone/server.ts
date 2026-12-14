@@ -52,6 +52,13 @@ const STATIC_FILES: Record<string, { file: string; type: string }> = {
   "/icon.svg": { file: "icon.svg", type: "image/svg+xml" },
   "/cloud-fallback.html": { file: "cloud-fallback.html", type: "text/html; charset=utf-8" },
   "/cloud-fallback.js": { file: "cloud-fallback.js", type: "text/javascript; charset=utf-8" },
+  // 易书品牌资源：标签页图标、iOS 主屏图标、PWA 安装清单。
+  "/favicon.ico": { file: "favicon.ico", type: "image/x-icon" },
+  "/favicon.png": { file: "favicon.png", type: "image/png" },
+  "/apple-touch-icon.png": { file: "apple-touch-icon.png", type: "image/png" },
+  "/icon-192.png": { file: "icon-192.png", type: "image/png" },
+  "/icon-512.png": { file: "icon-512.png", type: "image/png" },
+  "/manifest.webmanifest": { file: "manifest.webmanifest", type: "application/manifest+json; charset=utf-8" },
 }
 
 /** 桌面壳专用的云端不可达兜底页：只在本机回环模式提供，云端部署一律 404。 */
@@ -158,12 +165,33 @@ function createCloudConnection(guard: AuthGuard) {
   }
 }
 
-function resolveClientIp(req: http.IncomingMessage, trustProxy: boolean): string {
-  if (trustProxy) {
-    const forwarded = headerValue(req.headers, "x-forwarded-for").split(",")[0]?.trim()
-    if (forwarded) return forwarded
-  }
-  return req.socket?.remoteAddress ?? "unknown"
+/** 只有本机回环 / 私网地址才可能是「我们自己信任的反向代理」。 */
+function isTrustedProxyAddress(address: string | undefined): boolean {
+  if (!address) return false
+  const ip = address.trim().toLowerCase().replace(/^::ffff:/, "")
+  if (ip === "127.0.0.1" || ip === "::1" || ip === "localhost") return true
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip)
+  if (!match) return false
+  const a = Number(match[1])
+  const b = Number(match[2])
+  if (a === 10) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  return false
+}
+
+/**
+ * 客户端真实 IP：只在「socket 对端本身就是可信代理」时才采信 X-Forwarded-For，
+ * 且取**最右侧**非空条目 —— 最左侧由客户端任意追加，伪造它就能绕过按 IP 的登录限频。
+ */
+export function resolveClientIp(req: http.IncomingMessage, trustProxy: boolean): string {
+  const socketAddress = req.socket?.remoteAddress ?? "unknown"
+  if (!trustProxy || !isTrustedProxyAddress(socketAddress)) return socketAddress
+  const forwarded = headerValue(req.headers, "x-forwarded-for")
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean)
+  return forwarded[forwarded.length - 1] || socketAddress
 }
 
 function serveStatic(req: http.IncomingMessage, res: http.ServerResponse, staticDir: string, entry: { file: string; type: string }): void {
@@ -304,7 +332,7 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
         }
         if (!tokensMatch(extractToken(req.headers), sessionToken)) {
           const unauthorizedHtml = Buffer.from(
-            "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\" /><title>未授权</title></head><body><h1>需要本地会话令牌</h1><p>请使用启动终端中打印的完整带令牌链接访问砚田独立版。</p></body></html>",
+            "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\" /><title>未授权</title></head><body><h1>需要本地会话令牌</h1><p>请使用启动终端中打印的完整带令牌链接访问易书独立版。</p></body></html>",
             "utf8",
           )
           res.statusCode = 401
@@ -350,8 +378,8 @@ export async function startLocalServer(options: LocalServerOptions = {}): Promis
     console.log(JSON.stringify({ event: "yanfield-standalone-ready", url, authUrl, token: cloudMode ? "" : sessionToken }))
     console.log(
       cloudMode
-        ? `[yanfield] 砚田云端中枢已启动：${url}（已启用访问令牌鉴权，请先调用 ${PREFIX}/api/auth/login 换取会话 Cookie）`
-        : `[yanfield] 砚田独立版已启动：${authUrl}（数据目录见「设置 → 数据」）`,
+        ? `[yanfield] 易书云端中枢已启动：${url}（已启用访问令牌鉴权，请先调用 ${PREFIX}/api/auth/login 换取会话 Cookie）`
+        : `[yanfield] 易书独立版已启动：${authUrl}（数据目录见「设置 → 数据」）`,
     )
   }
 

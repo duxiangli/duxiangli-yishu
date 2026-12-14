@@ -21,10 +21,18 @@ export function prepareXml(xml: string): string {
   return output;
 }
 
+/** 非法码点（越界或代理项）一律丢弃，绝不让 String.fromCodePoint 抛未捕获的 RangeError。 */
+function safeCodePoint(raw: string, radix: number): string {
+  const codePoint = Number.parseInt(raw, radix);
+  if (!Number.isFinite(codePoint) || codePoint < 0 || codePoint > 0x10ffff) return "";
+  if (codePoint >= 0xd800 && codePoint <= 0xdfff) return "";
+  return String.fromCodePoint(codePoint);
+}
+
 export function decodeXmlEntities(value: string): string {
   return value
-    .replace(/&#x([0-9a-f]+);/gi, (_match, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_match, decimal: string) => String.fromCodePoint(Number.parseInt(decimal, 10)))
+    .replace(/&#x([0-9a-f]+);/gi, (_match, hex: string) => safeCodePoint(hex, 16))
+    .replace(/&#(\d+);/g, (_match, decimal: string) => safeCodePoint(decimal, 10))
     .replace(/&(amp|lt|gt|quot|apos|nbsp);/gi, (_match, name: string) => {
       switch (name.toLowerCase()) {
         case "amp": return "&";

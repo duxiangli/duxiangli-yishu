@@ -12,20 +12,11 @@ import { redactSecrets } from "@/lib/security/redact";
 import type { ModelOption, ProviderConfig } from "@/lib/types";
 import { createRunDeadline, isAiTimeoutError, withStreamTimeouts } from "./async-timeouts";
 import { classifyProviderNetworkError, providerEndpointScope, providerTransportIssue } from "./endpoint-policy";
+import { ProviderError } from "./provider-error";
+import { assertSafeProviderUrl, isRemoteHubMode, ProviderGatewayError } from "./providers/security";
 import { parseSseLine } from "./stream-protocol";
 
-export class ProviderError extends Error {
-  status: number;
-  code?: string;
-  childCode?: string;
-  constructor(message: string, status = 500, details?: { code?: string; childCode?: string }) {
-    super(message);
-    this.name = "ProviderError";
-    this.status = status;
-    this.code = details?.code;
-    this.childCode = details?.childCode;
-  }
-}
+export { ProviderError };
 
 export function redactProviderEndpoint(endpoint: string): string {
   return redactSecrets(endpoint);
@@ -209,7 +200,27 @@ async function httpError(response: Response, provider: ProviderConfig): Promise<
 
 export function assertProviderTransport(provider: ProviderConfig): void {
   const issue = providerTransportIssue(provider.baseUrl, provider.apiKey);
+  // 必须抛 ProviderError：调用方（如 lib/ai/rag.ts）靠 instanceof 把传输策略错误归类为 400，
+  // 抛普通 Error 会让它退化成 500。
   if (issue) throw new ProviderError(issue.message, 400, { code: issue.code, childCode: issue.childCode });
+}
+
+/**
+ * 旧 Provider 通道的 SSRF 护栏：fetch 前必须过 DNS 解析级校验。
+ * 本地模式允许本机回环（兼容本机 Ollama 与单测 mock）；Cloud Hub 远程模式一律禁止回环/内网/元数据。
+ */
+async function assertProviderUrlSafe(provider: ProviderConfig): Promise<void> {
+  if (provider.kind === "demo" || provider.kind === "harness") return;
+  const base = resolveBaseUrl(provider);
+  if (!base) return;
+  try {
+    await assertSafeProviderUrl(base, { protocol: "openai_chat", allowLocalhost: !isRemoteHubMode() });
+  } catch (error) {
+    if (error instanceof ProviderGatewayError) {
+      throw new ProviderError(error.message, error.status, { code: error.code, childCode: error.code });
+    }
+    throw error;
+  }
 }
 
 function protocolError(message: string, childCode: string): ProviderError {
@@ -353,6 +364,7 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
 async function* streamOpenAiCompatible(request: CompletionRequest): AsyncGenerator<ProviderChunk> {
   const { provider, model, messages, temperature, maxTokens, signal } = request;
   assertProviderTransport(provider);
+  await assertProviderUrlSafe(provider);
   const connectTimeoutMs = providerEndpointScope(provider.baseUrl) === "local" ? 60_000 : 30_000;
   const reasoning = isReasoningModel(model);
   const params=thinkingParameters(provider,model,request.thinkingLevel);
@@ -933,8 +945,8 @@ export async function listProviderModels(
     return {
       endpoint: "demo",
       models: [
-        { id: "yanfield-demo", label: "砚田演示模型（离线，无需 Key）", contextWindow: 32000 },
-        { id: "yanfield-demo-prose", label: "砚田演示模型 · 正文", contextWindow: 32000 },
+        { id: "yanfield-demo", label: "易书演示模型（离线，无需 Key）", contextWindow: 32000 },
+        { id: "yanfield-demo-prose", label: "易书演示模型 · 正文", contextWindow: 32000 },
       ],
     };
   }
@@ -948,6 +960,7 @@ export async function listProviderModels(
     };
   }
   assertProviderTransport(provider);
+  await assertProviderUrlSafe(provider);
   const scope = providerEndpointScope(provider.baseUrl);
   const key = provider.apiKey?.trim() ?? "";
   if (!key && scope !== "local") {

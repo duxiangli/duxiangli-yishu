@@ -10,10 +10,11 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import * as repo from "@/lib/repo";
-import { tx } from "@/lib/db";
+import { getWorkspaceRevision, tx } from "@/lib/db";
 import { countWords } from "@/lib/ui/cn";
 import { hasChapterLocks, reanchorChapterLocks } from "@/lib/locks/repo";
 import { countProvenanceByChapter, countProvenanceByNovel } from "@/lib/review/repo";
+import { isWorkspaceMutationLocked } from "@/lib/workspace/mutation-lock";
 import type { Chapter, Novel, Volume } from "@/lib/types";
 import { SyncBaselineStore, entityKey, SYNC_CONFLICT_DIR } from "./baseline";
 import { decideEntity, sameEntity } from "./decide";
@@ -40,6 +41,34 @@ export interface SyncEngineOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+
+/* ------------------------------ 进程级串行化 ------------------------------ */
+
+/**
+ * 同一 baselineDir 的同步轮次与冲突解决必须串行：并发跑会读到彼此写了一半的
+ * sync-state.json / sync-base/，直接造成丢稿与基线错乱。
+ */
+const baselineQueues = new Map<string, Promise<void>>();
+
+function withBaselineLock<T>(baselineDir: string, task: () => Promise<T>): Promise<T> {
+  const key = path.resolve(baselineDir);
+  const prev = baselineQueues.get(key) ?? Promise.resolve();
+  const run = prev.then(task, task);
+  const tail = run.then(() => undefined, () => undefined);
+  baselineQueues.set(key, tail);
+  void tail.then(() => {
+    if (baselineQueues.get(key) === tail) baselineQueues.delete(key);
+  });
+  return run;
+}
+
+/** 本地版本在「读快照 → 写回」之间被作者改过：本次覆盖必须中止，留待下轮重新裁决。 */
+class LocalVersionChangedError extends Error {
+  constructor(readonly chapterId: string) {
+    super(`local chapter changed during sync: ${chapterId}`);
+    this.name = "LocalVersionChangedError";
+  }
+}
 
 function sha256(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -229,10 +258,19 @@ function chapterVersionOf(c: Chapter): ChapterVersion {
 }
 
 /** 本地章写入：镜像 PATCH 路由副作用（字数口径/档案 stale/锁重锚/位置移动）。 */
-function writeLocalChapter(cid: string, patch: Partial<Chapter>, placement?: { volumeId: string | null; orderIndex: number }): Chapter {
+function writeLocalChapter(
+  cid: string,
+  patch: Partial<Chapter>,
+  placement?: { volumeId: string | null; orderIndex: number },
+  expectedUpdatedAt?: string,
+): Chapter {
   return tx(() => {
     const current = repo.getChapter(cid);
     if (!current) throw new Error(`chapter not found: ${cid}`);
+    // 并发护栏：tx 内重查当前版本，与抓取快照时不一致说明作者刚刚落笔，绝不能覆盖
+    if (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt) {
+      throw new LocalVersionChangedError(cid);
+    }
     const next = repo.updateChapter(cid, patch);
     if (patch.content !== undefined && patch.content !== current.content) {
       repo.markArchiveStale(cid);
@@ -280,14 +318,7 @@ async function arbitrateChapterConflict(
     }, { mergePreview: merged.content, mergeConflicts: merged.conflicts });
     return;
   }
-  const updated = writeLocalChapter(cid, {
-    title: merged.fields.title,
-    content: merged.content,
-    summary: merged.fields.summary,
-    notes: merged.fields.notes,
-    status: merged.fields.status as Chapter["status"],
-    wordCount: countWords(merged.content),
-  }, { volumeId: merged.fields.volumeId, orderIndex: merged.fields.orderIndex });
+  // 先推送 Hub，成功后才写回本地 SQLite：Hub 返回 409 时本地库保持作者原稿，绝不被预先篡改
   const res = await hubFetch(ctx.opts, "PATCH", `/chapters/${cid}`, {
     title: merged.fields.title,
     content: merged.content,
@@ -299,13 +330,22 @@ async function arbitrateChapterConflict(
   if (res.status === 409) {
     recordConflict(ctx, "chapter", cid, novelId, "conflict", {
       base: versionOf(base, baseContent),
-      local: versionOf(chapterSnapshot(updated), merged.content),
+      // 本地未改动的原稿（不是合并预览），面板据此做真三方对照
+      local: versionOf(localSnap, local.content),
       remote: versionOf(remoteSnap, rc.content),
     }, { mergePreview: merged.content, mergeConflicts: merged.conflicts });
     return;
   }
   if (res.status !== 200 || !res.body) throw new Error(`merge push chapter HTTP ${res.status}`);
   let updatedAt = String(res.body.updatedAt);
+  const updated = writeLocalChapter(cid, {
+    title: merged.fields.title,
+    content: merged.content,
+    summary: merged.fields.summary,
+    notes: merged.fields.notes,
+    status: merged.fields.status as Chapter["status"],
+    wordCount: countWords(merged.content),
+  }, { volumeId: merged.fields.volumeId, orderIndex: merged.fields.orderIndex }, local.updatedAt);
   if (merged.fields.volumeId !== rc.volumeId || merged.fields.orderIndex !== rc.orderIndex) {
     const moved = await hubFetch(ctx.opts, "POST", `/chapters/${cid}/move`, { volumeId: merged.fields.volumeId, orderIndex: merged.fields.orderIndex });
     if (moved.status === 200 && moved.body) updatedAt = String(moved.body.updatedAt);
@@ -611,7 +651,8 @@ async function syncChapters(ctx: SyncContext, novelId: string, manifest: SyncMan
         const full = await hubFetch(ctx.opts, "GET", `/chapters/${cid}`);
         if (full.status !== 200 || !full.body) throw new Error(`get chapter HTTP ${full.status}`);
         const rc = full.body as unknown as Chapter;
-        const updated = writeLocalChapter(cid, { title: rc.title, content: rc.content, summary: rc.summary, notes: rc.notes, status: rc.status, wordCount: countWords(rc.content) }, local ? { volumeId: rc.volumeId, orderIndex: rc.orderIndex } : undefined);
+        // 传入抓取前的本地 updatedAt：tx 内重查不一致即中止覆盖，留待下轮重新裁决
+        const updated = writeLocalChapter(cid, { title: rc.title, content: rc.content, summary: rc.summary, notes: rc.notes, status: rc.status, wordCount: countWords(rc.content) }, local ? { volumeId: rc.volumeId, orderIndex: rc.orderIndex } : undefined, local?.updatedAt);
         setBaseline(ctx, remoteSnap, updated.updatedAt, rc.content);
         report.pulled += 1;
       } else if (decision === "delete-local") {
@@ -651,6 +692,8 @@ async function syncChapters(ctx: SyncContext, novelId: string, manifest: SyncMan
         });
       }
     } catch (error) {
+      // 本地版本在同步途中被作者改动：本次放弃覆盖，不记错误，留待下一轮重新裁决
+      if (error instanceof LocalVersionChangedError) continue;
       report.errors.push({ key, code: "chapter-sync-failed", message: sanitize(error, ctx.opts.token) });
     }
   }
@@ -658,13 +701,32 @@ async function syncChapters(ctx: SyncContext, novelId: string, manifest: SyncMan
 
 /** 单轮双向同步：hub 无状态，基线只存客户端；冲突标记不合并，守卫拒绝只报告。 */
 export async function runSyncOnce(opts: SyncEngineOptions): Promise<SyncReport> {
+  return withBaselineLock(opts.baselineDir, () => runSyncOnceUnlocked(opts));
+}
+
+async function runSyncOnceUnlocked(opts: SyncEngineOptions): Promise<SyncReport> {
   const report: SyncReport = {
     startedAt: new Date().toISOString(), finishedAt: "", ok: true, novels: 0,
     pulled: 0, pushed: 0, createdRemote: 0, createdLocal: 0, deletedLocal: 0, deletedRemote: 0,
     converged: 0, merged: 0, noop: 0, conflicts: [], errors: [],
   };
+  // 整库恢复/回滚期间绝不能同步：本地库与资产正在被整体替换
+  if (isWorkspaceMutationLocked()) {
+    report.errors.push({ code: "workspace-mutation-locked", message: "工作区正在恢复或回滚，已跳过本轮同步" });
+    report.finishedAt = new Date().toISOString();
+    report.ok = false;
+    return report;
+  }
   const store = new SyncBaselineStore(opts.baselineDir);
-  const { entries } = store.load();
+  const loaded = store.load();
+  const workspaceRevision = getWorkspaceRevision();
+  let entries = loaded.entries;
+  if (loaded.workspaceRevision !== workspaceRevision) {
+    // 基线写入后发生过整库恢复或回滚：旧基线与旧正文缓存整体失效。
+    // 以无基线状态重新比对 —— 一切差异都标为冲突，绝不覆盖云端。
+    entries = new Map();
+    store.clearBaseContents();
+  }
   const ctx: SyncContext = { opts, store, entries, report };
   try {
     const hubList = await hubFetch(opts, "GET", "/novels");
@@ -686,7 +748,7 @@ export async function runSyncOnce(opts: SyncEngineOptions): Promise<SyncReport> 
   }
   report.finishedAt = new Date().toISOString();
   try {
-    store.save(entries, report.finishedAt);
+    store.save(entries, report.finishedAt, workspaceRevision);
   } catch (error) {
     report.errors.push({ code: "baseline-save-failed", message: sanitize(error, opts.token) });
   }
@@ -717,6 +779,8 @@ export interface ResolveConflictResult {
   action?: ConflictResolutionAction;
   key?: string;
   error?: string;
+  /** use-merged 仍有未解决冲突时，为保住远端冲突段落改写而生成的副本章 ID。 */
+  preservedRemoteCopyId?: string;
 }
 
 export interface SyncConflictSummary {
@@ -767,10 +831,18 @@ export function readSyncConflict(baselineDir: string, file: string): SyncConflic
  * 成功后删除工件；绝不静默覆盖未选择的一侧。
  */
 export async function resolveSyncConflict(opts: ResolveConflictOptions): Promise<ResolveConflictResult> {
+  return withBaselineLock(opts.baselineDir, () => resolveSyncConflictUnlocked(opts));
+}
+
+async function resolveSyncConflictUnlocked(opts: ResolveConflictOptions): Promise<ResolveConflictResult> {
   const artifact = readSyncConflict(opts.baselineDir, opts.file);
   if (!artifact) return { ok: false, error: "冲突工件不存在" };
   const store = new SyncBaselineStore(opts.baselineDir);
-  const { entries } = store.load();
+  const loaded = store.load();
+  const workspaceRevision = getWorkspaceRevision();
+  // 整库恢复/回滚后旧基线整体失效：不得把过期条目带回新一轮
+  if (loaded.workspaceRevision !== workspaceRevision) store.clearBaseContents();
+  const entries = loaded.workspaceRevision === workspaceRevision ? loaded.entries : new Map<string, BaselineEntry>();
   const key = entityKey(artifact.kind, artifact.id);
   const setBase = (v: SyncConflict["remote"]) => {
     if (!v) { entries.delete(key); return; }
@@ -813,6 +885,7 @@ export async function resolveSyncConflict(opts: ResolveConflictOptions): Promise
     return true;
   };
   try {
+    let preservedRemoteCopyId: string | undefined;
     if (opts.action === "keep-local") {
       setBase(artifact.remote);
     } else if (opts.action === "keep-remote") {
@@ -820,8 +893,34 @@ export async function resolveSyncConflict(opts: ResolveConflictOptions): Promise
       setBase(artifact.remote);
     } else if (opts.action === "use-merged") {
       if (artifact.kind !== "chapter" || !artifact.mergePreview) return { ok: false, error: "该冲突没有合并预览" };
-      if (!repo.getChapter(artifact.id)) return { ok: false, error: "本地实体已不存在" };
-      writeLocalChapter(artifact.id, { content: artifact.mergePreview, wordCount: countWords(artifact.mergePreview) });
+      const current = repo.getChapter(artifact.id);
+      if (!current) return { ok: false, error: "本地实体已不存在" };
+      // 合并预览在冲突区域只保留本地侧：若仍有未解决冲突，直接采用会让远端冲突段落改写被静默丢弃。
+      // 先把远端版本落成副本章保底，再写入合并预览 —— 任何一侧都不会凭空消失。
+      const unresolved = artifact.mergeConflicts?.length ?? 0;
+      let preserved: Chapter | undefined;
+      if (unresolved > 0) {
+        if (artifact.remote?.content === undefined) {
+          return { ok: false, error: "该冲突仍有未解决冲突且缺少远端正文，无法在保留远端改写的前提下采用合并" };
+        }
+        preserved = repo.createChapter(current.novelId, {
+          title: `冲突副本 · ${current.title}`,
+          content: artifact.remote.content,
+          volumeId: current.volumeId,
+          orderIndex: current.orderIndex + 1,
+        });
+      }
+      try {
+        writeLocalChapter(artifact.id, { content: artifact.mergePreview, wordCount: countWords(artifact.mergePreview) }, undefined, current.updatedAt);
+      } catch (error) {
+        // writeLocalChapter 只抛错、从不返回 null：写入失败（含本地版本在解决途中被作者改动）
+        // 必须回滚刚建的保底副本，绝不 setBase、绝不删工件，让作者可以重新裁决。
+        if (preserved) {
+          try { repo.deleteChapter(preserved.id); } catch { /* best effort 回滚 */ }
+        }
+        return { ok: false, error: sanitize(error, "") };
+      }
+      if (preserved) preservedRemoteCopyId = preserved.id;
       setBase(artifact.remote);
     } else if (opts.action === "copy-remote") {
       if (artifact.kind !== "chapter" || artifact.remote?.content === undefined) return { ok: false, error: "该冲突没有远端正文可副本" };
@@ -832,9 +931,9 @@ export async function resolveSyncConflict(opts: ResolveConflictOptions): Promise
     } else {
       return { ok: false, error: "未知解决动作" };
     }
-    store.save(entries, new Date().toISOString());
+    store.save(entries, new Date().toISOString(), workspaceRevision);
     fs.rmSync(path.join(opts.baselineDir, SYNC_CONFLICT_DIR, opts.file), { force: true });
-    return { ok: true, action: opts.action, key };
+    return { ok: true, action: opts.action, key, ...(preservedRemoteCopyId ? { preservedRemoteCopyId } : {}) };
   } catch (error) {
     return { ok: false, error: sanitize(error, "") };
   }

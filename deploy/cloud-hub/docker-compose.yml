@@ -5,6 +5,11 @@ services:
       dockerfile: deploy/cloud-hub/Dockerfile
     image: yanfield-cloud-hub:latest
     restart: unless-stopped
+    # 非破坏性安全加固：不提权、丢弃全部 Linux capability（node 进程只需要读写 /data）
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     environment:
       # 对外监听必须配访问令牌，否则服务端 Fail-Closed 拒绝启动
       YANFIELD_HOST: 0.0.0.0
@@ -12,7 +17,11 @@ services:
       YANFIELD_DB_PATH: /data/yanfield.db
       YANFIELD_ACCESS_TOKEN: ${YANFIELD_ACCESS_TOKEN:?必须设置至少 16 位的访问令牌}
       YANFIELD_CORS_ORIGINS: ${YANFIELD_CORS_ORIGINS:-}
+      # 本编排固定由 Caddy 反代，Caddy 会覆盖 X-Forwarded-*，因此这里可以安全地信任
       YANFIELD_TRUST_PROXY: "true"
+      # 可选：显式固定 Vault 主密钥（secrets.enc.json）。不设置时服务端会生成并落盘到 /data；
+      # 固定它可以让容器重建后仍能解密已保存的模型 API Key。
+      YANFIELD_SECRET_KEY: ${YANFIELD_SECRET_KEY:-}
     volumes:
       - yanfield-data:/data
     expose:

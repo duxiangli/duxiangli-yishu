@@ -7,6 +7,7 @@
  */
 import dns from "node:dns/promises";
 import net from "node:net";
+import { getAuthGuard } from "@/lib/server/auth";
 import type { ModelProtocol } from "./types";
 
 export class ProviderGatewayError extends Error {
@@ -32,6 +33,15 @@ export class ProviderGatewayError extends Error {
 
 function isLocalTestAllowed(): boolean {
   return process.env.YANFIELD_ALLOW_LOCAL_AI_FOR_TEST === "1";
+}
+
+/**
+ * Cloud Hub 远程模式（已启用访问令牌）判定。
+ * 远程暴露时绝不允许把模型请求打到本机回环 / 内网 / 云元数据，
+ * 且 DNS 解析失败必须 fail-closed（否则可借 DNS rebinding 绕过字面量检查）。
+ */
+export function isRemoteHubMode(): boolean {
+  return getAuthGuard()?.authRequired === true;
 }
 
 function stripBrackets(host: string): string {
@@ -115,7 +125,8 @@ export async function assertSafeProviderUrl(
     throw new ProviderGatewayError("INVALID_PROVIDER_URL", "禁止在接口 URL 中嵌入账号密码", 400);
   }
 
-  const allowLoopback = options.protocol === "ollama" || options.allowLocalhost === true || isLocalTestAllowed();
+  const remoteHub = isRemoteHubMode();
+  const allowLoopback = !remoteHub && (options.protocol === "ollama" || options.allowLocalhost === true || isLocalTestAllowed());
   const host = stripBrackets(parsed.hostname);
 
   if (!host) {
@@ -174,7 +185,11 @@ export async function assertSafeProviderUrl(
     }
   } catch (error) {
     if (error instanceof ProviderGatewayError) throw error;
-    // 离线测试或 DNS 不可达时交由 fetch 正常抛出网络错误，不绕过字面量检查
+    if (remoteHub) {
+      // 远程模式 fail-closed：DNS 解析失败绝不静默放行
+      throw new ProviderGatewayError("SSRF_BLOCKED_DNS", `域名 ${host} 无法解析，已按 fail-closed 拦截`, 400);
+    }
+    // 本地模式（DSH / 桌面 / 单测 mock）：DNS 不可达时交由 fetch 正常抛出网络错误，不绕过字面量检查
   }
 
   return parsed;
