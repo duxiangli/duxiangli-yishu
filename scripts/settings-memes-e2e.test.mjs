@@ -82,10 +82,22 @@ function findChromium() {
   const localAppData = process.env.LOCALAPPDATA ?? "";
   const candidates = [
     process.env.YANFIELD_BROWSER,
+    // Windows
     programFiles ? path.join(programFiles, "Microsoft", "Edge", "Application", "msedge.exe") : "",
     programFilesX86 ? path.join(programFilesX86, "Microsoft", "Edge", "Application", "msedge.exe") : "",
     programFiles ? path.join(programFiles, "Google", "Chrome", "Application", "chrome.exe") : "",
     localAppData ? path.join(localAppData, "Google", "Chrome", "Application", "chrome.exe") : "",
+    // Linux（GitHub Actions ubuntu-latest 预装 Chrome/Chromium）
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/snap/bin/chromium",
+    "/usr/local/bin/chrome",
+    // macOS
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
   ].filter(Boolean);
   return candidates.find((candidate) => fs.existsSync(candidate)) ?? "";
 }
@@ -325,7 +337,10 @@ try {
   };
   const openMemeTab = async (mobile) => {
     if (mobile) {
-      assert.equal(await evaluate(clickAriaExpr("切换目录栏")), true, "移动端必须能打开目录抽屉");
+      // 移动端目录抽屉改由章节名按钮「打开章节目录」开启（旧「切换目录栏」已隐藏到 md+）
+      let openedDir = await evaluate(clickAriaExpr("打开章节目录"));
+      if (!openedDir) openedDir = await evaluate(clickAriaExpr("切换目录栏"));
+      assert.equal(openedDir, true, "移动端必须能打开目录抽屉");
       await pollUntil(() => evaluate(clickTabExpr("梗库")), Boolean, 10000, "梗库页签（抽屉）");
     } else {
       const hasTab = await evaluate("(() => { " + DEEP + " return __all('[role=tab]').some(t => (t.textContent || '').trim() === '梗库' && t.getBoundingClientRect().width > 0); })()");

@@ -35,23 +35,47 @@ await esbuild.build({ entryPoints: [entryPath], outfile: outPath, bundle: true, 
 const { drafts, draftSync, draftStatus, engine, repo, dbMod } = await import(pathToFileURL(outPath).href);
 
 const token = "stage6-token-0123456789abcdef";
-const child = spawn(process.execPath, [serverEntry], {
-  env: { ...process.env, YANFIELD_PORT: "0", YANFIELD_HOST: "127.0.0.1", YANFIELD_ACCESS_TOKEN: token, YANFIELD_DB_PATH: path.join(tmpDir, "hub.db"), DEEPSEEK_API_KEY: "" },
-  stdio: ["ignore", "pipe", "pipe"],
-});
-let stdout = "";
-child.stdout.on("data", (c) => { stdout += String(c); });
-const ready = await new Promise((resolve, reject) => {
-  const timer = setTimeout(() => reject(new Error("hub 未就绪")), 30000);
-  const check = () => {
-    for (const line of stdout.split(/\r?\n/)) {
-      if (!line.startsWith("{")) continue;
-      try { const p = JSON.parse(line); if (p.event === "yanfield-standalone-ready") { clearTimeout(timer); resolve(p); return; } } catch { /* skip */ }
+
+/**
+ * 端口不能用 "0"：OS 偶发会把 0 分到 WHATWG fetch 禁用的端口（如 6000/6665-6669），
+ * 导致客户端 fetch 直接抛 `bad port`。改用高段随机端口并带少量重试。
+ */
+async function startHub(attempts = 6) {
+  let lastError;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const port = 45000 + Math.floor(Math.random() * 900);
+    const proc = spawn(process.execPath, [serverEntry], {
+      env: { ...process.env, YANFIELD_PORT: String(port), YANFIELD_HOST: "127.0.0.1", YANFIELD_ACCESS_TOKEN: token, YANFIELD_DB_PATH: path.join(tmpDir, "hub.db"), DEEPSEEK_API_KEY: "" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    proc.stdout.on("data", (c) => { stdout += String(c); });
+    proc.stderr.on("data", (c) => { stderr += String(c); });
+    const exited = new Promise((resolve) => { proc.on("exit", (code) => resolve(code)); });
+    try {
+      const ready = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("hub 未就绪\n" + stdout + "\n" + stderr)), 30000);
+        const check = () => {
+          for (const line of stdout.split(/\r?\n/)) {
+            if (!line.startsWith("{")) continue;
+            try { const p = JSON.parse(line); if (p.event === "yanfield-standalone-ready") { clearTimeout(timer); resolve(p); return; } } catch { /* skip */ }
+          }
+        };
+        proc.stdout.on("data", check);
+        check();
+      });
+      return { proc, ready };
+    } catch (error) {
+      lastError = error;
+      try { proc.kill("SIGTERM"); } catch { /* 已退出 */ }
+      await exited;
     }
-  };
-  child.stdout.on("data", check);
-  check();
-});
+  }
+  throw lastError;
+}
+
+const { proc: child, ready } = await startHub();
 const api = `${ready.url}/yanfield/api`;
 const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
 async function hubJson(method, p, body) {
