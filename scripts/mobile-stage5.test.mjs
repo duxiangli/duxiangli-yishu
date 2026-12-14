@@ -144,11 +144,18 @@ const realFetch = globalThis.fetch;
 globalThis.fetch = async () => new Response(JSON.stringify({ data: [{ id: "mock-model" }, { id: "mock-mini" }] }), { status: 200, headers: { "content-type": "application/json" } });
 const models = await call("POST", "/api/ai/providers/models", { protocol: "openai_chat", baseUrl: "https://mock.invalid/v1", profileId: profile.id });
 assert.equal(models.data.models.length, 2);
+assert.equal(models.data.source, "live", "移动端本地适配器成功拉取时必须标记 source=live");
+// M3 修复：上游不可达/不支持枚举时必须 fallback（不得抛 400 也不能伪装成在线结果）
+globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: "not supported" } }), { status: 404, headers: { "content-type": "application/json" } });
+const fallback = await call("POST", "/api/ai/providers/models", { protocol: "openai_chat", baseUrl: "https://mock.invalid/v1", profileId: profile.id });
+assert.equal(fallback.data.source, "fallback", "本地适配器 404 时必须 source=fallback");
+assert.deepEqual(fallback.data.models, [], "fallback 时不得回填任何「在线」模型");
+assert.equal(fallback.data.upstream.status, 404, "必须回传脱敏后的状态码");
 globalThis.fetch = realFetch;
 const deleted = await call("DELETE", `/api/ai/providers?profileId=${profile.id}`);
 assert.equal(deleted.data.profiles.length, 0);
 assert.equal(await getLocalStore().get("profileKeys", profile.id), null);
-ok("创建/掩码/默认/角色/模型列表/删除全契约");
+ok("创建/掩码/默认/角色/模型列表/删除全契约 + live/fallback source 契约");
 
 /* ---------- Group 5: 本地直连 AI mock 流式 ---------- */
 console.log("Group 5: 直连 AI mock 流式");
@@ -258,4 +265,6 @@ assert.ok(!JSON.stringify(oaiTest.data).includes(FAKE_KEY), "测试结果不得�
 assert.equal((await call("POST", "/api/ai/providers/test", { profileId: "local-nope" })).status, 404);
 ok("直连探针 ok / 密钥仅进 Authorization / 非兼容协议明确降级");
 console.log(`\nmobile-stage5: ${passed} 组断言全部通过`);
-fs.rmSync(tmpDir, { recursive: true, force: true });
+// Windows 上 SQLite 的 -wal/-shm 句柄可能比进程退出晚几十毫秒释放，直接 rm 会抛 EPERM；
+// 给清理加退避重试，避免断言全过却因收尾失败把退出码拉成 1。
+fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 });

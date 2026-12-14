@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.2.1",
   "type": "module",
-  "description": "砚田安卓独立 App（Capacitor 壳）：复用主仓同一套 React 前端，远程连接云端中枢。",
+  "description": "易书安卓独立 App（Capacitor 壳）：复用主仓同一套 React 前端，远程连接云端中枢。",
   "scripts": {
     "build:web": "node scripts/build-web.mjs",
     "sync": "node scripts/build-web.mjs && node scripts/patch-android.mjs && cap sync android",

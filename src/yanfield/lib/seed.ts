@@ -82,8 +82,8 @@ export function ensureDemoProvider(): ProviderConfig {
     baseUrl: "",
     apiKey: "",
     models: [
-      { id: "yanfield-demo", label: "砚田演示模型（离线，无需 Key）" },
-      { id: "yanfield-demo-prose", label: "砚田演示模型 · 正文" },
+      { id: "yanfield-demo", label: "易书演示模型（离线，无需 Key）" },
+      { id: "yanfield-demo-prose", label: "易书演示模型 · 正文" },
     ],
     enabled: true,
   });
@@ -258,7 +258,10 @@ export function seedDemo(): Novel {
 /** 供 `pnpm db:seed` 使用 */
 export function resetDemo(): { ok: true; novelId: string } {
   for (const nv of repo.listNovels()) {
-    if (nv.author === "砚田示例" || nv.title === "长夜行" || nv.title === "潮信") repo.deleteNovel(nv.id);
+    // 旧版本的示例作者名为「砚田示例」，一并识别，避免老安装残留清不掉。
+    if (nv.author === "易书示例" || nv.author === "砚田示例" || nv.title === "长夜行" || nv.title === "潮信") {
+      repo.deleteNovel(nv.id);
+    }
   }
   const novel = seedDemo();
   return { ok: true, novelId: novel.id };

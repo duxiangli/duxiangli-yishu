@@ -1,5 +1,5 @@
 /**
- * Host 与砚田 Provider 之间的窄接口。
+ * Host 与易书 Provider 之间的窄接口。
  * 领域代码不直接 import @deepseek-ai/*，避免在 profile 里盖住宿主副本。
  */
 export interface HarnessModel {

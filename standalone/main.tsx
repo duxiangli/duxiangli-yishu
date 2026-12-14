@@ -69,7 +69,7 @@ function StandaloneDesk() {
       root = createRoot(mount)
       root.render(<YanfieldApp />)
     } catch (error) {
-      mount.textContent = error instanceof Error ? error.message : "砚田界面没有挂上"
+      mount.textContent = error instanceof Error ? error.message : "易书界面没有挂上"
     }
     return () => {
       media.removeEventListener("change", syncTheme)

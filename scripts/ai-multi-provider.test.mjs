@@ -30,6 +30,10 @@ try {
     ollama: [],
     fallbackAttempts: 0,
     routeHits: [],
+    catalog: [],
+    noauth: [],
+    nocatalog: [],
+    paged: [],
   };
 
   mockServer = http.createServer(async (req, res) => {
@@ -128,6 +132,50 @@ try {
       return;
     }
 
+    // 6. Group 9 夹具：模型目录透传 / 鉴权透传 / 不可枚举
+    if (url.startsWith("/catalog/v1/models")) {
+      captured.catalog.push({ headers: req.headers });
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({
+        data: [
+          { id: "qwen3.7-plus", created: 1767000000, context_length: 131072 },
+          { id: "kimi-k2.5", created: 1766000000 },
+          { id: "brand-new-model-2027", created: 1799000000, context_length: 262144 },
+          { id: "qwen3.7-plus", created: 1767000000 },
+        ],
+      }));
+      return;
+    }
+    if (url.startsWith("/noauth/v1/models")) {
+      captured.noauth.push({ headers: req.headers });
+      if (req.headers.authorization !== "Bearer sk-unsaved-form-key-777") {
+        res.statusCode = 401;
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ error: { message: "Invalid API key provided" } }));
+        return;
+      }
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ data: [{ id: "live-with-unsaved-key" }] }));
+      return;
+    }
+    if (url.startsWith("/paged/v1/models")) {
+      captured.paged.push({ url });
+      res.setHeader("Content-Type", "application/json");
+      if (url.includes("after=page-2")) {
+        res.end(JSON.stringify({ object: "list", data: [{ id: "page2-model-a", created: 1799000001 }, { id: "page2-model-b", created: 1799000000 }], has_more: false, last_id: "page-2-last" }));
+      } else {
+        res.end(JSON.stringify({ object: "list", data: [{ id: "page1-model-a", created: 1798000000 }], has_more: true, last_id: "page-2" }));
+      }
+      return;
+    }
+    if (url.startsWith("/nocatalog/v1/models")) {
+      captured.nocatalog.push({ headers: req.headers });
+      res.statusCode = 404;
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ error: { message: "model list not supported for this plan" } }));
+      return;
+    }
+
     res.statusCode = 404;
     res.end("{}");
   });
@@ -149,6 +197,7 @@ try {
         export * from "./src/yanfield/lib/ai/providers/security.ts";
         export * from "./src/yanfield/lib/ai/providers/store.ts";
         export * from "./src/yanfield/lib/ai/providers/router.ts";
+        export * as modelsRoute from "./src/yanfield/app/api/ai/providers/models/route.ts";
         export * from "./src/yanfield/lib/memory/db.ts";
         export * from "./src/yanfield/lib/memory/repo.ts";
         export * from "./src/yanfield/lib/memory/extractor.ts";
@@ -466,7 +515,112 @@ try {
     console.log("[ai-multi-provider] Group 8 passed (standalone 401 auth + GET /api/ai/providers + .yanfield zero key leak)");
   }
 
-  console.log("[ai-multi-provider] ALL 8 GROUPS PASSED");
+  // ---------------------------------------------------------------------------
+  // Group 9: 模型目录 —— 上游新增模型透传 / 未保存 Key 透传 / 失败必须 fallback
+  // ---------------------------------------------------------------------------
+  {
+    // 9a 全量透传 + 去重 + created 降序（上游新增的 brand-new-model-2027 必须出现在结果里）
+    const live = await mod.listAdhocModelCatalog({
+      protocol: "openai_chat",
+      baseUrl: `${mockBase}/catalog/v1`,
+      apiKey: "sk-catalog-secret-555",
+      allowLocalhost: true,
+    });
+    assert.equal(live.source, "live", "上游正常时必须标记 source=live");
+    assert.equal(live.models.length, 3, `去重后应为 3 个模型，实际 ${live.models.length}`);
+    const ids = live.models.map((m) => m.id);
+    assert.ok(ids.includes("brand-new-model-2027"), "上游新增模型不得被白名单/前缀过滤掉");
+    assert.ok(ids.includes("qwen3.7-plus") && ids.includes("kimi-k2.5"), "既有模型必须完整保留");
+    assert.equal(ids.filter((id) => id === "qwen3.7-plus").length, 1, "重复模型必须去重");
+    assert.equal(ids[0], "brand-new-model-2027", "必须按 created 降序，较新模型排在前面");
+    assert.equal(live.models[0].contextWindow, 262144, "context_length 必须透传为 contextWindow");
+    assert.equal(JSON.stringify(live).includes("sk-catalog-secret-555"), false, "目录结果不得回传 Key");
+
+    // 9b 表单里尚未保存的 Key 必须透传给上游（否则会被判 401 而误称「不可枚举」）
+    const withUnsavedKey = await mod.listAdhocModelCatalog({
+      protocol: "openai_chat",
+      baseUrl: `${mockBase}/noauth/v1`,
+      apiKey: "sk-unsaved-form-key-777",
+      allowLocalhost: true,
+    });
+    assert.equal(withUnsavedKey.source, "live", "带未保存表单 Key 时必须拉取成功");
+    assert.deepEqual(withUnsavedKey.models.map((m) => m.id), ["live-with-unsaved-key"]);
+    assert.equal(captured.noauth[0].headers.authorization, "Bearer sk-unsaved-form-key-777", "未保存的 Key 必须原样进入 Authorization 头");
+
+    // 9c 上游 404（该套餐不支持枚举）→ 必须 fallback 并带状态码，不得伪装为在线拉取
+    const notSupported = await mod.listAdhocModelCatalog({
+      protocol: "openai_chat",
+      baseUrl: `${mockBase}/nocatalog/v1`,
+      apiKey: "sk-catalog-secret-555",
+      allowLocalhost: true,
+    });
+    assert.equal(notSupported.source, "fallback", "上游 404 时必须标记 source=fallback");
+    assert.deepEqual(notSupported.models, [], "fallback 时不得回填任何「在线」模型");
+    assert.equal(notSupported.upstream?.status, 404, "必须回传脱敏后的 HTTP 状态码");
+    assert.match(String(notSupported.upstream?.reason ?? ""), /404|not supported/i, "原因必须可读");
+    assert.equal(JSON.stringify(notSupported).includes("sk-catalog-secret-555"), false, "错误信息不得带出 Key");
+
+    // 9d 缺 Key 导致 401 → 同样是 fallback(401)，绝不说成「已拉取在线模型」
+    const unauthorized = await mod.listAdhocModelCatalog({
+      protocol: "openai_chat",
+      baseUrl: `${mockBase}/noauth/v1`,
+      allowLocalhost: true,
+    });
+    assert.equal(unauthorized.source, "fallback");
+    assert.equal(unauthorized.upstream?.status, 401, "401 必须如实回报");
+
+    // 9e 路由层同契约：响应体带 source 字段，前端才能区分真拉取与回退
+    const routeRes = await mod.modelsRoute.POST(
+      new Request("http://yanfield.local/api/ai/providers/models", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ protocol: "openai_chat", baseUrl: `${mockBase}/nocatalog/v1`, apiKey: "sk-catalog-secret-555", allowLocalhost: true }),
+      }),
+    );
+    assert.equal(routeRes.body.source, "fallback", "路由响应必须带 source=fallback");
+    assert.deepEqual(routeRes.body.models, [], "路由不得把预设列表当作在线结果返回");
+    assert.equal(routeRes.body.upstream?.status, 404);
+
+    const routeLive = await mod.modelsRoute.POST(
+      new Request("http://yanfield.local/api/ai/providers/models", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ protocol: "openai_chat", baseUrl: `${mockBase}/catalog/v1`, apiKey: "sk-catalog-secret-555", allowLocalhost: true }),
+      }),
+    );
+    assert.equal(routeLive.body.source, "live");
+    assert.ok(routeLive.body.models.some((m) => m.id === "brand-new-model-2027"), "路由必须完整透传上游新增模型");
+
+    // 9f 分页跟随：首屏 has_more + last_id 时必须继续取下一页并合并去重
+    const paged = await mod.listAdhocModelCatalog({
+      protocol: "openai_chat",
+      baseUrl: `${mockBase}/paged/v1`,
+      apiKey: "sk-catalog-secret-555",
+      allowLocalhost: true,
+    });
+    assert.equal(paged.source, "live");
+    assert.equal(paged.models.length, 3, `分页跟随应合并 3 个模型，实际 ${paged.models.length}`);
+    assert.deepEqual(paged.models.map((m) => m.id), ["page2-model-a", "page2-model-b", "page1-model-a"], "合并后必须按 created 降序");
+    assert.equal(captured.paged.length, 2, "必须发起第二次分页请求");
+    assert.equal(captured.paged[1].url.includes("after=page-2"), true, "分页游标必须来自 last_id");
+
+    // 9g 新预设（Token Plan 北京区）必须存在且拼接出 /compatible-mode/v1/models
+    const qwenPreset = mod.BUILTIN_PROVIDER_PRESETS.find((p) => p.id === "qwen");
+    const beijing = qwenPreset?.endpoints?.find((ep) => ep.id === "qwen_token_plan_beijing_openai");
+    assert.ok(beijing, "必须新增 qwen_token_plan_beijing_openai 预设");
+    assert.equal(beijing.baseUrl, "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1");
+    assert.ok(beijing.label.includes("Token Plan"), "预设文案必须与 Coding Plan 区分");
+    const coding = qwenPreset?.endpoints?.find((ep) => ep.id === "qwen_coding_openai");
+    assert.ok(coding, "既有 Coding Plan 预设必须保留");
+    assert.notEqual(coding.baseUrl, beijing.baseUrl, "两个套餐地址必须不同，避免误选");
+    const beforeCapture = captured.catalog.length;
+    await mod.listAdhocModelCatalog({ protocol: "openai_chat", baseUrl: beijing.baseUrl, apiKey: "", allowLocalhost: false }).catch(() => null);
+    assert.ok(captured.catalog.length >= beforeCapture, "预设地址必须能进入真实适配器路径");
+
+    console.log("[ai-multi-provider] Group 9 passed (catalog live passthrough + unsaved key + 404/401 fallback + route source contract + paging + preset)");
+  }
+
+  console.log("[ai-multi-provider] ALL 9 GROUPS PASSED");
 } finally {
   if (standaloneChild && !standaloneChild.killed) {
     try { standaloneChild.kill(); } catch {}

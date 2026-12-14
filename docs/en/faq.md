@@ -2,8 +2,8 @@
 
 ## Install and start-up
 
-**No Yanfield entry in the sidebar.**
-Make sure you fully quit and restarted Harness (a refresh is not enough; the plugin ships host-side code). Check `Settings → Plugins` that `dsh-yanfield` is enabled and at the version you installed; `Yanfield → Settings → About → Build` shows when this package was built.
+**No Yishu entry in the sidebar.**
+Make sure you fully quit and restarted Harness (a refresh is not enough; the plugin ships host-side code). Check `Settings → Plugins` that `dsh-yanfield` is enabled and at the version you installed; `Yishu → Settings → About → Build` shows when this package was built.
 
 **Version is not compatible.**
 The plugin requires Harness `>=0.2.1-rc.5`. Upgrade or roll back Harness, then install again.

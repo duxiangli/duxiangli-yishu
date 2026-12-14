@@ -330,7 +330,7 @@ export const BUILTIN_PRESETS: BuiltinPresetDef[] = [
 export const DEMO_NOVEL: Omit<Novel, "id" | "createdAt" | "updatedAt" | "lastOpenedAt"> = {
   title: "潮信",
   subtitle: "退潮之前，把信送出去",
-  author: "砚田示例",
+  author: "易书示例",
   genre: "志怪",
   tags: ["渡口", "书信", "市井", "慢热"],
   synopsis:
@@ -686,7 +686,7 @@ export const DEMO_VOLUME_OUTLINE_SUMMARY = DEMO_VOLUME_OUTLINES;
 /* ============================== 模型服务商预设 ============================== */
 
 /**
- * 砚田只做 DeepSeek：设置页只保留一个 DeepSeek 官方预设，
+ * 易书只做 DeepSeek：设置页只保留一个 DeepSeek 官方预设，
  * 也支持手动改 baseUrl 接任意 OpenAI 兼容的 DeepSeek 中转服务。
  */
 export interface ProviderPreset {

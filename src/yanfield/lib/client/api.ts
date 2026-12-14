@@ -32,7 +32,7 @@ export class ApiError extends Error {
   }
 }
 
-/** 插件把接口挂在 Harness 的 /yanfield 前缀下。独立砚田仍是 /api。 */
+/** 插件把接口挂在 Harness 的 /yanfield 前缀下。独立易书仍是 /api。 */
 export function apiUrl(url: string): string {
   return resolveApiUrl(url);
 }

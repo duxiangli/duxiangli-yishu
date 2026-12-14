@@ -1,15 +1,15 @@
 # AGENTS.md
 
-Instructions for AI coding agents working on **Yanfield / dsh-yanfield**. Read this file before changing anything. If a request conflicts with these rules, stop and ask the repository owner.
+Instructions for AI coding agents working on **Yishu / dsh-yanfield**. Read this file before changing anything. If a request conflicts with these rules, stop and ask the repository owner.
 
 ## 1. What this project is
 
-Yanfield is a local-first long-form fiction writing desk built around three shared runtime targets:
+Yishu is a local-first long-form fiction writing desk built around three shared runtime targets:
 1. **DeepSeek Harness (DSH) plugin** (`src/host.ts`, `client/`): adds a shelf of books, three-column editor (contents · prose · AI assistant), outlines, character/world/location/foreshadowing notes, story archives, and reviewable AI revisions to the Harness sidebar.
 2. **Standalone local web server** (`standalone/server.ts`, `standalone/cli.ts`, `standalone/main.tsx`): runs the same `/yanfield/api/*` route table and React/Shadow-DOM UI on a loopback HTTP server (`127.0.0.1`) protected by a per-run CSPRNG session token (`yf_session` cookie / `x-yanfield-token`).
 3. **Electron desktop shell** (`desktop/main.ts`, `electron-builder.yml`): embeds the standalone local server inside a sandboxed `BrowserWindow` with tray, single-instance lock, `.yanfield` file association, OS keychain encryption (`safeStorage`), portable data mode, and opt-in GitHub Releases update checks (`origin` = `duxiangli/dsh-yanfield` for desktop releases; `upstream` = `ZzimaR/dsh-yanfield` for DSH plugin metadata).
 
-The product is **bilingual (Simplified Chinese and English)**. The UI follows the DSH or app language setting; the sidebar/app entry is 「砚田」 in Chinese and **Yanfield** in English. Manuscripts, book titles, chapter titles, and other author content are never translated. The AI replies in the language the author writes in.
+The product is **bilingual (Simplified Chinese and English)**. The UI follows the DSH or app language setting; the sidebar/app entry is 「易书」 in Chinese and **Yanfield** in English. Manuscripts, book titles, chapter titles, and other author content are never translated. The AI replies in the language the author writes in.
 
 Data is local-first: SQLite (`node:sqlite`, WAL, versioned migrations) stores books, notes, conversations, AI runs, and settings; provider API keys live in an independent encrypted vault (`secrets.enc.json` via OS keychain or local AES-256-GCM master key) or DSH host credentials, never in plaintext database backups or snapshots.
 
@@ -128,7 +128,7 @@ Every user-visible string must exist in both languages.
 - Module-level constants (nav items, sort options, help text) keep their Chinese `label`; translate when rendering: `tr(item.label)`.
 - Interpolate with named placeholders: `tr("共 {count} 部作品", { count })`. English and Chinese must use the same placeholder names. For plurals use a dictionary value `{ one, other }` and pass `count` (or `n`).
 - Do not translate author content: book/volume/chapter titles, manuscript prose, character names, demo manuscripts, or user-entered text. The bundled sample books are Chinese demos by design.
-- Verify both directions: switch DSH to English and Chinese, reload, and check the sidebar entry, shelf, overview, editor chrome, AI panel, settings, dialogs, toasts, and empty states. English chrome must contain no CJK except author content and the brand name 「砚田」 where the Chinese name is intentional.
+- Verify both directions: switch DSH to English and Chinese, reload, and check the sidebar entry, shelf, overview, editor chrome, AI panel, settings, dialogs, toasts, and empty states. English chrome must contain no CJK except author content and the brand name 「易书」 where the Chinese name is intentional.
 
 ### 5.5 AI prompts and presets
 

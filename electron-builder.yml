@@ -1,5 +1,5 @@
 appId: com.yanfield.desktop
-productName: 砚田 Yanfield
+productName: 易书 Yishu
 directories:
   output: release
   buildResources: dist/desktop/resources
@@ -13,18 +13,18 @@ extraMetadata:
   main: dist/desktop/main.cjs
 win:
   target: nsis
-  icon: dist/desktop/resources/icon.png
+  icon: dist/desktop/resources/icon.ico
 nsis:
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
   deleteAppDataOnUninstall: false
   artifactName: yanfield-${version}-win-${arch}.${ext}
-  shortcutName: 砚田 Yanfield
+  shortcutName: 易书 Yishu
 fileAssociations:
   - ext: yanfield
-    name: Yanfield backup
-    description: 砚田备份文件
+    name: Yishu backup
+    description: 易书备份文件
     role: Editor
 publish:
   provider: github

@@ -1,7 +1,7 @@
 /**
  * shadow DOM 里的「点击外部」判断。
  *
- * 插件把砚田整个界面挂在 shadow root 里，而 `document` 上的 pointerdown /
+ * 插件把易书整个界面挂在 shadow root 里，而 `document` 上的 pointerdown /
  * mousedown 监听收到的是跨过 shadow 边界后的重定向事件：`event.target` 会变成
  * shadow host，于是 `menuRef.current.contains(event.target)` 恒为 false，
  * 点菜单里的选项也会被当成「点了外部」——下拉菜单一点就关、选不中值。

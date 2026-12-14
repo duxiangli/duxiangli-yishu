@@ -1,6 +1,6 @@
 {
   "appId": "com.yanfield.mobile",
-  "appName": "砚田",
+  "appName": "易书",
   "webDir": "www",
   "server": {
     "androidScheme": "https"

@@ -63,12 +63,12 @@ export const pages = {
     lang: "zh-Hans",
     htmlLang: "zh-CN",
     ogLocale: "zh_CN",
-    title: "砚田 Yanfield — DeepSeek Harness 里的长篇小说写作台",
+    title: "易书 Yishu — DeepSeek Harness 里的长篇小说写作台",
     description:
-      "砚田是 DeepSeek Harness 插件：三栏写作台、大纲与设定、本地 SQLite 书稿；AI 的正文改动由你逐段审阅，确认后才写入。",
-    ogAlt: "砚田写作台",
+      "易书是 DeepSeek Harness 插件：三栏写作台、大纲与设定、本地 SQLite 书稿；AI 的正文改动由你逐段审阅，确认后才写入。",
+    ogAlt: "易书写作台",
     skip: "跳到正文",
-    brandLabel: "砚田 Yanfield 首页",
+    brandLabel: "易书 Yishu 首页",
     nav: [
       ["desk", "写作台"],
       ["review", "审阅"],
@@ -85,7 +85,7 @@ export const pages = {
       eyebrow: "DeepSeek Harness 插件",
       title: "长篇，<span class=\"nw\">值得一张</span><em>好书桌</em>。",
       lede:
-        "砚田把长篇写作台装进 Harness 的侧栏：正文、大纲、设定与 AI 助手在同一张书桌上。书稿留在本地，模型用你已配好的 DeepSeek，AI 的每一处改动都由你逐段审阅。",
+        "易书把长篇写作台装进 Harness 的侧栏：正文、大纲、设定与 AI 助手在同一张书桌上。书稿留在本地，模型用你已配好的 DeepSeek，AI 的每一处改动都由你逐段审阅。",
       install: "安装插件",
       github: "在 GitHub 查看",
       facts: [
@@ -97,7 +97,7 @@ export const pages = {
     preview: {
       label: "示意预览",
       note: "用 HTML 绘制的示意图，不是截图，也没有连接 AI。可以点「保留 / 还原」试试。",
-      region: "砚田写作台示意预览",
+      region: "易书写作台示意预览",
       tabs: ["目录", "章纲", "设定", "档案"],
       words: "字",
       assistant: "写作助手",
@@ -114,7 +114,7 @@ export const pages = {
       items: [
         {
           title: "住在 Harness 里",
-          body: "安装后侧栏多出一个「砚田」入口，写作台直接在面板里打开。它是插件，不是独立应用；模型走 Harness 里已经配好的 DeepSeek，没有第二个 Key 要管。",
+          body: "安装后侧栏多出一个「易书」入口，写作台直接在面板里打开。它是插件，不是独立应用；模型走 Harness 里已经配好的 DeepSeek，没有第二个 Key 要管。",
         },
         {
           title: "书稿留在本地",
@@ -204,7 +204,7 @@ export const pages = {
       kicker: "模型与费用",
       title: "沿用 Harness 里的模型服务",
       lede:
-        "砚田不自带账号体系，也不要求你再填一遍 Key：模型来自 Harness 已配置的服务，砚田的「模型服务」和写作助手里都能选。",
+        "易书不自带账号体系，也不要求你再填一遍 Key：模型来自 Harness 已配置的服务，易书的「模型服务」和写作助手里都能选。",
       tableLabel: "模型来源",
       head: ["来源", "需要什么", "说明"],
       rows: [
@@ -231,11 +231,11 @@ export const pages = {
       steps: [
         ["安装", "在终端运行上面的命令。"],
         ["完全重启 Harness", "完全退出再重新打开。只刷新页面不够，因为插件包含宿主侧代码。"],
-        ["确认", "左侧导航出现「砚田」；在 砚田 → 设置 → 关于 里核对版本。"],
+        ["确认", "左侧导航出现「易书」；在 易书 → 设置 → 关于 里核对版本。"],
       ],
       update:
         "更新：用同一个 profile 运行 <code>dsh plugin --profile &lt;profile&gt; add dsh-yanfield@latest</code> 并重启 Harness。离线安装可从 <a href=\"{releases}\">GitHub Releases</a> 下载安装包。",
-      wip: "砚田仍在打磨中，界面与行为会继续调整。遇到问题欢迎到 <a href=\"{issues}\">Issues</a> 反馈。",
+      wip: "易书仍在打磨中，界面与行为会继续调整。遇到问题欢迎到 <a href=\"{issues}\">Issues</a> 反馈。",
     },
     data: {
       no: "06",
@@ -257,18 +257,18 @@ export const pages = {
       kicker: "常见问题",
       title: "你可能想先问",
       items: [
-        ["砚田是独立应用吗？", "不是。它是 DeepSeek Harness 的插件，装好并重启 Harness 后，侧栏会出现「砚田」入口。"],
-        ["需要再填一个 API Key 吗？", "不需要为砚田单独填。模型来自 Harness 里已经配置的服务（DSH 账号、官方 API Key 或自定义模型），在砚田里直接选用。"],
+        ["易书是独立应用吗？", "不是。它是 DeepSeek Harness 的插件，装好并重启 Harness 后，侧栏会出现「易书」入口。"],
+        ["需要再填一个 API Key 吗？", "不需要为易书单独填。模型来自 Harness 里已经配置的服务（DSH 账号、官方 API Key 或自定义模型），在易书里直接选用。"],
         ["AI 会不经我同意就改稿吗？", "不会。正文改动以候选稿的形式逐段展示，你保留或还原后点「确认审阅结果」，才会写入保留的段落；资料改动在任务卡里逐项确认。"],
         ["我的书稿存在哪里？", "本机 SQLite 数据库，默认在 <code>$DSH_HOME/yanfield/yanfield.db</code>。可以在设置里导出备份；卸载插件不会删除它。"],
         ["能用英文写作吗？", "能。界面跟随 DSH 的语言设置，中英文都完整；AI 用你写作的语言回复。内置的示例作品是中文的，新建作品即可用英文写。"],
         ["可以商用吗？", "不可以。许可是 PolyForm Noncommercial 1.0.0，禁止商业使用；用它写出的小说归作者所有。"],
-        ["以前那个独立的砚田呢？", "项目现在以 DSH 插件的形式继续。早先的独立版仓库仅作历史参考：<a href=\"{legacy}\">ZzimaR/yanfield</a>。"],
+        ["以前那个独立的易书呢？", "项目现在以 DSH 插件的形式继续。早先的独立版仓库仅作历史参考：<a href=\"{legacy}\">ZzimaR/yanfield</a>。"],
       ],
     },
     footer: {
       tagline: "DeepSeek Harness 里的长篇写作台。",
-      madeBy: "砚田是 ZzimaR 为 DeepSeek Harness 开发的插件。",
+      madeBy: "易书是 ZzimaR 为 DeepSeek Harness 开发的插件。",
       groups: [
         { title: "项目", links: [["GitHub 仓库", "repo"], ["发布版本", "releases"], ["npm 包", "npm"], ["反馈问题", "issues"]] },
         { title: "文档", links: [["功能说明", "docs.features"], ["AI 与费用", "docs.ai"], ["常见问题", "docs.faq"], ["许可", "license"]] },
@@ -278,7 +278,7 @@ export const pages = {
     },
     ext: "（在新窗口打开）",
     notFound: {
-      title: "页面不存在 · 砚田 Yanfield",
+      title: "页面不存在 · 易书 Yishu",
       heading: "这一页还没写。",
       body: "你要找的页面不存在，或者已经搬走。",
       home: "回到首页",
@@ -290,12 +290,12 @@ export const pages = {
     lang: "en",
     htmlLang: "en",
     ogLocale: "en_US",
-    title: "Yanfield — a long-form fiction writing desk for DeepSeek Harness",
+    title: "Yishu — a long-form fiction writing desk for DeepSeek Harness",
     description:
-      "Yanfield is a DeepSeek Harness plugin: a three-column writing desk, outlines and story notes, a local SQLite manuscript, and AI edits you review paragraph by paragraph before anything is written.",
-    ogAlt: "Yanfield writing desk",
+      "Yishu is a DeepSeek Harness plugin: a three-column writing desk, outlines and story notes, a local SQLite manuscript, and AI edits you review paragraph by paragraph before anything is written.",
+    ogAlt: "Yishu writing desk",
     skip: "Skip to content",
-    brandLabel: "Yanfield home",
+    brandLabel: "Yishu home",
     nav: [
       ["desk", "Desk"],
       ["review", "Review"],
@@ -312,7 +312,7 @@ export const pages = {
       eyebrow: "A DeepSeek Harness plugin",
       title: "A proper desk for the <em>long novel</em>.",
       lede:
-        "Yanfield puts a long-form writing desk in the Harness sidebar: manuscript, outline, story notes and an AI assistant on one desk. Your book stays local, the model is the DeepSeek you already configured, and you review every AI edit before it is written.",
+        "Yishu puts a long-form writing desk in the Harness sidebar: manuscript, outline, story notes and an AI assistant on one desk. Your book stays local, the model is the DeepSeek you already configured, and you review every AI edit before it is written.",
       install: "Install the plugin",
       github: "View on GitHub",
       facts: [
@@ -324,7 +324,7 @@ export const pages = {
     preview: {
       label: "Illustrative preview",
       note: "Drawn in HTML: not a screenshot, and no AI is connected. Try Keep / Revert.",
-      region: "Illustrative preview of the Yanfield writing desk",
+      region: "Illustrative preview of the Yishu writing desk",
       tabs: ["Contents", "Outline", "Codex", "Archive"],
       words: "words",
       assistant: "Writing Assistant",
@@ -341,7 +341,7 @@ export const pages = {
       items: [
         {
           title: "Lives inside Harness",
-          body: "After installing, a Yanfield entry appears in the sidebar and the desk opens right in the panel. It is a plugin, not a standalone app; the model comes from the DeepSeek you already configured in Harness, so there is no second API key to manage.",
+          body: "After installing, a Yishu entry appears in the sidebar and the desk opens right in the panel. It is a plugin, not a standalone app; the model comes from the DeepSeek you already configured in Harness, so there is no second API key to manage.",
         },
         {
           title: "Your book stays local",
@@ -431,7 +431,7 @@ export const pages = {
       kicker: "Models and cost",
       title: "Uses the model services already in Harness",
       lede:
-        "Yanfield has no account system of its own and does not ask for a second key: models come from the services configured in Harness, and you pick one in Model services or in the writing assistant.",
+        "Yishu has no account system of its own and does not ask for a second key: models come from the services configured in Harness, and you pick one in Model services or in the writing assistant.",
       tableLabel: "Model routes",
       head: ["Route", "What you need", "Notes"],
       rows: [
@@ -458,11 +458,11 @@ export const pages = {
       steps: [
         ["Install", "Run the command above in a terminal."],
         ["Restart Harness completely", "Quit Harness completely and start it again. A page refresh is not enough, because the plugin ships host-side code."],
-        ["Confirm", "A Yanfield entry appears in the left sidebar; check the version in Yanfield → Settings → About."],
+        ["Confirm", "A Yishu entry appears in the left sidebar; check the version in Yishu → Settings → About."],
       ],
       update:
         "To update, run <code>dsh plugin --profile &lt;profile&gt; add dsh-yanfield@latest</code> in the same profile and restart Harness. For offline installs, download the package from <a href=\"{releases}\">GitHub Releases</a>.",
-      wip: "Yanfield is still being polished; UI and behavior will keep changing. Bugs and ideas are welcome in <a href=\"{issues}\">Issues</a>.",
+      wip: "Yishu is still being polished; UI and behavior will keep changing. Bugs and ideas are welcome in <a href=\"{issues}\">Issues</a>.",
     },
     data: {
       no: "06",
@@ -484,18 +484,18 @@ export const pages = {
       kicker: "FAQ",
       title: "Questions you might have first",
       items: [
-        ["Is Yanfield a standalone app?", "No. It is a DeepSeek Harness plugin. After you install it and restart Harness, a Yanfield entry appears in the sidebar."],
-        ["Do I need another API key?", "Not for Yanfield itself. Models come from the services already configured in Harness (DSH account, official API key or a custom model), and you pick one inside Yanfield."],
+        ["Is Yishu a standalone app?", "No. It is a DeepSeek Harness plugin. After you install it and restart Harness, a Yishu entry appears in the sidebar."],
+        ["Do I need another API key?", "Not for Yishu itself. Models come from the services already configured in Harness (DSH account, official API key or a custom model), and you pick one inside Yishu."],
         ["Will the AI change my text without asking?", "No. Prose changes appear as a candidate draft, paragraph by paragraph. Only after you keep or revert them and click Confirm review are the kept paragraphs written; note changes are confirmed item by item in the task card."],
         ["Where is my manuscript stored?", "In a local SQLite database, by default <code>$DSH_HOME/yanfield/yanfield.db</code>. You can export backups in Settings; removing the plugin does not delete it."],
         ["Can I write in English?", "Yes. The interface follows the Harness language setting in English and Chinese, and the AI replies in the language you write in. The bundled sample books are Chinese demos; create a new book to write in English."],
         ["Can I use it commercially?", "No. The license is PolyForm Noncommercial 1.0.0, which does not allow commercial use. Novels written with it belong to their author."],
-        ["What happened to the earlier standalone Yanfield?", "The project now continues as a DSH plugin. The earlier standalone repository is kept only as history: <a href=\"{legacy}\">ZzimaR/yanfield</a>."],
+        ["What happened to the earlier standalone Yishu?", "The project now continues as a DSH plugin. The earlier standalone repository is kept only as history: <a href=\"{legacy}\">ZzimaR/yanfield</a>."],
       ],
     },
     footer: {
       tagline: "A long-form writing desk inside DeepSeek Harness.",
-      madeBy: "Yanfield is a plugin for DeepSeek Harness, made by ZzimaR.",
+      madeBy: "Yishu is a plugin for DeepSeek Harness, made by ZzimaR.",
       groups: [
         { title: "Project", links: [["GitHub repository", "repo"], ["Releases", "releases"], ["npm package", "npm"], ["Report an issue", "issues"]] },
         { title: "Docs", links: [["Features", "docs.features"], ["AI and cost", "docs.ai"], ["FAQ", "docs.faq"], ["License", "license"]] },
@@ -505,7 +505,7 @@ export const pages = {
     },
     ext: "(opens in a new tab)",
     notFound: {
-      title: "Page not found · Yanfield",
+      title: "Page not found · Yishu",
       heading: "This page hasn’t been written yet.",
       body: "The page you were looking for doesn’t exist, or has moved.",
       home: "Back to the home page",

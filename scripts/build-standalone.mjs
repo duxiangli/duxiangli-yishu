@@ -108,5 +108,16 @@ await copyFile(path.join(root, "standalone", "theme-init.js"), path.join(outDir,
 await copyFile(path.join(root, "standalone", "cloud-fallback.html"), path.join(outDir, "cloud-fallback.html"))
 await copyFile(path.join(root, "standalone", "cloud-fallback.js"), path.join(outDir, "cloud-fallback.js"))
 await copyFile(path.join(root, "icon.svg"), path.join(outDir, "icon.svg"))
+// 易书品牌图标：标签页、iOS 主屏、PWA 安装入口。源图统一由 scripts/brand-assets.py 生成。
+for (const asset of [
+  "favicon.ico",
+  "favicon.png",
+  "apple-touch-icon.png",
+  "icon-192.png",
+  "icon-512.png",
+  "manifest.webmanifest",
+]) {
+  await copyFile(path.join(root, "assets", "brand", asset), path.join(outDir, asset))
+}
 await assertOfflineArtifacts(outDir, root)
 console.log("[yanfield] built dist/standalone (server.mjs + app.js + index.html; offline resource gate ok)")

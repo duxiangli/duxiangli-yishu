@@ -27,6 +27,7 @@ import { apiGet, apiPatch, notifyDataChanged, useDataChanged } from "@/lib/clien
 import type { AiProfilesStatePublic, ModelOverrideSelection, ModelProfile } from "@/lib/ai/providers/types";
 import type { AppSettings, ModelOption, ProviderConfig } from "@/lib/types";
 import { cn } from "@/lib/ui/cn";
+import { useMediaQuery } from "@/lib/ui/hooks";
 import { formatTokens } from "./utils";
 import type { ModelTargetInfo } from "./model-info";
 import { humanizeAiError } from "./errors";
@@ -95,6 +96,7 @@ export function ModelPicker({
   );
   const currentProviderId = settings?.models.chat.providerId ?? null;
   const currentModel = settings?.models.chat.model ?? target?.model ?? "";
+  const narrow = useMediaQuery("(max-width: 767px)");
   const currentProseProviderId = settings?.models.prose.providerId ?? null;
   const currentProseModel = settings?.models.prose.model ?? "";
 
@@ -143,7 +145,7 @@ export function ModelPicker({
   const label = activeGatewayProfile
     ? activeGatewayProfile.model
     : !target || !target.ready
-      ? tr("未配置模型")
+      ? tr(narrow ? "选模型" : "未配置模型")
       : target.providerKind === "demo"
         ? tr("离线演示 · {model}", { model: target.model })
         : target.model.startsWith("deepseek-")
@@ -523,7 +525,7 @@ export function ModelPicker({
                         ) : null}
                       </div>
                       {provider.models.length === 0 ? (
-                        <p className="px-2 pb-1 text-[10.5px] text-ink-4">{tr("该 Provider 还没有配置模型。")}</p>
+                        <p className="hidden px-2 pb-1 text-[10.5px] text-ink-4 md:block">{tr("该 Provider 还没有配置模型。")}</p>
                       ) : (
                         provider.models.map((model) => {
                           const selected = selectedProvider && currentModel === model.id;

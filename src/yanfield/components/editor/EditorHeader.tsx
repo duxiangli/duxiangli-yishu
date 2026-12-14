@@ -98,6 +98,8 @@ export function EditorHeader({
   const tr = useT();
   const backText = tr(backLabel ?? "返回概览");
   const moreItems: DropdownItem[] = [
+    ...(onOpenWritingTools ? [{ label: tr("写作工具"), icon: <Wrench className="size-3.5" />, onSelect: onOpenWritingTools }] : []),
+    { label: tr("切换主题"), icon: theme === "dark" ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />, onSelect: onToggleTheme },
     ...(onOpenHistory ? [{ label: tr("章节版本历史"), icon: <History className="size-3.5" />, onSelect: onOpenHistory }] : []),
     { label: tr("作品概览"), icon: <BookOpen className="size-3.5" />, onSelect: onOverview },
     { label: tr("闪念收件箱"), icon: <Sparkles className="size-3.5" />, onSelect: () => openSparkInbox({ novelId, chapterId: undefined }) },
@@ -119,12 +121,14 @@ export function EditorHeader({
         </IconButton>
       </Tooltip>
 
-      {/* 左栏开关：放在左侧返回按钮旁（移动端用它打开目录抽屉） */}
-      <Tooltip label={leftCollapsed ? tr("打开目录 (Alt+1)") : tr("收起目录 (Alt+1)")}>
-        <IconButton label={tr("切换目录栏")} active={!leftCollapsed} onClick={onToggleLeft}>
-          <PanelLeft className="size-4" />
-        </IconButton>
-      </Tooltip>
+      {/* 左栏开关：窄屏收敛掉（改由「点章节名」打开目录），只留宽屏 */}
+      <span className="hidden md:inline-flex">
+        <Tooltip label={leftCollapsed ? tr("打开目录 (Alt+1)") : tr("收起目录 (Alt+1)")}>
+          <IconButton label={tr("切换目录栏")} active={!leftCollapsed} onClick={onToggleLeft}>
+            <PanelLeft className="size-4" />
+          </IconButton>
+        </Tooltip>
+      </span>
 
       {/* 面包屑：作品 › 卷 › 章（移动端只留作品 › 章，避免挤成一条缝） */}
       <div className="flex min-w-0 flex-1 items-center gap-1 text-[12px]">
@@ -134,7 +138,7 @@ export function EditorHeader({
             event.preventDefault();
             onOverview();
           }}
-          className="min-w-0 max-w-[150px] truncate font-medium text-ink transition-colors duration-150 hover:text-accent motion-reduce:transition-none"
+          className="hidden min-w-0 max-w-[150px] truncate font-medium text-ink transition-colors duration-150 hover:text-accent motion-reduce:transition-none md:inline"
           title={novel?.title ?? tr("未命名作品")}
         >
           {novel?.title ?? tr("未命名作品")}
@@ -147,10 +151,17 @@ export function EditorHeader({
             </span>
           </>
         ) : null}
-        <ChevronRight className="size-3 shrink-0 text-ink-4" aria-hidden />
-        <span className="max-w-[200px] truncate text-ink-2" title={title || tr("未命名章节")}>
+        <ChevronRight className="hidden size-3 shrink-0 text-ink-4 md:block" aria-hidden />
+        {/* 窄屏顶栏只留这一颗可点标题：点它直接展开章节目录（书名/卷/分隔符窄屏隐藏） */}
+        <button
+          type="button"
+          onClick={onToggleLeft}
+          aria-label={tr("打开章节目录")}
+          className="max-w-[200px] truncate text-left text-ink-2 md:pointer-events-none md:cursor-default"
+          title={title || tr("未命名章节")}
+        >
           {title || tr("未命名章节")}
-        </span>
+        </button>
       </div>
 
       {/* 上下章导航：顺序未知（如新建/移出）时不展示 */}
@@ -187,7 +198,10 @@ export function EditorHeader({
 
       <div className="ml-auto flex shrink-0 items-center gap-1">
         <SaveIndicator state={saveState} lastSavedAt={lastSavedAt} className="mr-1 hidden @min-[640px]/editor-header:inline-flex" />
-        <SaveButton onSave={onSave} saving={saveState === "saving"} disabled={!canSave} />
+        {/* 窄屏去掉保存大按钮：正文是自动保存，顶栏只留轻状态 */}
+        <span className="hidden md:inline-flex">
+          <SaveButton onSave={onSave} saving={saveState === "saving"} disabled={!canSave} />
+        </span>
 
         <Tooltip label={tr("更多")}>
             <Dropdown
@@ -208,16 +222,21 @@ export function EditorHeader({
             </IconButton>
           </span>
         </Tooltip>
-        <Tooltip label={tr("切换深浅主题")}>
-          <IconButton label={tr("切换主题")} onClick={onToggleTheme}>
-            {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
-          </IconButton>
-        </Tooltip>
-        <Tooltip label={tr("写作工具")}>
-          <IconButton label={tr("写作工具")} onClick={onOpenWritingTools}>
-            <Wrench className="size-4" />
-          </IconButton>
-        </Tooltip>
+        {/* 窄屏把主题与写作工具收进 ⋯，顶栏只剩：返回 / 章节名 / AI / ⋯ */}
+        <span className="hidden md:inline-flex">
+          <Tooltip label={tr("切换深浅主题")}>
+            <IconButton label={tr("切换主题")} onClick={onToggleTheme}>
+              {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
+            </IconButton>
+          </Tooltip>
+        </span>
+        <span className="hidden md:inline-flex">
+          <Tooltip label={tr("写作工具")}>
+            <IconButton label={tr("写作工具")} onClick={onOpenWritingTools}>
+              <Wrench className="size-4" />
+            </IconButton>
+          </Tooltip>
+        </span>
         <Tooltip label={tr("AI 面板 (Alt+J)")}>
           <IconButton
             label={tr("AI 面板")}

@@ -30,7 +30,7 @@
   function invoke(button, method, pendingText, doneText) {
     var api = bridge();
     if (!api || typeof api[method] !== "function") {
-      setStatus("当前窗口没有桌面桥接，请在砚田桌面客户端里操作。");
+      setStatus("当前窗口没有桌面桥接，请在易书桌面客户端里操作。");
       return;
     }
     button.disabled = true;

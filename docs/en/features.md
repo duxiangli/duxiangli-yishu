@@ -1,6 +1,6 @@
 # Features
 
-Everything the Yanfield plugin can do, by area. The interface follows the Harness language (English or Chinese); this guide uses the English labels.
+Everything the Yishu plugin can do, by area. The interface follows the Harness language (English or Chinese); this guide uses the English labels.
 
 ## 1. Shelf
 
@@ -32,7 +32,7 @@ Three columns:
 Writing features:
 
 - Autosave with an adjustable delay (1.2 seconds by default) and manual save. The header shows the save status. If the chapter changes in another window, the writing desk keeps your draft and pauses saving. Copy the text you want to keep, then choose **Use saved version** and merge your edits.
-- In the editor, open **More actions → Chapter version history** to save a snapshot, preview earlier text, or restore it. Yanfield saves the current text first so you can return to it. Restoring replaces the manuscript text and preserves the chapter title, summary, and status. Backups include snapshots. Deleting a chapter manually removes its history. The assistant cannot delete a chapter with snapshots or consume it as the second chapter in a merge.
+- In the editor, open **More actions → Chapter version history** to save a snapshot, preview earlier text, or restore it. Yishu saves the current text first so you can return to it. Restoring replaces the manuscript text and preserves the chapter title, summary, and status. Backups include snapshots. Deleting a chapter manually removes its history. The assistant cannot delete a chapter with snapshots or consume it as the second chapter in a merge.
 - Word / paragraph / reading-time stats; chapter status (draft, final, …).
 - Focus mode (hide side rails), typewriter mode (caret stays vertically centered).
 - Typography: serif or sans, size, weight, line height, letter spacing, paragraph spacing, margins, max line width, with a live preview.
@@ -58,8 +58,8 @@ Writing features:
 - **Import manuscript**: supports TXT, Markdown, ZIP, GZ, EPUB, and DOCX; detects UTF-8 / UTF-16 / GB18030, splits volumes and chapters from headings, EPUB spine order, or DOCX Heading styles, and lets you preview and select chapters before creating a book or appending to an existing volume; up to 2000 chapters per import. EPUB / DOCX import is plain-text first and does not guarantee tables, footnotes, comments, images, or complex styling.
 - **Export**: whole novel or a single chapter as Markdown / TXT. The novel overview also exports the whole book or a chosen chapter as EPUB 3, with an explicit BCP 47 content language, volume/chapter navigation, and an NCX table of contents for older readers.
 - **EPUB safety**: the server sanitizes manuscript HTML into XHTML, removing scripts, event attributes, remote images, and dangerous links. Blueprints, notes, comments, chats, AI logs, API keys, and local paths are excluded. Identical data and parameters produce deterministic bytes.
-- **Export backup**: in Settings → Data, export one, several, or all books. Book backups include outlines, story notes and their order, archives, conversations, and pending changes. A full backup also includes global settings, presets, model service configuration, and writing statistics. Set a password to transfer API keys stored in Yanfield.
-- **Import backup**: preview the file and select books to import as copies. A full backup can also replace your current library and settings. Yanfield saves a database snapshot in the data folder before replacing them.
+- **Export backup**: in Settings → Data, export one, several, or all books. Book backups include outlines, story notes and their order, archives, conversations, and pending changes. A full backup also includes global settings, presets, model service configuration, and writing statistics. Set a password to transfer API keys stored in Yishu.
+- **Import backup**: preview the file and select books to import as copies. A full backup can also replace your current library and settings. Yishu saves a database snapshot in the data folder before replacing them.
 
 ## 6. AI assistant
 

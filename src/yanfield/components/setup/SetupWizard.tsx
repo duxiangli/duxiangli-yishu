@@ -143,11 +143,11 @@ export function SetupWizard({ onComplete }: { onComplete: () => void }) {
   if (!isStandaloneApp()) return null;
   const target = yanfieldPortal() ?? document.body;
   return createPortal(
-    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/45 p-3 backdrop-blur-[3px] sm:p-6" role="dialog" aria-modal="true" aria-label={tr("欢迎使用砚田")}>
+    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/45 p-3 backdrop-blur-[3px] sm:p-6" role="dialog" aria-modal="true" aria-label={tr("欢迎使用易书")}>
       <div className="flex max-h-full w-full max-w-[720px] flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl">
         <header className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
           <div>
-            <p className="font-serif text-lg text-ink">{tr("欢迎使用砚田")}</p>
+            <p className="font-serif text-lg text-ink">{tr("欢迎使用易书")}</p>
             <p className="mt-0.5 text-[11.5px] text-ink-3">{tr("三步完成本地写作台设置")}</p>
           </div>
           <button type="button" className="text-[12px] text-ink-3 hover:text-ink" onClick={() => void skip()} disabled={saving}>

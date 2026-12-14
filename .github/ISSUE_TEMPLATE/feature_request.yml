@@ -21,7 +21,7 @@ body:
     id: proposal
     attributes:
       label: Your idea
-      description: How should Yanfield behave? Describe the interaction; it does not have to be a technical design.
+      description: How should Yishu behave? Describe the interaction; it does not have to be a technical design.
     validations:
       required: true
 

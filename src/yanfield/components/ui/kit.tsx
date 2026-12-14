@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 砚田 UI Kit — 统一的基础组件
+ * 易书 UI Kit — 统一的基础组件
  * 设计约束：只用设计 token 类名（bg-paper / bg-surface / text-ink / border-line / text-accent ...），
  * 不写死颜色；圆角 rounded-md(10px) / rounded-lg(14px)；动效 150–250ms。
  */

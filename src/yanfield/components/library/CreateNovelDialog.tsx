@@ -4,6 +4,7 @@ import * as React from "react";
 import { BookPlus } from "lucide-react";
 import { Button, Dialog, Input, Select, Textarea } from "@/components/ui/kit";
 import { apiPost, notifyDataChanged } from "@/lib/client/api";
+import { useMediaQuery } from "@/lib/ui/hooks";
 import { GENRES, type Novel } from "@/lib/types";
 import { useT } from "@/lib/i18n";
 import { CoverPicker } from "./CoverPicker";
@@ -26,6 +27,7 @@ const EMPTY_FORM = {
 /** 新建作品 Dialog：基本信息 + 可选的初始卷。 */
 export function CreateNovelDialog({ open, onClose, onCreated }: CreateNovelDialogProps) {
   const tr = useT();
+  const narrow = useMediaQuery("(max-width: 767px)");
   const [form, setForm] = React.useState(EMPTY_FORM);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -75,7 +77,7 @@ export function CreateNovelDialog({ open, onClose, onCreated }: CreateNovelDialo
       open={open}
       onClose={onClose}
       title={tr("新建作品")}
-      description={tr("先建一个容器，之后可以随时补大纲、设定与角色。")}
+      description={narrow ? undefined : tr("先建一个容器，之后可以随时补大纲、设定与角色。")}
       width={560}
       footer={
         <>

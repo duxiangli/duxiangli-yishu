@@ -92,8 +92,8 @@ body:
   - type: input
     id: plugin-version
     attributes:
-      label: Yanfield version / build time
-      description: Yanfield → Settings → About → the "Build" line, or `version` in `package.json`.
+      label: Yishu version / build time
+      description: Yishu → Settings → About → the "Build" line, or `version` in `package.json`.
       placeholder: "2026-11-12T11:59:00Z"
     validations:
       required: true

@@ -62,7 +62,8 @@ export function WelcomePanel({
           </Link>
         </div>
       ) : notReady ? (
-        <div className="rounded-md border border-gold/25 bg-gold-soft/60 px-3 py-2 text-[11px] leading-relaxed text-ink-2 dark:bg-gold-soft/30">
+        // 窄屏隐藏：头部横幅已是唯一缺模型提示，这里不再重复第二条（含英文 Provider）
+        <div className="hidden rounded-md border border-gold/25 bg-gold-soft/60 px-3 py-2 text-[11px] leading-relaxed text-ink-2 dark:bg-gold-soft/30 md:block">
           <p className="flex items-center gap-1 font-medium text-ink">
             <CircleAlert className="size-3.5 shrink-0 text-gold" />
             {tr("还没有可用的模型，发送会失败")}

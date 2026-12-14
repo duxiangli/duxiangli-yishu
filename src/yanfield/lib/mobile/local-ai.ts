@@ -56,13 +56,20 @@ function modelsUrl(baseUrl: string): string {
   return /\/models$/.test(base) ? base : `${base}/models`;
 }
 
-/** 本地直连拉取模型列表（网关表单「获取模型列表」同契约）。 */
+/** 本地直连模型目录结果：与中枢 /api/ai/providers/models 保持同一 source 契约。 */
+export interface LocalModelCatalog {
+  models: Array<{ id: string; label: string; created?: number }>;
+  source: "live" | "fallback";
+  upstream?: { status?: number; reason?: string };
+}
+
+/** 本地直连拉取模型列表（网关表单「获取模型列表」同契约，实时无缓存）。 */
 export async function discoverLocalModels(input: {
   protocol: string;
   baseUrl: string;
   apiKey?: string;
   profileId?: string | null;
-}): Promise<{ models: Array<{ id: string; label: string }> }> {
+}): Promise<LocalModelCatalog> {
   if (input.protocol !== "openai_chat" && input.protocol !== "ollama") {
     throw new Error("本地直连模型列表暂支持 OpenAI 兼容协议，其余协议请绑定云端中枢");
   }
@@ -70,15 +77,39 @@ export async function discoverLocalModels(input: {
   if (!key && input.profileId) key = (await getLocalStore().get<string>("profileKeys", input.profileId)) ?? "";
   const headers: Record<string, string> = {};
   if (key) headers.Authorization = `Bearer ${key}`;
-  const res = await fetch(modelsUrl(input.baseUrl), { headers });
-  if (!res.ok) throw new Error(`模型列表请求失败（${res.status}）`);
-  const data = (await res.json()) as { data?: Array<{ id?: string }>; models?: Array<{ id?: string }> };
+  let res: Response;
+  try {
+    res = await fetch(modelsUrl(input.baseUrl), { headers, cache: "no-store" });
+  } catch (error) {
+    // 只回传状态与脱敏原因，绝不带出 Authorization 头内容
+    return {
+      models: [],
+      source: "fallback",
+      upstream: { reason: (error instanceof Error ? error.message : String(error)).slice(0, 200) },
+    };
+  }
+  if (!res.ok) {
+    return { models: [], source: "fallback", upstream: { status: res.status, reason: `模型列表请求失败（${res.status}）` } };
+  }
+  let data: { data?: Array<{ id?: string; created?: number }>; models?: Array<{ id?: string; created?: number }> };
+  try {
+    data = (await res.json()) as typeof data;
+  } catch {
+    return { models: [], source: "fallback", upstream: { status: res.status, reason: "上游返回的不是合法 JSON" } };
+  }
   const list = data.data ?? data.models ?? [];
-  return {
-    models: list
-      .filter((m): m is { id: string } => typeof m.id === "string" && Boolean(m.id))
-      .map((m) => ({ id: m.id, label: m.id })),
-  };
+  const seen = new Set<string>();
+  const models: LocalModelCatalog["models"] = [];
+  for (const m of list) {
+    const id = typeof m?.id === "string" ? m.id.trim() : "";
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    models.push({ id, label: id, ...(typeof m.created === "number" ? { created: m.created } : {}) });
+  }
+  if (models.some((m) => typeof m.created === "number")) {
+    models.sort((a, b) => Number(b.created ?? 0) - Number(a.created ?? 0) || a.id.localeCompare(b.id));
+  }
+  return { models, source: "live" };
 }
 
 /** 构造与中枢 /api/ai/chat 同协议的 SSE Response（consumeSse 可直接消费）。 */
@@ -108,7 +139,7 @@ export function localChatStreamResponse(req: LocalChatRequest): Response {
         const sections = await assembleLocalContextSections({ novelId: req.novelId, chapterId: req.chapterId, selection: req.selection });
         const contextText = sections.map((s) => `【${s.label}】\n${s.text}`).join("\n\n");
         const system = [
-          "你是砚田写作助手，回答简洁、贴合书稿语境。",
+          "你是易书写作助手，回答简洁、贴合书稿语境。",
           contextText ? `书稿上下文：\n${contextText}` : "",
           typeof req.context === "string" && req.context.trim() ? `作者补充上下文：\n${req.context}` : "",
         ].filter(Boolean).join("\n\n");

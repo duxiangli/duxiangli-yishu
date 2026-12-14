@@ -18,7 +18,7 @@ export const POST = handle(async request => {
   // A custom header prevents a cross-origin page from submitting a backup as an HTML form.
   if (request.headers.get("x-yanfield-backup") !== "1" ||
     !request.headers.get("content-type")?.startsWith("multipart/form-data;")) {
-    throw new ApiError("请选择砚田备份文件", 415)
+    throw new ApiError("请选择易书备份文件", 415)
   }
   const form = await request.formData().catch(() => { throw invalidBackup() })
   const file = form.get("file")

@@ -47,4 +47,4 @@ console.log(`[reinstall] 已安装 dsh-yanfield ${version} → ${dest}`);
 console.log(`[reinstall] client.js ${md5(path.join(root, "dist", "client.js"))}`);
 console.log(`[reinstall] host.js   ${md5(path.join(root, "dist", "host.js"))}`);
 console.log("[reinstall] 下一步：完全退出 DeepSeek Harness（任务管理器里确认没有残留进程）再重新打开。");
-console.log("[reinstall] 重开后到「砚田 → 设置 → 关于」核对「构建」时间是否为刚构建的那次。");
+console.log("[reinstall] 重开后到「易书 → 设置 → 关于」核对「构建」时间是否为刚构建的那次。");

@@ -919,7 +919,7 @@ export function applySchemaMigrations(db: DB, from: number): void {
 }
 
 const KEEP_MIGRATION_BACKUPS = 3;
-const NEWER_DATABASE_ERROR = "数据库由更新版本的砚田创建，请升级砚田后再打开";
+const NEWER_DATABASE_ERROR = "数据库由更新版本的易书创建，请升级易书后再打开";
 
 /** VACUUM INTO includes committed changes in the WAL. */
 function backupBeforeMigrate(db: DB, dbPath: string, from: number): void {

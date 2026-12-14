@@ -68,7 +68,7 @@ export function AiPanelHeader({
                 openSettingsDialog("providers");
               }}
               title={tr("还没有可用的 AI 模型，去设置添加模型档位或启用离线演示")}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-gold/30 bg-gold-soft px-2 py-0.5 text-[10.5px] text-gold transition-opacity duration-150 hover:opacity-80"
+              className="hidden shrink-0 items-center gap-1 rounded-full border border-gold/30 bg-gold-soft px-2 py-0.5 text-[10.5px] text-gold transition-opacity duration-150 hover:opacity-80 md:inline-flex"
             >
               <CircleAlert className="size-3" />
               {tr("未配置模型")}
@@ -101,7 +101,11 @@ export function AiPanelHeader({
         <div className="flex items-start gap-1.5 border-t border-gold/20 bg-gold-soft/60 px-3 py-1.5 text-[11px] leading-relaxed text-gold dark:bg-gold-soft/40">
           <CircleAlert className="mt-0.5 size-3 shrink-0" />
           <span className="min-w-0 flex-1">
-            {tr("还没有可用的 AI 模型，发送会失败；请到「设置 → 模型服务」添加并启用模型档位，或启用离线演示模式。")}
+            {/* 窄屏只留一句：抽屉里不再出现第二处、第三处同义警告 */}
+            <span className="md:hidden">{tr("暂未配置 AI 模型，去设置添加")}</span>
+            <span className="hidden md:inline">
+              {tr("还没有可用的 AI 模型，发送会失败；请到「设置 → 模型服务」添加并启用模型档位，或启用离线演示模式。")}
+            </span>
           </span>
           <Link
             href="/settings"

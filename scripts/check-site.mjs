@@ -42,7 +42,7 @@ for (const key of Object.keys(pages.zh)) if (!SHARED_KEYS.has(key)) compare(page
 const cjk = /[\u3400-\u9fff]/
 function scan(node, where) {
   if (typeof node === "string") {
-    if (cjk.test(node.replace(/砚田/g, ""))) fail(`en.${where}: contains Chinese text: ${node.slice(0, 40)}`)
+    if (cjk.test(node.replace(/易书/g, ""))) fail(`en.${where}: contains Chinese text: ${node.slice(0, 40)}`)
   } else if (node && typeof node === "object") {
     for (const [k, v] of Object.entries(node)) if (!(where === "" && (k === "langSwitch")) && !(where === "notFound" && k === "other")) scan(v, where ? `${where}.${k}` : k)
   }

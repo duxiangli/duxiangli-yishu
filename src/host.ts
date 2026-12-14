@@ -38,7 +38,7 @@ function legacyDbPath(): string | null {
   return path.join(base, "yanfield", "yanfield.db")
 }
 
-/** 第一次启动时，如果独立砚田的库没有未合并的 WAL，复制一份进来。之后两边各写各的。 */
+/** 第一次启动时，如果独立易书的库没有未合并的 WAL，复制一份进来。之后两边各写各的。 */
 function adoptLegacyDatabase(target: string): void {
   if (fs.existsSync(target)) return
   const legacy = legacyDbPath()

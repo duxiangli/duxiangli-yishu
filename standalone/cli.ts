@@ -15,7 +15,7 @@ startLocalServer({ port }).then((server) => {
   localServer = server
 }).catch((error: NodeJS.ErrnoException) => {
   if (error.code === "EADDRINUSE") {
-    console.error(`[yanfield] 端口 ${port} 已被占用：可能已有一个砚田独立版在运行。可设置 YANFIELD_PORT 换一个端口。`)
+    console.error(`[yanfield] 端口 ${port} 已被占用：可能已有一个易书独立版在运行。可设置 YANFIELD_PORT 换一个端口。`)
   } else {
     console.error("[yanfield] 本地服务启动失败：", error.message)
   }

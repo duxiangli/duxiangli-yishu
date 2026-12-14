@@ -2,7 +2,7 @@
 
 ## 一、总体形态
 
-砚田是一个 DSH 插件包，一个包同时提供两个半区：
+易书是一个 DSH 插件包，一个包同时提供两个半区：
 
 ```
 dsh-yanfield
@@ -22,13 +22,13 @@ dsh-yanfield
 
 | 插槽 | 内容 |
 | --- | --- |
-| `main` | 砚田主面板（key `yanfield`） |
-| `sidebar.panellist` | 左侧导航「砚田」入口 |
+| `main` | 易书主面板（key `yanfield`） |
+| `sidebar.panellist` | 左侧导航「易书」入口 |
 | `sidebarRightTabs` / `sidebar.right.pane.tab` | 右侧标签页 |
 
 ## 二、为什么用 Shadow DOM
 
-Harness 自身也是 Tailwind 应用，全局样式、重置、`@property` 规则都很多。砚田把整棵树放进 shadow root，避免两边样式互相污染，也让「主题」变成可控的一层：
+Harness 自身也是 Tailwind 应用，全局样式、重置、`@property` 规则都很多。易书把整棵树放进 shadow root，避免两边样式互相污染，也让「主题」变成可控的一层：
 
 1. `styles.generated.css` 里所有设计 token 定义在 `:host, .yf-app, .yf-portal` 上；
 2. 主题由 `setThemeRoots([host, mount, portal])` + `applyTheme` 写到每个根节点的 `data-theme`；

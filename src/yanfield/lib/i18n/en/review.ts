@@ -132,7 +132,7 @@ export const review: Record<string, TranslateValue> = {
   "请选择章节": "Select a chapter",
   "生成本地存证": "Create local provenance",
   "导出 JSON": "Export JSON",
-  "生成前会先保存当前编辑器草稿，再读取所选章节的已保存正文与版本时间。": "Before creating a record, Yanfield saves the current editor draft, then reads the selected chapter’s saved manuscript and revision time.",
+  "生成前会先保存当前编辑器草稿，再读取所选章节的已保存正文与版本时间。": "Before creating a record, Yishu saves the current editor draft, then reads the selected chapter’s saved manuscript and revision time.",
   "这部作品还没有可用于存证的章节。": "This book has no chapters available for provenance.",
   "未命名章节": "Untitled chapter",
   "{count} 条存证": { one: "{count} provenance entry", other: "{count} provenance entries" },

@@ -46,6 +46,7 @@ import { AiPanelMessages } from "./AiPanelMessages";
 import { AiPanelOverlays } from "./AiPanelOverlays";
 import { ArcCompactionCard } from "./ArcCompactionCard";
 import { BalanceIndicator } from "./BalanceIndicator";
+import { useMediaQuery } from "@/lib/ui/hooks";
 import { ChatComposer } from "./ChatComposer";
 import { ConflictQueueCard } from "./ConflictQueueCard";
 import { ContextCapsuleBar } from "./ContextCapsuleBar";
@@ -426,6 +427,7 @@ export function AiPanel({
   }, [chat.activeTab.messages, panel.followingRef, panel.scrollToLatest, panel.setHasNewProgress]);
 
   const noProvider = Boolean(settings) && providers !== undefined && (!target || !target.ready);
+  const narrow = useMediaQuery("(max-width: 767px)");
   const activeProvider = React.useMemo(
     () => providers?.items.find((provider) => provider.id === target?.providerId) ?? null,
     [providers, target],
@@ -1228,7 +1230,7 @@ export function AiPanel({
         ) : null}
         {/* D-2 输入框上方唯一单行紧凑技能栏（横向滚动不折行） */}
         <div className="scroll-thin mb-1 flex flex-nowrap items-center gap-1 overflow-x-auto px-2.5 pt-1 text-[10.5px]">
-          {AGENT_SKILLS.map((sk) => (
+          {(narrow ? AGENT_SKILLS.slice(0, 3) : AGENT_SKILLS).map((sk) => (
             <button
               key={sk.id}
               type="button"
@@ -1362,7 +1364,8 @@ export function AiPanel({
           }
           focusSignal={panel.focusSignal}
         />
-        <div className="flex h-7 items-center gap-2 border-t border-line/60 px-3">
+        {/* 窄屏隐藏整条桌面账单/用量栏（今日 tok / 费用未知 / 不限 / 上下文），手机上只是噪音 */}
+        <div className="hidden h-7 items-center gap-2 border-t border-line/60 px-3 md:flex">
           {statsApi.data ? (
             <UsageIndicator
               label="今日"
@@ -1376,7 +1379,10 @@ export function AiPanel({
           ) : (
             <span className="text-[10px] text-ink-4">{tr("用量加载中")}</span>
           )}
-          <BalanceIndicator provider={activeProvider} />
+          {/* 窄屏隐藏桌面账单条：今日 tok / 费用未知 / 不限 这些信息在手机上只是噪音 */}
+          <div className="hidden md:block">
+            <BalanceIndicator provider={activeProvider} />
+          </div>
           <ContextStatus tokens={preview.data?.totalTokens ?? 0} budget={budget} loading={preview.loading} error={preview.error} onClick={openContextPreview} />
         </div>
       </div>

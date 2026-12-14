@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="icon.svg" alt="砚田：宣纸方块上的朱红田字格与一笔墨点" width="88" height="88">
+<img src="icon.svg" alt="易书：深炭黑底上的书卷与笔尖标识" width="88" height="88">
 
-# 砚田 Yanfield
+# 易书 Yishu
 
 **DeepSeek Harness 里的长篇写作台。**
 
@@ -19,9 +19,9 @@
 </div>
 
 > [!NOTE]
-> 砚田还在打磨中，界面与行为会继续调整。遇到问题、有想法，欢迎在 [Issues](https://github.com/ZzimaR/dsh-yanfield/issues/new/choose) 里说——用「Bug 报告 / 功能建议」模板带上环境与复现步骤会快很多；也欢迎直接提 PR。目前项目由我一人维护，难免有疏漏，感谢你的理解与包涵~ 也欢迎随时反馈问题。
+> 易书还在打磨中，界面与行为会继续调整。遇到问题、有想法，欢迎在 [Issues](https://github.com/ZzimaR/dsh-yanfield/issues/new/choose) 里说——用「Bug 报告 / 功能建议」模板带上环境与复现步骤会快很多；也欢迎直接提 PR。目前项目由我一人维护，难免有疏漏，感谢你的理解与包涵~ 也欢迎随时反馈问题。
 
-[![砚田在 DeepSeek Harness 中的操作演示：从宿主侧栏进入书架，切换章纲与档案，预览 AI 上下文并审阅正文改动](docs/screenshots/yanfield-in-dsh.gif)](docs/screenshots/yanfield-in-dsh.gif)
+[![易书在 DeepSeek Harness 中的操作演示：从宿主侧栏进入书架，切换章纲与档案，预览 AI 上下文并审阅正文改动](docs/screenshots/yanfield-in-dsh.gif)](docs/screenshots/yanfield-in-dsh.gif)
 
 约 24 秒。画面来自 DSH 中的隔离示例作品，审阅环节使用预置的示例改动。
 
@@ -29,9 +29,9 @@
 
 ## 这个插件做什么
 
-砚田是一个 **DeepSeek Harness 插件**，不是独立应用：安装后 Harness 左侧导航会出现「砚田」，点开就是一个跑在面板里的长篇写作台。
+易书是一个 **DeepSeek Harness 插件**，不是独立应用：安装后 Harness 左侧导航会出现「易书」，点开就是一个跑在面板里的长篇写作台。
 
-界面跟随 DSH 的语言设置（设置 → 通用 → 语言）：DSH 用英文时，侧栏显示 **Yanfield**，工作台、AI 面板与设置页也全部切换为英文；中文界面保持原样。书稿内容不会被翻译，AI 用你写作的语言回复。
+界面跟随 DSH 的语言设置（设置 → 通用 → 语言）：DSH 用英文时，侧栏显示 **Yishu**，工作台、AI 面板与设置页也全部切换为英文；中文界面保持原样。书稿内容不会被翻译，AI 用你写作的语言回复。
 
 - **写作台**：作品 / 卷 / 章三级结构，三栏布局（目录 · 正文 · AI），自动保存、字数统计、专注模式、排版可调、宣纸 / 夜航双主题。
 - **资料随写随查**：章纲、设定、角色、伏笔、故事档案都在左栏，浮窗就地编辑，不离开正文。
@@ -56,14 +56,14 @@ dsh plugin --profile desktop add dsh-yanfield
 
 确认装好：
 
-1. 左侧导航出现「砚田」；
-2. 打开 `砚田 → 设置 → 关于`，核对版本和构建时间。构建时间是产物生成时间。
+1. 左侧导航出现「易书」；
+2. 打开 `易书 → 设置 → 关于`，核对版本和构建时间。构建时间是产物生成时间。
 
 更新时用同一个 profile 执行 `dsh plugin --profile <profile> add dsh-yanfield@latest`，然后重启 Harness。回退可把 `@latest` 换成目标版本，例如 `@0.1.1`。之前用 GitHub 地址安装的用户也可以用这个命令切到 npm。
 
 ## 第一次使用
 
-1. 点左侧「砚田」，在书架页 **新建作品**（书名、类型、封面底色、一句话简介）。
+1. 点左侧「易书」，在书架页 **新建作品**（书名、类型、封面底色、一句话简介）。
 2. 进入作品后点 **写作**，就来到三栏写作台：左栏目录 / 章纲 / 设定 / 档案，中间正文，右侧 AI 助手。
 3. 右侧输入框直接说需求即可，例如「把第一段改得更有画面感，只改第一段」「为下一章写一份章纲」「给周晚建一张角色卡」。
 4. AI 提出的正文改动会在正文区打开审阅：逐段「保留 / 还原」，点「确认审阅结果」后只写入保留的段落；资料改动在任务卡里逐项确认。
@@ -77,7 +77,7 @@ dsh plugin --profile desktop add dsh-yanfield
 | DSH 自定义模型 | 在 DSH 的「设置 → 模型」中配置 API | 可接入 LM Studio、vLLM 或 llama.cpp |
 | 离线演示 | 不需要 | 只有模板文本，用于试用界面，不能真正改稿 |
 
-在砚田的「模型服务」或写作助手中直接选择模型。模型按 DSH 路由分组。
+在易书的「模型服务」或写作助手中直接选择模型。模型按 DSH 路由分组。
 
 ## 功能
 
@@ -134,16 +134,16 @@ dsh plugin --profile desktop add dsh-yanfield
 - 书稿默认在 `$DSH_HOME/yanfield/yanfield.db`（含 `-wal` / `-shm` 附属文件）。`设置 → 数据` 会显示实际路径并能一键打开所在文件夹。
 - 用环境变量 `YANFIELD_DB_PATH` 可指定数据库文件。若 profile 的 `cordis.patch.yml` 配置了插件的 `dataDir`，优先使用该目录里的 `yanfield.db`。
 - 在 **设置 → 数据 → 导出备份** 下载 `.yanfield` 文件。可以选择作品，备份正文、设定、资料和 AI 历史，也可以整库备份，额外带走全局设置、预设、模型服务配置和统计。
-- 在 **导入备份** 预览文件并导入作品副本。只有整库备份可用来 **恢复整库**，恢复前砚田会在数据目录保存一份 `yanfield-before-restore-*.db`。需要回退时，退出 Harness，再用该快照替换当前数据库文件，并移走当前库的同名 `-wal` 和 `-shm` 文件。
-- 整库导出默认省略模型服务 API Key。请勾选 **加密备份并包含模型服务 API Key** 来迁移砚田保存的密钥。Harness 管理的账号与凭据需要在目标环境分别配置。
+- 在 **导入备份** 预览文件并导入作品副本。只有整库备份可用来 **恢复整库**，恢复前易书会在数据目录保存一份 `yanfield-before-restore-*.db`。需要回退时，退出 Harness，再用该快照替换当前数据库文件，并移走当前库的同名 `-wal` 和 `-shm` 文件。
+- 整库导出默认省略模型服务 API Key。请勾选 **加密备份并包含模型服务 API Key** 来迁移易书保存的密钥。Harness 管理的账号与凭据需要在目标环境分别配置。
 - MCP 配置只备份可移植 manifest；恢复后服务器保持关闭且未信任，工具白名单会清空，不会自动启动外部命令。
-- 数据库结构升级前，砚田会在同一目录创建整库快照。备份失败时会停止升级。升级成功后保留最近三份自动升级备份。
+- 数据库结构升级前，易书会在同一目录创建整库快照。备份失败时会停止升级。升级成功后保留最近三份自动升级备份。
 - 卸载插件不会删除书稿；数据库仍在上面那个路径里。
 
 ## 排障
 
 <details>
-<summary>左侧没有「砚田」</summary>
+<summary>左侧没有「易书」</summary>
 
 先确认是完全退出 Harness 后重开的（不是刷新页面），再看 `设置 → 插件` 里 `dsh-yanfield` 是否已启用、版本是否为刚装的那次。
 </details>
@@ -151,7 +151,7 @@ dsh plugin --profile desktop add dsh-yanfield
 <details>
 <summary>发消息报 no API key / 模型不可用</summary>
 
-当前选的是「DeepSeek 官方 API Key」路由下的模型，但还没有填 Key。在砚田选择「DeepSeek 账号登录」分组下的模型，或在 DSH 的「设置 → 模型」填写 API Key。
+当前选的是「DeepSeek 官方 API Key」路由下的模型，但还没有填 Key。在易书选择「DeepSeek 账号登录」分组下的模型，或在 DSH 的「设置 → 模型」填写 API Key。
 </details>
 
 <details>

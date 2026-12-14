@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { listAdhocModels, listProfileModels } from "@/lib/ai/providers/router";
+import { listAdhocModelCatalog, listProfileModelCatalog } from "@/lib/ai/providers/router";
 import { ProviderGatewayError } from "@/lib/ai/providers/security";
 
 export const runtime = "nodejs";
@@ -30,8 +30,10 @@ const bodySchema = z.union([
 export async function POST(request: Request) {
   try {
     const body = bodySchema.parse(await request.json());
+    // 显式契约：source=live 才是「在线拉取成功」；fallback 时 models 恒为空并带脱敏原因，
+    // 前端据此如实提示，绝不把预设列表伪装成在线结果。
     if ("protocol" in body) {
-      const models = await listAdhocModels(
+      const catalog = await listAdhocModelCatalog(
         {
           protocol: body.protocol,
           baseUrl: body.baseUrl,
@@ -41,10 +43,10 @@ export async function POST(request: Request) {
         },
         request.signal,
       );
-      return NextResponse.json({ profileId: body.profileId ?? null, models });
+      return NextResponse.json({ profileId: body.profileId ?? null, ...catalog });
     }
-    const models = await listProfileModels(body.profileId, request.signal);
-    return NextResponse.json({ profileId: body.profileId, models });
+    const catalog = await listProfileModelCatalog(body.profileId, request.signal);
+    return NextResponse.json({ profileId: body.profileId, ...catalog });
   } catch (error) {
     if (error instanceof ProviderGatewayError) {
       return NextResponse.json(

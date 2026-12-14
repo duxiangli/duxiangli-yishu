@@ -225,7 +225,8 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      {/* 窄屏隐藏这层重复的「模型服务」大标题与长介绍，面板自带唯一标题 */}
+      <div className="hidden flex-wrap items-start justify-between gap-3 md:flex">
         <div className="min-w-0">
           <h2 className="font-serif text-lg text-ink">{tr("模型服务")}</h2>
           <p className="mt-1 max-w-[62ch] text-[12px] leading-6 text-ink-3">
@@ -305,7 +306,7 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
               <Cpu className="size-4 text-accent" />
               <span>{tr("模型服务")}</span>
             </div>
-            <p className="mt-0.5 text-[11px] text-ink-3">
+            <p className="mt-0.5 hidden text-[11px] text-ink-3 md:block">
               {tr("多平台协议网关（5 协议）与历史服务记录统一列表管理，支持开关、编辑、删除与密钥掩码。")}
             </p>
           </div>
@@ -448,7 +449,8 @@ export function ProvidersSection({ settings, update }: ProvidersSectionProps) {
           </div>
         )}
 
-        <details className="border-t border-line pt-2.5 text-[11px] text-ink-3">
+        {/* 桌面专属的环境变量折叠项：窄屏隐藏 */}
+        <details className="hidden border-t border-line pt-2.5 text-[11px] text-ink-3 md:block">
           <summary className="cursor-pointer">{tr("环境变量配置")}</summary>
           <p className="mt-1">{tr("历史 DeepSeek 渠道仍兼容启动环境变量 DEEPSEEK_API_KEY；新档位请在上方统一新增弹窗中填写密钥。")}</p>
         </details>

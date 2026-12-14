@@ -1,5 +1,5 @@
 /**
- * 砚田安卓独立 App 入口（Capacitor 壳）。
+ * 易书安卓独立 App 入口（Capacitor 壳）。
  *
  * 与 standalone/main.tsx 同一套挂载方式（shadow root + CSS + portal + 主题根），
  * 业务代码完全复用主仓 React 前端；这里只多做三件事：
@@ -71,7 +71,7 @@ function MobileDesk() {
         </ToastProvider>,
       )
     } catch (error) {
-      mount.textContent = error instanceof Error ? error.message : "砚田界面没有挂上"
+      mount.textContent = error instanceof Error ? error.message : "易书界面没有挂上"
     }
     return () => {
       media.removeEventListener("change", syncTheme)

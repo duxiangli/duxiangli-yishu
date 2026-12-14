@@ -82,8 +82,8 @@ export function AboutSection() {
       <div>
         <h2 className="font-serif text-lg text-ink">{tr("关于")}</h2>
         <p className="mt-1 text-[12px] leading-6 text-ink-3">{isStandaloneApp()
-          ? tr("砚田是本地运行的长篇写作台。书稿留在本机，模型用你配置的 DeepSeek 或本地推理服务。")
-          : tr("砚田是 DeepSeek Harness 里的写作台。书稿留在本机，模型用当前 profile 里已经配好的服务。")}</p>
+          ? tr("易书是本地运行的长篇写作台。书稿留在本机，模型用你配置的 DeepSeek 或本地推理服务。")
+          : tr("易书是 DeepSeek Harness 里的写作台。书稿留在本机，模型用当前 profile 里已经配好的服务。")}</p>
         {isStandaloneApp() ? (
           <p className="mt-1 text-[11.5px] leading-6 text-ink-3">
             {tr("默认零后台外联；仅在你主动使用云端模型、手动检查更新或打开外部链接时发起网络请求。")}
@@ -95,7 +95,7 @@ export function AboutSection() {
         <div className="flex flex-wrap items-center gap-2">
           <InkstoneMark className="size-9" />
           <div>
-            <p className="font-serif text-[15px] text-ink">{tr("砚田 Yanfield")}</p>
+            <p className="font-serif text-[15px] text-ink">{tr("易书 Yishu")}</p>
             <p className="font-mono text-[10.5px] text-ink-3">{VERSION} · {tr("不可商用")}</p>
           </div>
           <Badge tone="jade">{tr("源码公开")}</Badge>
@@ -206,7 +206,7 @@ export function AboutSection() {
           ))}
         </ul>
         <p className="mt-3 border-t border-line pt-2.5 text-[11px] text-ink-3">
-          {tr("若砚田帮你把一本书写完，欢迎回仓库点一颗星，或提交你改好的提示词。")}
+          {tr("若易书帮你把一本书写完，欢迎回仓库点一颗星，或提交你改好的提示词。")}
         </p>
       </Card>
     </div>

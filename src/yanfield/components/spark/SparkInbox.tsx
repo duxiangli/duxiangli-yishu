@@ -90,7 +90,7 @@ export function SparkInbox({ open, onClose, novelId, chapterId }: { open: boolea
     }>
       <div className="space-y-4">
         <Card className="p-3">
-          <Textarea value={text} onChange={(event) => setText(event.target.value)} rows={4} maxLength={20000} placeholder={tr("写下一句灵感、一个场景，或还没想好的对话…")} />
+          <Textarea className="yf-spark-input" value={text} onChange={(event) => setText(event.target.value)} rows={4} maxLength={20000} placeholder={tr("写下一句灵感、一个场景，或还没想好的对话…")} />
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <Button variant={speech.listening ? "danger" : "secondary"} size="sm" icon={speech.listening ? <MicOff className="size-3.5" /> : <Mic className="size-3.5" />} disabled={!speech.supported} onClick={speech.listening ? speech.stop : startVoice}>
               {speech.listening ? tr("停止口述") : tr("口述灵感")}
@@ -98,7 +98,7 @@ export function SparkInbox({ open, onClose, novelId, chapterId }: { open: boolea
             {editingId ? <Button variant="ghost" size="sm" onClick={() => { setEditingId(null); setText("") }}>{tr("取消编辑")}</Button> : null}
             {speech.error ? <span className="text-[10.5px] text-danger">{speech.error}</span> : null}
             {!speech.supported ? <span className="text-[10.5px] text-ink-3">{tr("当前环境不支持口述识别，可直接输入文字。")}</span> : null}
-            {speech.supported ? <span className="w-full text-[10px] text-ink-3">{tr("口述识别可能使用浏览器或系统提供的在线服务；仅在点击口述后启用，不会自动发送给 AI。")}</span> : null}
+            {speech.supported ? <span className="text-[10px] text-ink-4">{tr("口述仅在你点击后启用，不会自动发给 AI。")}</span> : null}
           </div>
         </Card>
 

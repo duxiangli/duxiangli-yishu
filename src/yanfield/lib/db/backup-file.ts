@@ -88,7 +88,7 @@ export function decodeBackup(file: Buffer, password: string): { value: unknown; 
   } else {
     if (file.length < plainHeader.length && plainHeader.subarray(0, file.length).equals(file)) throw truncatedBackup()
     if (!file.subarray(0, plainHeader.length).equals(plainHeader)) {
-      throw new ApiError("无法识别此备份格式，请确认文件由兼容版本的砚田导出", 400, {
+      throw new ApiError("无法识别此备份格式，请确认文件由兼容版本的易书导出", 400, {
         code: "BACKUP_INVALID",
         errors: [{ code: "BACKUP_CORRUPT_JSON", path: "$", message: "backup format is not recognized" }],
       })
@@ -150,7 +150,7 @@ export async function decodeBackupAsync(file: Buffer, password: string): Promise
   } else {
     if (file.length < plainHeader.length && plainHeader.subarray(0, file.length).equals(file)) throw truncatedBackup()
     if (!file.subarray(0, plainHeader.length).equals(plainHeader)) {
-      throw new ApiError("无法识别此备份格式，请确认文件由兼容版本的砚田导出", 400, {
+      throw new ApiError("无法识别此备份格式，请确认文件由兼容版本的易书导出", 400, {
         code: "BACKUP_INVALID",
         errors: [{ code: "BACKUP_CORRUPT_JSON", path: "$", message: "backup format is not recognized" }],
       })

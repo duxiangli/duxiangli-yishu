@@ -51,7 +51,7 @@ export async function scanPairingCode(options: ScanOptions = {}): Promise<string
   const stream = await navigator.mediaDevices
     .getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false })
     .catch(() => {
-      throw new Error("无法打开摄像头，请在系统设置里给砚田授予相机权限后重试。");
+      throw new Error("无法打开摄像头，请在系统设置里给易书授予相机权限后重试。");
     });
   const video = document.createElement("video");
   video.setAttribute("playsinline", "true");

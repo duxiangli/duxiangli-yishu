@@ -905,6 +905,8 @@ export const ai: Record<string, TranslateValue> = {
   "继续补全": "Continue",
   "还没有可用的 AI 模型，去设置添加模型档位或启用离线演示": "No AI model available. Add a model profile in Settings or enable offline demo",
   "还没有可用的 AI 模型，发送会失败；请到「设置 → 模型服务」添加并启用模型档位，或启用离线演示模式。": "No AI model available; sending will fail. Add and enable a model profile under Settings → Model Services, or enable offline demo mode.",
+  "暂未配置 AI 模型，去设置添加": "No AI model yet. Add one in Settings.",
+  "选模型": "Pick model",
   "当前回复仅 {replyWords} 字，远少于整章正文（{chapterWords} 字）；直接整章对照会把未改段落标为删除。请先选中目标段落再对照，或点「插入光标处」。": "This reply ({replyWords} words) is much shorter than the full chapter ({chapterWords} words). Select the target passage in the editor before comparing, or use \"Insert at cursor\".",
   "退出提案面板": "Close proposals panel",
   "退出": "Close",

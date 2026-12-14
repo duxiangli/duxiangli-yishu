@@ -93,6 +93,10 @@ export const MultiProviderGatewayCard = React.forwardRef<GatewayCardHandle, { em
   const [formModels, setFormModels] = React.useState<ProviderModelInfo[]>([]);
   const [formModelsLoading, setFormModelsLoading] = React.useState(false);
   const [formModelsError, setFormModelsError] = React.useState<string | null>(null);
+  /** live=上游实时拉取；fallback=上游不可用/不支持枚举，此时列表只是内置参考。 */
+  const [formModelsSource, setFormModelsSource] = React.useState<"live" | "fallback" | null>(null);
+  const [formModelsUpstream, setFormModelsUpstream] = React.useState<{ status?: number; reason?: string } | null>(null);
+  const [formModelFilter, setFormModelFilter] = React.useState("");
   const formFetchSeqRef = React.useRef(0);
   const [contextWindow, setContextWindow] = React.useState(128000);
   const [maxOutputTokens, setMaxOutputTokens] = React.useState(8192);
@@ -240,16 +244,24 @@ export const MultiProviderGatewayCard = React.forwardRef<GatewayCardHandle, { em
       setFormModelsLoading(true);
       setFormModelsError(null);
       try {
-        const res = await apiPost<{ models: ProviderModelInfo[] }>("/api/ai/providers/models", {
+        const res = await apiPost<{
+          models: ProviderModelInfo[];
+          source?: "live" | "fallback";
+          upstream?: { status?: number; reason?: string };
+        }>("/api/ai/providers/models", {
           protocol,
           baseUrl: trimmedUrl,
+          // 表单里尚未保存的 Key 必须原样透传，否则会因缺 Key 被上游 401 而误判为「不可枚举」
           ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
           ...(editingId && !clearApiKey ? { profileId: editingId } : {}),
           allowLocalhost: protocol === "ollama" ? true : allowLocalhost,
         });
         if (formFetchSeqRef.current !== seq) return;
         const list = Array.isArray(res.models) ? res.models : [];
+        const isFallback = res.source === "fallback";
         setFormModels(list);
+        setFormModelsSource(res.source ?? (list.length > 0 ? "live" : "fallback"));
+        setFormModelsUpstream(res.upstream ?? null);
         if (list.length > 0 && (!model.trim() || !list.some((m) => m.id === model.trim()))) {
           // 保留用户手工已填的自定义模型，仅在为空或仍为占位值时自动选第一个
           if (!model.trim() || model === "custom-model") {
@@ -258,19 +270,40 @@ export const MultiProviderGatewayCard = React.forwardRef<GatewayCardHandle, { em
           }
         }
         if (!silent) {
-          toast({
-            title: tr("已获取模型列表"),
-            description: `${list.length}`,
-            tone: "success",
-          });
+          if (isFallback || list.length === 0) {
+            // 绝不把回退/空结果说成「已拉取 N 个在线模型」
+            toast({
+              title: tr("在线拉取未成功"),
+              description: tr("该套餐接口未返回模型列表（{status}）：{reason}。以下为内置参考模型，请直接输入最新模型 ID 加入。", {
+                status: res.upstream?.status ?? "—",
+                reason: res.upstream?.reason ?? tr("上游未返回模型列表"),
+              }),
+              tone: "error",
+            });
+          } else {
+            toast({
+              title: tr("已获取在线模型列表"),
+              description: `${list.length}`,
+              tone: "success",
+            });
+          }
+        } else if (isFallback || list.length === 0) {
+          setFormModelsError(
+            tr("在线拉取未成功（{status}）：{reason}", {
+              status: res.upstream?.status ?? "—",
+              reason: res.upstream?.reason ?? tr("上游未返回模型列表"),
+            }),
+          );
         }
       } catch (error) {
         if (formFetchSeqRef.current !== seq) return;
         const msg = error instanceof Error ? error.message : String(error);
+        setFormModelsSource("fallback");
+        setFormModelsUpstream({ reason: msg });
         setFormModelsError(msg);
         if (!silent) {
           toast({
-            title: tr("获取模型列表失败"),
+            title: tr("在线拉取未成功"),
             description: msg,
             tone: "error",
           });
@@ -419,12 +452,20 @@ export const MultiProviderGatewayCard = React.forwardRef<GatewayCardHandle, { em
     if (loadingModelsId) return;
     setLoadingModelsId(profileId);
     try {
-      const res = await apiPost<{ models: ProviderModelInfo[] }>("/api/ai/providers/models", { profileId });
-      setDiscoveredModels((prev) => ({ ...prev, [profileId]: res.models ?? [] }));
+      const res = await apiPost<{
+        models: ProviderModelInfo[];
+        source?: "live" | "fallback";
+        upstream?: { status?: number; reason?: string };
+      }>("/api/ai/providers/models", { profileId });
+      const list = res.models ?? [];
+      setDiscoveredModels((prev) => ({ ...prev, [profileId]: list }));
+      const isFallback = res.source === "fallback";
       toast({
-        title: tr("已获取模型列表"),
-        description: `${res.models?.length ?? 0}`,
-        tone: "success",
+        title: isFallback ? tr("在线拉取未成功") : tr("已获取在线模型列表"),
+        description: isFallback
+          ? tr("在线拉取未成功（{status}）：{reason}", { status: res.upstream?.status ?? "—", reason: res.upstream?.reason ?? tr("上游未返回模型列表") })
+          : `${list.length}`,
+        tone: isFallback ? "error" : "success",
       });
     } catch (error) {
       toast({
@@ -514,6 +555,21 @@ export const MultiProviderGatewayCard = React.forwardRef<GatewayCardHandle, { em
     return curated.map((id) => ({ id, label: id }));
   }, [activeEndpoint, activePreset, formModels]);
 
+  /** 只有「上游实时返回且非空」才允许声称在线拉取成功。 */
+  const formModelsOnline = formModelsSource === "live" && formModels.length > 0;
+  const visibleModelOptions = React.useMemo<ProviderModelInfo[]>(() => {
+    const q = formModelFilter.trim().toLowerCase();
+    if (!q) return modelDropdownOptions;
+    return modelDropdownOptions.filter((m) => m.id.toLowerCase().includes(q) || (m.label ?? "").toLowerCase().includes(q));
+  }, [modelDropdownOptions, formModelFilter]);
+
+  // 切换预设/接口版本时清掉旧的在线结果标记，避免把上一家的列表当成这一家的
+  React.useEffect(() => {
+    setFormModelsSource(null);
+    setFormModelsUpstream(null);
+    setFormModelFilter("");
+  }, [presetId, endpointId]);
+
   const content = (
     <>
       {/* 新增 / 编辑表单 */}
@@ -556,12 +612,12 @@ export const MultiProviderGatewayCard = React.forwardRef<GatewayCardHandle, { em
               >
                 {activePreset.endpoints.map((ep) => (
                   <option key={ep.id} value={ep.id}>
-                    {ep.label}
+                    {tr(ep.label)}
                   </option>
                 ))}
               </select>
               {activeEndpoint?.note ? (
-                <p className="text-[10.5px] text-ink-3">{activeEndpoint.note}</p>
+                <p className="text-[10.5px] text-ink-3">{tr(activeEndpoint.note)}</p>
               ) : null}
             </div>
           ) : null}
@@ -614,6 +670,15 @@ export const MultiProviderGatewayCard = React.forwardRef<GatewayCardHandle, { em
                   <span>{formModelsLoading ? tr("拉取中…") : tr("拉取最新模型")}</span>
                 </button>
               </div>
+              {modelDropdownOptions.length > 8 ? (
+                <input
+                  type="text"
+                  value={formModelFilter}
+                  onChange={(e) => setFormModelFilter(e.target.value)}
+                  placeholder={tr("在 {count} 个模型中快速过滤…", { count: modelDropdownOptions.length })}
+                  className="w-full rounded border border-line bg-surface px-2 py-1 text-[11px] text-ink"
+                />
+              ) : null}
               {modelDropdownOptions.length > 0 ? (
                 <select
                   aria-label={tr("选择可用模型")}
@@ -628,16 +693,24 @@ export const MultiProviderGatewayCard = React.forwardRef<GatewayCardHandle, { em
                   className="w-full rounded border border-line bg-surface px-2 py-1 font-mono text-[11px] text-ink"
                 >
                   <option value="">
-                    {formModels.length > 0
+                    {formModelsOnline
                       ? tr("已拉取 {count} 个在线模型，点击加入并选用…", { count: formModels.length })
-                      : tr("预设推荐模型（填 API Key 后自动拉取最新列表）")}
+                      : tr("内置参考模型（在线拉取未成功，请直接输入最新模型 ID）")}
                   </option>
-                  {modelDropdownOptions.map((m) => (
+                  {visibleModelOptions.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.label && m.label !== m.id ? m.label : m.id}
                     </option>
                   ))}
                 </select>
+              ) : null}
+              {formModelsSource === "fallback" ? (
+                <p className="text-[10.5px] leading-relaxed text-danger">
+                  {tr("在线拉取未成功（{status}）：{reason}。该套餐接口可能不支持自动枚举，以下为内置参考模型，请直接输入最新模型 ID 加入。", {
+                    status: formModelsUpstream?.status ?? "—",
+                    reason: formModelsUpstream?.reason ?? tr("上游未返回模型列表"),
+                  })}
+                </p>
               ) : null}
               <div className="flex items-center gap-1.5">
                 <input

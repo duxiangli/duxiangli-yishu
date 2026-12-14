@@ -12,10 +12,13 @@ import { GITHUB_URL } from "@/components/landing/constants";
 import {
   ChevronLeft,
   CodeXml,
+  Ellipsis,
   LayoutDashboard,
   Library,
   Moon,
   PenLine,
+  Plus,
+  Search,
   Settings,
   Sparkles,
   Sun,
@@ -25,7 +28,7 @@ import { useApi } from "@/lib/client/api";
 import type { Novel } from "@/lib/types";
 import { applyTheme, getStoredTheme, resolveTheme, type ThemeMode } from "@/lib/ui/theme";
 import { InkstoneMark } from "@/components/brand/InkstoneMark";
-import { IconButton, Tooltip } from "@/components/ui/kit";
+import { Dropdown, IconButton, Tooltip } from "@/components/ui/kit";
 import { useT } from "@/lib/i18n";
 import { LinkPendingIcon } from "@/components/ui/LinkPendingIcon";
 import { openSparkInbox } from "@/components/spark/open";
@@ -89,6 +92,13 @@ export function AppShell({
     window.dispatchEvent(new CustomEvent("yanfield:open-settings"));
   };
 
+  // 窄屏顶栏的工作台动作经由事件交给书架页处理，避免外壳耦合页面状态。
+  const onLibrary = pathname === "/" || pathname === "/library";
+  const runLibraryAction = (action: "search" | "create" | "import" | "demo") => () => {
+    if (typeof window === "undefined") return;
+    window.dispatchEvent(new CustomEvent("yanfield:library-action", { detail: action }));
+  };
+
   return (
     <div className={cn("flex bg-paper text-ink", flush ? "h-dvh overflow-hidden" : "min-h-dvh")}>
       {/* 左侧极简导航 */}
@@ -99,7 +109,7 @@ export function AppShell({
         )}
         aria-label={tr("主导航")}
       >
-        <Link href="/" aria-label={tr("砚田首页")} className="mb-5 flex size-9 items-center justify-center rounded-md transition-transform duration-200 hover:scale-105">
+        <Link href="/" aria-label={tr("易书首页")} className="mb-5 flex size-9 items-center justify-center rounded-md transition-transform duration-200 hover:scale-105">
           <InkstoneMark className="size-9" />
         </Link>
 
@@ -160,18 +170,20 @@ export function AppShell({
       >
         <Link href="/" className="flex items-center gap-2">
           <InkstoneMark className="size-6" />
-          <span className="font-serif text-[15px] font-semibold">{tr("砚田")}</span>
+          <span className="font-serif text-[15px] font-semibold">{tr("易书")}</span>
         </Link>
-        <div className="flex items-center gap-1">
-          <IconButton label={tr("闪念收件箱")} onClick={() => openSparkInbox({ novelId })}>
-            <Sparkles className="size-4" />
-          </IconButton>
-          <IconButton label={resolved === "dark" ? tr("宣纸主题") : tr("夜航主题")} onClick={toggleTheme}>
-            {resolved === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
-          </IconButton>
-          <Link href="/library" aria-label={tr("书架")} className="flex size-8 items-center justify-center rounded-md text-ink-2 hover:bg-surface-2">
-            <Library className="size-4" />
-          </Link>
+        {/* 窄屏顶栏只保留：品牌 + 当前页高频动作 + 设置；闪念/主题/导入收进 ⋯，避免叠罗汉 */}
+        <div className="flex shrink-0 items-center gap-1">
+          {onLibrary ? (
+            <>
+              <IconButton label={tr("搜索作品")} onClick={runLibraryAction("search")}>
+                <Search className="size-4" />
+              </IconButton>
+              <IconButton label={tr("新建作品")} onClick={runLibraryAction("create")}>
+                <Plus className="size-4" />
+              </IconButton>
+            </>
+          ) : null}
           <button
             type="button"
             aria-label={tr("设置")}
@@ -180,6 +192,29 @@ export function AppShell({
           >
             <Settings className="size-4" />
           </button>
+          <Dropdown
+            width={196}
+            trigger={
+              <IconButton label={tr("更多")}>
+                <Ellipsis className="size-4" />
+              </IconButton>
+            }
+            items={[
+              ...(onLibrary
+                ? [
+                    { label: tr("导入书稿"), icon: <PenLine className="size-3.5" />, onSelect: runLibraryAction("import") },
+                    { label: tr("示例作品"), icon: <Sparkles className="size-3.5" />, onSelect: runLibraryAction("demo") },
+                    { separator: true as const },
+                  ]
+                : [{ label: tr("书架"), icon: <Library className="size-3.5" />, onSelect: () => { window.location.href = "/library"; } }, { separator: true as const }]),
+              { label: tr("闪念收件箱"), icon: <Sparkles className="size-3.5" />, onSelect: () => openSparkInbox({ novelId }) },
+              {
+                label: resolved === "dark" ? tr("切换到宣纸主题") : tr("切换到夜航主题"),
+                icon: resolved === "dark" ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />,
+                onSelect: toggleTheme,
+              },
+            ]}
+          />
         </div>
       </div>
 
@@ -214,7 +249,8 @@ export function AppShell({
                 </Link>
               </div>
             </div>
-            <div className="scroll-thin flex items-center gap-0.5 overflow-x-auto px-2 md:px-4">
+            {/* 窄屏隐藏作品 Tab 条：titlebar 已是单行「← + 书名 + 继续写作」，快捷入口在页内 */}
+            <div className="scroll-thin hidden items-center gap-0.5 overflow-x-auto px-2 md:flex md:px-4">
               {novelTabs(novelId).map((tab) => {
                 const isActive = active === tab.key;
                 return (

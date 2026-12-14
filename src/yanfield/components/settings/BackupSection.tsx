@@ -234,7 +234,7 @@ export function BackupSection({ novels, saveSettings, refresh }: BackupSectionPr
               onToggle={id => setSelected(current => toggleBook(current, id))} />
           ) : (
             <>
-              <p className="text-[12px] leading-6 text-ink-2">{tr("包含所有作品、砚田设置、预设、模型服务配置和写作统计。")}</p>
+              <p className="text-[12px] leading-6 text-ink-2">{tr("包含所有作品、易书设置、预设、模型服务配置和写作统计。")}</p>
               <label className="flex items-start gap-2 text-[13px] text-ink">
                 <input type="checkbox" checked={includeKeys} disabled={busy} className="mt-0.5 accent-accent"
                   onChange={event => { setIncludeKeys(event.target.checked); setPassword("") }} />
@@ -267,7 +267,7 @@ export function BackupSection({ novels, saveSettings, refresh }: BackupSectionPr
         </div>
       }>
         <div className="space-y-3">
-          <input ref={fileInput} hidden type="file" accept={BACKUP_EXTENSION} aria-label={tr("砚田备份文件")} disabled={busy}
+          <input ref={fileInput} hidden type="file" accept={BACKUP_EXTENSION} aria-label={tr("易书备份文件")} disabled={busy}
             onChange={event => {
               setFile(event.target.files?.[0] ?? null)
               setPreview(null)
@@ -348,7 +348,7 @@ export function BackupSection({ novels, saveSettings, refresh }: BackupSectionPr
       <ConfirmDialog open={confirmRestore} loading={busy} danger title={tr("恢复整库")}
         confirmText={tr("替换并恢复")} onConfirm={() => importFile("restore")}
         onClose={() => { if (!inFlight.current) setConfirmRestore(false) }}
-        description={tr("当前书架的 {count} 部作品和砚田设置将被替换。砚田会先将当前数据库备份到数据目录。", { count: preview?.localBooks ?? 0 })} />
+        description={tr("当前书架的 {count} 部作品和易书设置将被替换。易书会先将当前数据库备份到数据目录。", { count: preview?.localBooks ?? 0 })} />
     </Card>
   )
 }

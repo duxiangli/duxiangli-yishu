@@ -26,14 +26,14 @@ function PanelIcon({ size = 16 }: { size?: number }) {
 
 function RightTabTitle() {
   const tr = useT()
-  return <span>{tr("砚田")}</span>
+  return <span>{tr("易书")}</span>
 }
 
 function RightTabBody({ openWorkbench }: { openWorkbench?: () => void }) {
   const tr = useT()
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: 12, font: "inherit" }}>
-      <strong style={{ fontSize: 13 }}>{tr("砚田")}</strong>
+      <strong style={{ fontSize: 13 }}>{tr("易书")}</strong>
       <p style={{ margin: 0, fontSize: 12, lineHeight: 1.5, opacity: 0.75 }}>
         {tr("长篇正文、大纲和资料在这里。AI 改动先给你看，确认后才写入。")}
       </p>
@@ -129,7 +129,7 @@ function Desk() {
       root = createRoot(mount)
       root.render(<YanfieldApp />)
     } catch (error) {
-      mount.textContent = error instanceof Error ? error.message : t("砚田界面没有挂上")
+      mount.textContent = error instanceof Error ? error.message : t("易书界面没有挂上")
     }
     return () => {
       themeObserver.disconnect()
@@ -181,9 +181,9 @@ export function apply(ctx: {
     name: "sidebar.panellist",
     id: "yanfield",
     order: 8,
-    label: () => t("砚田"),
+    label: () => t("易书"),
   }, PanelIcon))
-  // 聊天页头不再放入口：砚田只保留左侧导航栏（sidebar.panellist）一个入口。
+  // 聊天页头不再放入口：易书只保留左侧导航栏（sidebar.panellist）一个入口。
   try {
     if (typeof ctx.inject === "function") {
       const seat = ctx.inject(["sidebarRightTabs", "sidebarRight"], (injected) => {
@@ -195,7 +195,7 @@ export function apply(ctx: {
             kind: "yanfield",
             keepMounted: true,
             priority: "extension",
-            title: () => t("砚田"),
+            title: () => t("易书"),
           })
           if (typeof dispose === "function") cleanups.push(dispose)
         } catch {

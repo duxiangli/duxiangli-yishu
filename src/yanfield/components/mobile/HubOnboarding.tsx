@@ -9,6 +9,7 @@
 import * as React from "react";
 import { Eye, EyeOff, Link2, QrCode, ClipboardPaste } from "lucide-react";
 import { Button } from "@/components/ui/kit";
+import { InkstoneMark } from "@/components/brand/InkstoneMark";
 import { useT } from "@/lib/i18n";
 import { decodePairing } from "@/lib/pairing";
 import { cooldownParts } from "@/lib/auth/session";
@@ -41,8 +42,8 @@ export function HubOnboarding({ notice, onConnected, onChooseLocal }: HubOnboard
 
   const describe = React.useCallback(
     (failure: PreflightFailure): string => {
-      if (failure.code === "unreachable") return tr("无法连接云端砚田，请检查网络后重试");
-      if (failure.code === "not-yanfield") return tr("这个地址不是砚田中枢，请核对后重试");
+      if (failure.code === "unreachable") return tr("无法连接云端易书，请检查网络后重试");
+      if (failure.code === "not-yanfield") return tr("这个地址不是易书中枢，请核对后重试");
       if (failure.code === "invalid-token") return tr("访问令牌不正确，请核对后重试");
       if (failure.code === "locked") {
         const cooldown = cooldownParts(failure.retryAfterMs);
@@ -132,9 +133,10 @@ export function HubOnboarding({ notice, onConnected, onChooseLocal }: HubOnboard
   }, [connectFromPairing, tr]);
 
   const tabs: Array<{ id: Mode; label: string; icon: React.ReactNode }> = [
-    { id: "scan", label: tr("扫码配对"), icon: <QrCode className="size-4" /> },
-    { id: "paste", label: tr("粘贴配对口令"), icon: <ClipboardPaste className="size-4" /> },
-    { id: "manual", label: tr("手动输入"), icon: <Link2 className="size-4" /> },
+    // 三个标签在 320px 宽也要排得下：用最短能懂的词，别让「粘贴配对…」被截断。
+    { id: "scan", label: tr("扫码"), icon: <QrCode className="size-4" /> },
+    { id: "paste", label: tr("粘贴"), icon: <ClipboardPaste className="size-4" /> },
+    { id: "manual", label: tr("手动"), icon: <Link2 className="size-4" /> },
   ];
 
   return (
@@ -148,15 +150,18 @@ export function HubOnboarding({ notice, onConnected, onChooseLocal }: HubOnboard
     >
       <div className="w-full max-w-sm">
         <div className="rounded-2xl border border-line bg-surface p-6 shadow-float">
-          <h1 className="font-serif text-[20px] leading-tight text-ink">{tr("连接云端中枢")}</h1>
+          <div className="flex items-center gap-2">
+            <InkstoneMark className="size-8 shrink-0" />
+            <h1 className="font-serif text-[20px] leading-tight text-ink">{tr("连接云端中枢")}</h1>
+          </div>
           <p className="mt-1 text-[12px] leading-5 text-ink-3">
             {tr("接入云端中枢可多端同步；也可以先在本机离线写作。")}
           </p>
 
           {onChooseLocal ? (
-            <div className="mt-4 rounded-lg border border-line bg-surface-2 px-3 py-2.5">
+            <div className="mt-5">
               <Button variant="secondary" size="md" fullWidth onClick={onChooseLocal}>
-                {tr("先本地离线使用")}
+                {tr("先在手机离线写作")}
               </Button>
               <p className="mt-1.5 text-[11px] leading-4 text-ink-3">
                 {tr("不填中枢也能写：书稿保存在本机，稍后可在设置里绑定云端中枢同步。")}
@@ -195,13 +200,16 @@ export function HubOnboarding({ notice, onConnected, onChooseLocal }: HubOnboard
               <p className="text-[12px] leading-5 text-ink-3">
                 {tr("把桌面端「云端中枢」设置里的配对二维码放进取景框中央。")}
               </p>
-              <div
-                ref={previewRef}
-                data-testid="scan-preview"
-                className={`mt-3 aspect-square w-full overflow-hidden rounded-lg border border-line ${
-                  scanning ? "bg-black" : "bg-surface-2"
-                }`}
-              />
+              {/* 取景框只在真正扫码时出现，未点「开始扫码」前不留一块巨大的空白占位 */}
+              {scanning ? (
+                <div
+                  ref={previewRef}
+                  data-testid="scan-preview"
+                  className="mt-3 aspect-square w-full overflow-hidden rounded-lg border border-line bg-black"
+                />
+              ) : (
+                <div ref={previewRef} data-testid="scan-preview" className="hidden" />
+              )}
               <Button
                 variant="primary"
                 size="lg"

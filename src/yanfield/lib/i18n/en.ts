@@ -1,5 +1,5 @@
 /**
- * English dictionary for the Yanfield workbench.
+ * English dictionary for the Yishu workbench.
  *
  * Keys are the Chinese source strings written at the call site, so a missing
  * translation falls back to Chinese instead of showing a raw key. Entries are

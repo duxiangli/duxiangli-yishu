@@ -93,5 +93,15 @@ await esbuild.build({
 await copyFile(path.join(mobileRoot, "index.html"), path.join(outDir, "index.html"))
 await copyFile(path.join(mobileRoot, "theme-init.js"), path.join(outDir, "theme-init.js"))
 await copyFile(path.join(root, "icon.svg"), path.join(outDir, "icon.svg"))
+for (const asset of [
+  "favicon.ico",
+  "favicon.png",
+  "apple-touch-icon.png",
+  "icon-192.png",
+  "icon-512.png",
+  "manifest.webmanifest",
+]) {
+  await copyFile(path.join(root, "assets", "brand", asset), path.join(outDir, asset))
+}
 await assertOfflineArtifacts(outDir, mobileRoot)
 console.log("[yanfield-mobile] built mobile/www (app.js + index.html; offline resource gate ok)")

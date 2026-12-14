@@ -17,6 +17,7 @@ import type { ImportPreviewChapter, ImportPreviewResult } from "@/lib/import/typ
 import { MAX_IMPORT_APPLY_TEXT, MAX_IMPORT_FILE } from "@/lib/import/limits";
 import type { Novel, Volume } from "@/lib/types";
 import { countWords, formatWords } from "@/lib/ui/cn";
+import { useMediaQuery } from "@/lib/ui/hooks";
 import { useEditorSaveGuard } from "@/lib/editor/navigation";
 import { ZipProjectImportPanel } from "./ZipProjectImportPanel";
 
@@ -103,6 +104,7 @@ export function ImportDialog({
   const [error, setError] = React.useState<string | null>(null);
 
   const [importTab, setImportTab] = React.useState<"manuscript" | "zip_ai">("manuscript");
+  const narrow = useMediaQuery("(max-width: 767px)");
   const [pendingZipFile, setPendingZipFile] = React.useState<File | null>(null);
   const [targetMode, setTargetMode] = React.useState<TargetMode>(defaultTargetMode);
   const [selectedNovelId, setSelectedNovelId] = React.useState("");
@@ -356,7 +358,7 @@ export function ImportDialog({
         <button
           type="button"
           onClick={() => setImportTab("zip_ai")}
-          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${
+          className={`hidden items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors md:inline-flex ${
             importTab === "zip_ai"
               ? "bg-accent/15 text-accent"
               : "text-ink-3 hover:bg-surface-2 hover:text-ink"
@@ -393,7 +395,8 @@ export function ImportDialog({
       <div data-yf-layout="import-dialog" className="min-w-0">
       {!preview && !parsing ? (
         <div
-          className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-line bg-surface-2/40 px-5 py-8 text-center"
+          className="flex cursor-pointer flex-col items-center gap-3 rounded-lg border border-dashed border-line bg-surface-2/40 px-5 py-8 text-center"
+          onClick={() => fileInputRef.current?.click()}
           onDragOver={(event) => event.preventDefault()}
           onDrop={(event) => {
             event.preventDefault();
@@ -405,7 +408,7 @@ export function ImportDialog({
             <FileArchive className="size-5" aria-hidden />
           </span>
           <div>
-            <p className="text-[13px] font-medium text-ink">{tr("拖放文件到这里，或点击选择")}</p>
+            <p className="text-[13px] font-medium text-ink">{narrow ? tr("点击选择文件") : tr("拖放文件到这里，或点击选择")}</p>
             <p className="mt-1 text-[11.5px] leading-5 text-ink-3">
               {tr("支持 .txt / .md / .zip / .gz / .epub / .docx，单文件最大 31MB")}
             </p>

@@ -1,7 +1,11 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
+/* 闪念输入：移动端去掉 PC 拖拽角标，桌面恢复纵向拖拽 */
+.yf-spark-input { resize: none !important; }
+@media (min-width: 768px) { .yf-spark-input { resize: vertical !important; } }
+
 /* ============================================================
-   砚田 Yanfield 设计系统 — 宣纸 / 夜航，强调色为浅蓝
+   易书 Yishu 设计系统 — 宣纸 / 夜航，强调色为浅蓝
    浅色「宣纸」/ 深色「夜航」双主题
    ============================================================ */
 

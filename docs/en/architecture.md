@@ -2,7 +2,7 @@
 
 ## 1. Shape
 
-Yanfield is one package that ships two halves:
+Yishu is one package that ships two halves:
 
 ```
 dsh-yanfield
@@ -22,13 +22,13 @@ Browser entry `client/index.tsx` attaches an open shadow root to the host elemen
 
 | Slot | Content |
 | --- | --- |
-| `main` | the Yanfield panel (key `yanfield`) |
-| `sidebar.panellist` | the **Yanfield** sidebar entry |
+| `main` | the Yishu panel (key `yanfield`) |
+| `sidebar.panellist` | the **Yishu** sidebar entry |
 | `sidebarRightTabs` / `sidebar.right.pane.tab` | right-hand tab |
 
 ## 2. Why Shadow DOM
 
-Harness is itself a Tailwind app with global resets and `@property` rules. Yanfield keeps its whole tree inside a shadow root so the two style worlds do not collide, and so the theme becomes one controllable layer:
+Harness is itself a Tailwind app with global resets and `@property` rules. Yishu keeps its whole tree inside a shadow root so the two style worlds do not collide, and so the theme becomes one controllable layer:
 
 1. every design token is defined on `:host, .yf-app, .yf-portal`;
 2. theming writes `data-theme` onto each root via `setThemeRoots([host, mount, portal])` + `applyTheme`;

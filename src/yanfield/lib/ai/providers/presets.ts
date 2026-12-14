@@ -85,6 +85,15 @@ export const BUILTIN_PROVIDER_PRESETS: readonly ProviderPreset[] = [
         note: "需使用 Token Plan 专属访问凭证",
       },
       {
+        id: "qwen_token_plan_beijing_openai",
+        label: "阿里云百炼 · Token Plan 北京区（OpenAI 兼容）",
+        protocol: "openai_chat",
+        baseUrl: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+        defaultModel: "qwen3.7-max",
+        recommendedModels: ["qwen3.7-max", "qwen3.7-plus", "qwen3.6-flash", "qwen4-max"],
+        note: "需使用 Token Plan 专属访问凭证；与该套餐的 Coding Plan 接口（coding.dashscope）不是同一地址",
+      },
+      {
         id: "qwen_coding_openai",
         label: "阿里云百炼 · Coding Plan 套餐（OpenAI 兼容）",
         protocol: "openai_chat",

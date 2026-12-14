@@ -39,7 +39,7 @@ export function WritingToolsPanel({ open, onClose, novelId, chapterId, chapterTi
   }
 
   return (
-    <Sheet open={open} onClose={onClose} title={tr("写作工具")} width={760} footer={<Button variant="primary" size="sm" onClick={onClose}>{tr("完成")}</Button>}>
+    <Sheet open={open} onClose={onClose} title={tr("写作工具")} width={760} footer={<div className="flex w-full justify-end"><Button variant="primary" size="sm" className="w-full sm:w-auto" onClick={onClose}>{tr("完成")}</Button></div>}>
       <div className="space-y-4">
         <Card className="p-4">
           <div className="flex items-center justify-between gap-2"><h3 className="text-[13px] font-medium text-ink">{tr("氛围与冲刺")}</h3><Badge tone={ambient.running ? "jade" : "default"}>{ambient.running ? clock(ambient.timerSec) : tr("未开始")}</Badge></div>
@@ -71,8 +71,11 @@ export function WritingToolsPanel({ open, onClose, novelId, chapterId, chapterTi
 
         <Card className="flex items-center justify-between gap-3 p-4">
           <div><h3 className="flex items-center gap-1.5 text-[13px] font-medium text-ink"><Sparkles className="size-3.5 text-ink-3" aria-hidden />{tr("闪念收件箱")}</h3><p className="mt-1 text-[11px] text-ink-3">{tr("先收下灵感，之后再整理进正文、章纲或金句库。")}</p></div>
-          <Button variant="secondary" size="sm" onClick={onOpenSpark}>{tr("打开闪念")}</Button>
-          <Button variant="ghost" size="sm" onClick={() => openReferenceWindow({ id: "golden:all", kind: "golden", novelId, title: tr("金句参考") })}>{tr("撕离金句")}</Button>
+          {/* 按钮单独成列并禁止换行：窄屏下「打开闪念 / 撕离金句」不会再被压成两行 */}
+          <div className="flex shrink-0 flex-col gap-1.5 sm:flex-row sm:gap-2">
+            <Button variant="secondary" size="sm" className="whitespace-nowrap" onClick={onOpenSpark}>{tr("打开闪念")}</Button>
+            <Button variant="ghost" size="sm" className="whitespace-nowrap" onClick={() => openReferenceWindow({ id: "golden:all", kind: "golden", novelId, title: tr("金句参考") })}>{tr("撕离金句")}</Button>
+          </div>
         </Card>
       </div>
     </Sheet>

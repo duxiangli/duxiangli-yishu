@@ -4,7 +4,7 @@
  * 云端会话解锁门禁（阶段 3）。
  *
  * - 启动请求 /api/auth/status：authRequired === false 时完全透明直通，不渲染门禁、不弹任何窗；
- * - authRequired && !authenticated 时渲染响应式「解锁云端砚田」页（390px 手机竖屏与桌面宽屏通用）；
+ * - authRequired && !authenticated 时渲染响应式「解锁云端易书」页（390px 手机竖屏与桌面宽屏通用）；
  * - 监听全局 401 事件（见 lib/auth/unauthorized.ts）平滑退回本页，不白屏、不静默卡死；
  * - 解锁成功后换 key 重建子树，让原路由与所有数据重新加载。
  */
@@ -137,7 +137,7 @@ function CloudUnlockGate() {
   const canSubmit = !unreachable && !state.submitting && remaining <= 0;
 
   const statusText = unreachable
-    ? tr("无法连接云端砚田，请检查网络后重试")
+    ? tr("无法连接云端易书，请检查网络后重试")
     : state.failure === "locked" && cooldown
       ? cooldown.unit === "minute"
         ? tr("连续输错次数过多，请在 {minutes} 分钟后再试", { minutes: cooldown.value })
@@ -145,7 +145,7 @@ function CloudUnlockGate() {
       : state.failure === "invalid"
         ? tr("访问令牌不正确，请核对后重试")
         : state.failure === "offline"
-          ? tr("网络不可达，无法连接云端砚田")
+          ? tr("网络不可达，无法连接云端易书")
           : state.failure === "unknown"
             ? tr("解锁失败，请稍后重试")
             : "";
@@ -176,9 +176,9 @@ function CloudUnlockGate() {
               <LockKeyhole className="size-5" />
             </span>
             <div className="min-w-0">
-              <h1 className="font-serif text-[20px] leading-tight text-ink">{tr("解锁云端砚田")}</h1>
+              <h1 className="font-serif text-[20px] leading-tight text-ink">{tr("解锁云端易书")}</h1>
               <p className="mt-1 text-[12px] leading-5 text-ink-3">
-                {tr("这台设备需要访问令牌才能打开云端砚田。")}
+                {tr("这台设备需要访问令牌才能打开云端易书。")}
               </p>
             </div>
           </div>

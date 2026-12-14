@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="icon.svg" alt="Yanfield: a vermilion field grid and an ink drop on a rice-paper tile" width="88" height="88">
+<img src="icon.svg" alt="Yishu: a scroll and pen-nib mark on a charcoal tile" width="88" height="88">
 
-# Yanfield 砚田
+# Yishu 易书
 
 **A long-form writing desk inside DeepSeek Harness.**
 
@@ -19,9 +19,9 @@ Your book stays local, the model is the DeepSeek you already configured, and eve
 </div>
 
 > [!NOTE]
-> Yanfield is still being polished; UI and behavior will keep changing. Bugs and ideas are welcome in [Issues](https://github.com/ZzimaR/dsh-yanfield/issues/new/choose) — the Bug report / Feature request forms (with environment and steps) get fixed faster. Pull requests are welcome too.
+> Yishu is still being polished; UI and behavior will keep changing. Bugs and ideas are welcome in [Issues](https://github.com/ZzimaR/dsh-yanfield/issues/new/choose) — the Bug report / Feature request forms (with environment and steps) get fixed faster. Pull requests are welcome too.
 
-[![Yanfield inside DeepSeek Harness: chapters on the left, prose in the middle, AI assistant on the right](docs/screenshots/en-editor.png)](docs/screenshots/en-editor.png)
+[![Yishu inside DeepSeek Harness: chapters on the left, prose in the middle, AI assistant on the right](docs/screenshots/en-editor.png)](docs/screenshots/en-editor.png)
 
 The three-pane writing desk in DeepSeek Harness — chapter tree, prose, and the AI assistant side by side. All UI labels in these screenshots are English; the manuscripts shown are the bundled Chinese demo books (create a new book to write in English).
 
@@ -29,13 +29,13 @@ The three-pane writing desk in DeepSeek Harness — chapter tree, prose, and the
 
 ## What this plugin is
 
-Yanfield is a **DeepSeek Harness plugin**, not a standalone app. After installation a **Yanfield** entry (「砚田」 when the interface is Chinese) appears in the Harness sidebar; opening it gives you a long-form writing desk rendered inside the panel.
+Yishu is a **DeepSeek Harness plugin**, not a standalone app. After installation a **Yishu** entry (「易书」 when the interface is Chinese) appears in the Harness sidebar; opening it gives you a long-form writing desk rendered inside the panel.
 
 - **Writing desk** — novels / volumes / chapters, three columns (outline · prose · AI), autosave, word counts, focus mode, adjustable typography, and two themes (rice-paper light, night-sail dark).
 - **Notes at hand** — chapter blueprints, characters, world settings, foreshadowing and story archives live in the left rail, edited in place without leaving the page.
 - **AI proposes, you decide** — the assistant reads your notes, works in several steps, and proposes prose and note changes; prose is reviewed paragraph by paragraph (green insertions, red deletions) and only what you keep is written into the manuscript.
 - **Local first** — manuscript, notes and conversations live in a local SQLite file; the model comes from the DeepSeek service you already configured in Harness, so there is no second API key to manage. The bundled sample books are Chinese demo manuscripts, included to show the workflow; create a new book to write in English.
-- **English and Chinese** — the interface follows the Harness language (`Settings → General → Language`): the sidebar entry and every screen switch between 砚田 and Yanfield. Manuscripts are never translated, and the AI replies in the language you write in.
+- **English and Chinese** — the interface follows the Harness language (`Settings → General → Language`): the sidebar entry and every screen switch between 易书 and Yishu. Manuscripts are never translated, and the AI replies in the language you write in.
 
 ## Install
 
@@ -55,14 +55,14 @@ For offline installation, download `dsh-yanfield.tgz` from [GitHub Releases](htt
 
 How to confirm it worked:
 
-1. a **Yanfield** entry appears in the left sidebar;
-2. Check the version and build time in `Yanfield → Settings → About`. The build time comes from the bundle.
+1. a **Yishu** entry appears in the left sidebar;
+2. Check the version and build time in `Yishu → Settings → About`. The build time comes from the bundle.
 
 To update, run `dsh plugin --profile <profile> add dsh-yanfield@latest` in the same profile and restart Harness. To roll back, replace `@latest` with the desired version, such as `@0.1.1`. This also switches an existing GitHub install to npm.
 
 ## First run
 
-1. Open **Yanfield** from the sidebar and click **New book** on the shelf (title, genre, cover color, one-line pitch).
+1. Open **Yishu** from the sidebar and click **New book** on the shelf (title, genre, cover color, one-line pitch).
 2. Open the novel and click **Write** to enter the three-column desk.
 3. Type into the AI box on the right, e.g. "make the first paragraph more vivid, only the first paragraph", "draft a blueprint for the next chapter", "create a character card for Zhou Wan".
 4. Prose edits open in a review view: keep or revert each paragraph, then press **Confirm review** — only kept paragraphs are written. Note changes are confirmed item by item in the task card.
@@ -76,7 +76,7 @@ Where the model comes from (`Settings → Model services`):
 | Custom DSH model | Configure the API under Settings → Models in DSH | Connects to LM Studio, vLLM, or llama.cpp |
 | Offline demo | Nothing | Template text only, for trying the UI; cannot really edit |
 
-Pick a model in Yanfield's Model services or in the writing assistant. Models are grouped by DSH route.
+Pick a model in Yishu's Model services or in the writing assistant. Models are grouped by DSH route.
 
 ## Features
 
@@ -132,16 +132,16 @@ More: [model services](docs/screenshots/en-settings.png) · [Chinese screenshots
 - Manuscripts live in `$DSH_HOME/yanfield/yanfield.db` (plus `-wal` / `-shm`). `Settings → Data` shows the real path and can open the folder.
 - Set `YANFIELD_DB_PATH` to select a database file. If the profile's `cordis.patch.yml` sets the plugin's `dataDir`, its `yanfield.db` takes precedence.
 - In **Settings → Data → Export backup**, download a `.yanfield` file. Select books to back up their manuscripts, story notes, and AI history. A full backup also includes global settings, presets, model service configuration, and statistics.
-- Use **Import backup** to preview the file and import copies. With a full backup, you can also **Restore full library**. Yanfield creates a `yanfield-before-restore-*.db` snapshot in the data folder first. To roll back, quit Harness, replace the current database with that snapshot, and move the current database’s matching `-wal` and `-shm` files out of the folder.
-- Full exports omit model service API keys by default. Select **Encrypt the backup and include model service API keys** to transfer keys stored in Yanfield. Set up Harness-managed accounts and credentials separately on the destination.
+- Use **Import backup** to preview the file and import copies. With a full backup, you can also **Restore full library**. Yishu creates a `yanfield-before-restore-*.db` snapshot in the data folder first. To roll back, quit Harness, replace the current database with that snapshot, and move the current database’s matching `-wal` and `-shm` files out of the folder.
+- Full exports omit model service API keys by default. Select **Encrypt the backup and include model service API keys** to transfer keys stored in Yishu. Set up Harness-managed accounts and credentials separately on the destination.
 - MCP backups carry only the portable manifest. Restored servers stay disabled and untrusted, tool allowlists are cleared, and external commands never start automatically.
-- Before upgrading the database schema, Yanfield creates a full snapshot in the same folder. If the backup fails, the upgrade stops. After a successful upgrade, Yanfield keeps the three most recent automatic upgrade backups.
+- Before upgrading the database schema, Yishu creates a full snapshot in the same folder. If the backup fails, the upgrade stops. After a successful upgrade, Yishu keeps the three most recent automatic upgrade backups.
 - Removing the plugin does not delete your manuscript; the database stays where it is.
 
 ## Troubleshooting
 
 <details>
-<summary>No **Yanfield** entry in the sidebar</summary>
+<summary>No **Yishu** entry in the sidebar</summary>
 
 Make sure you fully quit and restarted Harness (a page refresh is not enough), then check `Settings → Plugins` that `dsh-yanfield` is enabled and at the version you just installed.
 </details>
@@ -149,7 +149,7 @@ Make sure you fully quit and restarted Harness (a page refresh is not enough), t
 <details>
 <summary>"no API key" / model unavailable</summary>
 
-The selected model uses the official API key route, which needs a credential. Pick a model in the DeepSeek account group in Yanfield or enter the API key under Settings → Models in DSH.
+The selected model uses the official API key route, which needs a credential. Pick a model in the DeepSeek account group in Yishu or enter the API key under Settings → Models in DSH.
 </details>
 
 <details>

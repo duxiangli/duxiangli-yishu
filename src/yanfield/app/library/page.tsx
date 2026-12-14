@@ -7,6 +7,7 @@ import { AppShell } from "@/components/layout/AppShell";
 import { Button, ConfirmDialog, EmptyState, useToast } from "@/components/ui/kit";
 import { apiDelete, apiGet, apiPost, notifyDataChanged, useApi, useDataChanged } from "@/lib/client/api";
 import { formatWords } from "@/lib/ui/cn";
+import { useMediaQuery } from "@/lib/ui/hooks";
 import { t, useT } from "@/lib/i18n";
 import type { Novel } from "@/lib/types";
 import { LibraryToolbar } from "@/components/library/LibraryToolbar";
@@ -52,6 +53,9 @@ export default function LibraryPage() {
   const [deleting, setDeleting] = React.useState<NovelListItem | null>(null);
   const [deleteLoading, setDeleteLoading] = React.useState(false);
   const [demoLoading, setDemoLoading] = React.useState(false);
+  /** 窄屏点顶栏「搜索」才展开搜索框，平时不占一行。 */
+  const [searchOpen, setSearchOpen] = React.useState(false);
+  const narrow = useMediaQuery("(max-width: 767px)");
 
   const novels = React.useMemo<NovelListItem[]>(() => {
     const items = data?.items ?? [];
@@ -165,10 +169,24 @@ export default function LibraryPage() {
 
   const hasAnyNovel = (data?.items ?? []).length > 0;
 
+  // 窄屏顶栏（AppShell）把书架的高频动作交给页面处理：搜索 / 新建 / 导入 / 示例。
+  React.useEffect(() => {
+    const onAction = (event: Event) => {
+      const action = (event as CustomEvent<string>).detail;
+      if (action === "search") setSearchOpen(true);
+      else if (action === "create") setCreateOpen(true);
+      else if (action === "import") setImportOpen(true);
+      else if (action === "demo") void createDemo();
+    };
+    window.addEventListener("yanfield:library-action", onAction);
+    return () => window.removeEventListener("yanfield:library-action", onAction);
+  }, [createDemo]);
+
   return (
     <AppShell active="library">
       <div className="yf-library-body mx-auto w-full max-w-6xl px-4 py-6 md:px-8 md:py-8">
-        <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        {/* 窄屏不渲染页头：品牌、搜索、新建、设置都在外壳顶栏一行里，避免叠罗汉 */}
+        <header className="hidden flex-col gap-4 md:flex md:flex-row md:items-end md:justify-between">
           <div>
             <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-ink-3">Library</p>
             <h1 className="mt-1.5 font-serif text-[26px] leading-tight text-ink sm:text-[30px]">{tr("我的书架")}</h1>
@@ -212,17 +230,46 @@ export default function LibraryPage() {
           </div>
         </header>
 
-        <div className="mt-6">
-          <LibraryToolbar
-            search={search}
-            onSearchChange={setSearch}
-            genre={genre}
-            onGenreChange={setGenre}
-            sort={sort}
-            onSortChange={setSort}
-            count={visible.length}
-          />
-        </div>
+        {searchOpen ? (
+          <div className="mt-3 md:hidden">
+            <input
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder={tr("搜索作品名、类型或简介")}
+              aria-label={tr("搜索作品")}
+              autoFocus
+              className="w-full rounded-lg border border-line bg-surface px-3 py-2 text-[14px] text-ink placeholder:text-ink-4 focus:border-line-strong focus:outline-none"
+            />
+          </div>
+        ) : null}
+
+        {/* 作品少时（≤3）窄屏不占位：搜索与双筛选条默认收起；宽屏照常保留 */}
+        {narrow ? (novels.length > 3 || Boolean(search) ? (
+          <div className="mt-4">
+            <LibraryToolbar
+              search={search}
+              onSearchChange={setSearch}
+              genre={genre}
+              onGenreChange={setGenre}
+              sort={sort}
+              onSortChange={setSort}
+              count={visible.length}
+            />
+          </div>
+        ) : null) : (
+          <div className="mt-6">
+            <LibraryToolbar
+              search={search}
+              onSearchChange={setSearch}
+              genre={genre}
+              onGenreChange={setGenre}
+              sort={sort}
+              onSortChange={setSort}
+              count={visible.length}
+            />
+          </div>
+        )}
 
         <div className="mt-4">
           {loading && !data ? (
@@ -245,7 +292,7 @@ export default function LibraryPage() {
               <EmptyState
                 icon={<BookOpenText className="size-7" />}
                 title={tr("书架还是空的")}
-                description={tr("写一本自己的书，或者先创建示例作品《潮信》，看看长篇在砚田里长什么样。")}
+                description={tr("写一本自己的书，或者先创建示例作品《潮信》，看看长篇在易书里长什么样。")}
                 action={
                   <div className="flex flex-col gap-2 sm:flex-row">
                     <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setCreateOpen(true)}>

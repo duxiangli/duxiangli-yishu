@@ -125,7 +125,7 @@ export function renderPage(lang, ctx) {
   const ld = {
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
-    name: lang === "zh" ? "砚田 Yanfield" : "Yanfield",
+    name: lang === "zh" ? "易书 Yishu" : "Yishu",
     operatingSystem: "DeepSeek Harness >= 0.2.1-rc.5",
     description: c.description,
     url: url(lang),
@@ -171,7 +171,7 @@ export function renderPage(lang, ctx) {
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="${ctx.themeColor.light}">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="${ctx.themeColor.dark}">
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="Yanfield 砚田">
+<meta property="og:site_name" content="Yishu 易书">
 <meta property="og:title" content="${esc(c.title)}">
 <meta property="og:description" content="${esc(c.description)}">
 <meta property="og:url" content="${url(lang)}">
@@ -192,7 +192,7 @@ export function renderPage(lang, ctx) {
 <a class="skip" href="#main">${c.skip}</a>
 <header class="top" data-top>
   <div class="wrap top-in">
-    <a class="brand" href="${rel || "./"}" aria-label="${esc(c.brandLabel)}">${iconSvg}<span class="brand-name"><b>砚田</b> Yanfield</span></a>
+    <a class="brand" href="${rel || "./"}" aria-label="${esc(c.brandLabel)}">${iconSvg}<span class="brand-name"><b>易书</b> Yishu</span></a>
     <nav class="nav" id="site-nav" aria-label="${esc(c.navLabel)}" data-nav>${nav}</nav>
     <div class="tools">
       <a class="pill" href="${lang === "zh" ? "en/" : "../"}" hreflang="${other === "zh" ? "zh-Hans" : "en"}" lang="${other === "zh" ? "zh-Hans" : "en"}" data-lang="${other}" aria-label="${esc(c.langSwitch.label)}">${c.langSwitch.text}</a>
@@ -215,7 +215,7 @@ export function renderPage(lang, ctx) {
     <div class="hero-art rise" style="--d:200ms" data-parallax>
       <div class="layer sheet" aria-hidden="true" data-depth="-6"></div>
       <div class="layer mockwrap" data-depth="4"><p class="mock-label"><span class="badge">${c.preview.label}</span> ${c.preview.note}</p>${mock(c)}</div>
-      <div class="seal" aria-hidden="true"><span>砚田</span></div>
+      <div class="seal" aria-hidden="true"><span>易书</span></div>
     </div>
   </div>
 </section>
@@ -263,7 +263,7 @@ export function renderPage(lang, ctx) {
 </div></section>
 </main>
 <footer class="foot"><div class="wrap">
-  <div class="foot-top"><div><p class="foot-brand">${iconSvg}<span><b>砚田</b> Yanfield</span></p><p>${c.footer.tagline}</p><p class="fine">${c.footer.madeBy}</p></div>${footerGroups}</div>
+  <div class="foot-top"><div><p class="foot-brand">${iconSvg}<span><b>易书</b> Yishu</span></p><p>${c.footer.tagline}</p><p class="fine">${c.footer.madeBy}</p></div>${footerGroups}</div>
   <p class="foot-end"><a href="#top">${c.footer.top}</a></p>
 </div></footer>
 <script src="${asset("site.js")}" defer></script>

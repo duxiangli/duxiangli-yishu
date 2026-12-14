@@ -903,7 +903,12 @@ try {
         ["/app.js", { file: path.join(wwwDir, "app.js"), type: "text/javascript; charset=utf-8" }],
         ["/theme-init.js", { file: path.join(wwwDir, "theme-init.js"), type: "text/javascript; charset=utf-8" }],
         ["/icon.svg", { file: path.join(wwwDir, "icon.svg"), type: "image/svg+xml" }],
-        ["/favicon.ico", { status: 204 }],
+        ["/favicon.ico", { file: path.join(wwwDir, "favicon.ico"), type: "image/x-icon" }],
+        ["/favicon.png", { file: path.join(wwwDir, "favicon.png"), type: "image/png" }],
+        ["/apple-touch-icon.png", { file: path.join(wwwDir, "apple-touch-icon.png"), type: "image/png" }],
+        ["/icon-192.png", { file: path.join(wwwDir, "icon-192.png"), type: "image/png" }],
+        ["/icon-512.png", { file: path.join(wwwDir, "icon-512.png"), type: "image/png" }],
+        ["/manifest.webmanifest", { file: path.join(wwwDir, "manifest.webmanifest"), type: "application/manifest+json; charset=utf-8" }],
         ["/__stage4-toast-probe.html", { body: TOAST_PROBE_HTML, type: "text/html; charset=utf-8" }],
         ["/__stage4-toast-probe.js", { file: probeBundle, type: "text/javascript; charset=utf-8" }],
       ]);
@@ -961,7 +966,7 @@ try {
         assert.ok(firstScreen.rootChildren >= 1, "#root 必须有渲染内容");
         assert.ok(firstScreen.mountChildren >= 1, "shadow root 内的 .yf-app 必须有渲染内容（不能是白屏）");
         assert.equal(firstScreen.portals, 1, "shadow root 内只能有 1 个浮层挂载点");
-        for (const label of ["连接云端中枢", "扫码配对", "粘贴配对口令", "手动输入", "开始扫码"]) {
+        for (const label of ["连接云端中枢", "扫码", "粘贴", "手动", "开始扫码"]) {
           assert.ok(
             firstScreen.text.includes(label),
             "配对引导页必须能看到「" + label + "」，实际文本：" + firstScreen.text,
@@ -1018,7 +1023,12 @@ try {
         ["/app.js", { file: path.join(wwwDir, "app.js"), type: "text/javascript; charset=utf-8" }],
         ["/theme-init.js", { file: path.join(wwwDir, "theme-init.js"), type: "text/javascript; charset=utf-8" }],
         ["/icon.svg", { file: path.join(wwwDir, "icon.svg"), type: "image/svg+xml" }],
-        ["/favicon.ico", { status: 204 }],
+        ["/favicon.ico", { file: path.join(wwwDir, "favicon.ico"), type: "image/x-icon" }],
+        ["/favicon.png", { file: path.join(wwwDir, "favicon.png"), type: "image/png" }],
+        ["/apple-touch-icon.png", { file: path.join(wwwDir, "apple-touch-icon.png"), type: "image/png" }],
+        ["/icon-192.png", { file: path.join(wwwDir, "icon-192.png"), type: "image/png" }],
+        ["/icon-512.png", { file: path.join(wwwDir, "icon-512.png"), type: "image/png" }],
+        ["/manifest.webmanifest", { file: path.join(wwwDir, "manifest.webmanifest"), type: "application/manifest+json; charset=utf-8" }],
       ]);
       const site = await startStaticServer(routes);
       const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "yanfield-stage4-local-"));
@@ -1069,10 +1079,11 @@ try {
         // Phase A：首屏引导 → 点击「先本地离线使用」→ 书架挂载
         await navigate(cdp, site.origin + "/index.html");
         const first = await pollUntil(() => evaluate(FIRST_SCREEN_EXPR), (s) => s.onboarding, 20000, "local 冒烟首屏");
-        assert.ok(first.text.includes("先本地离线使用"), "引导页必须可见零输入本地入口");
-        assert.equal(await evaluate(clickByText("先本地离线使用")), true, "零输入入口必须可点击");
+        assert.ok(first.text.includes("先在手机离线写作"), "引导页必须可见零输入本地入口");
+        assert.equal(await evaluate(clickByText("先在手机离线写作")), true, "零输入入口必须可点击");
         await pollUntil(() => evaluate(FIRST_SCREEN_EXPR), (s) => !s.onboarding && s.mountChildren >= 1, 20000, "local 书架挂载");
-        const libText = await evaluate(SHADOW_TEXT);
+        // 窄屏页头已收敛，书架标识来自空态/卡片：等内容真正渲染（越过骨架态）再断言
+        const libText = await pollUntil(() => evaluate(SHADOW_TEXT), (t) => t.includes("新建作品") || t.includes("书架"), 20000, "local 书架内容");
         assert.ok(libText.includes("新建作品") || libText.includes("书架"), "local 态必须挂载书架，实际文本：" + libText.slice(0, 200));
 
         // Phase B：设置页本地卡片 + 网关新增档位保存闭环（假密钥）

@@ -3,9 +3,9 @@
 import * as React from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, Archive, Download, Pencil, Target } from "lucide-react";
+import { ArrowLeft, Archive, Download, Ellipsis, FlaskConical, Globe, Pencil, ShieldCheck, Target } from "lucide-react";
 import AppShell from "@/components/layout/AppShell";
-import { Badge, Button, Card, Progress, Skeleton } from "@/components/ui/kit";
+import { Badge, Button, Card, Dropdown, IconButton, Progress, Skeleton } from "@/components/ui/kit";
 import { useApi, useDataChanged } from "@/lib/client/api";
 import {
   NOVEL_STATUS_LABEL,
@@ -18,6 +18,7 @@ import {
 import { resolveCoverStyle } from "@/lib/cover";
 import { useT } from "@/lib/i18n";
 import { formatRelativeTime, formatWords } from "@/lib/ui/cn";
+import { useMediaQuery } from "@/lib/ui/hooks";
 import { EditNovelDialog } from "@/components/library/EditNovelDialog";
 import { editorHref } from "@/components/library/types";
 import { downloadNovelExport } from "@/components/library/utils";
@@ -46,6 +47,7 @@ export default function NovelOverviewPage() {
   const params = useParams<{ novelId: string }>();
   const novelId = params?.novelId ?? "";
   const tr = useT();
+  const narrow = useMediaQuery("(max-width: 767px)");
 
   const novelApi = useApi<Novel>(novelId ? `/api/novels/${novelId}` : null);
   const treeApi = useApi<NovelTreeResponse>(novelId ? `/api/novels/${novelId}/tree?view=summary` : null);
@@ -150,8 +152,30 @@ export default function NovelOverviewPage() {
   return (
     <AppShell novelId={novelId} active="overview">
       <div className="mx-auto w-full max-w-6xl space-y-4 px-4 py-6 md:px-8">
-        {/* 作品头部 */}
-        <section className="flex gap-4">
+        {/* 窄屏首屏：一行轻量快捷入口（章纲 / 设定 / 导出），桌面重功能收进 ⋯ */}
+        {narrow ? (
+          <div className="flex items-center gap-2 md:hidden">
+            <Link href={`/editor/${novelId}?tab=outline`} className="inline-flex h-8 items-center rounded-md border border-line bg-surface px-3 text-[12.5px] text-ink-2">{tr("章纲")}</Link>
+            <Link href={`/editor/${novelId}?tab=codex`} className="inline-flex h-8 items-center rounded-md border border-line bg-surface px-3 text-[12.5px] text-ink-2">{tr("设定")}</Link>
+            <Button variant="secondary" size="sm" icon={<Download className="size-3.5" />} onClick={() => downloadNovelExport(novel.id, { format: "md", scope: "book" })}>{tr("导出")}</Button>
+            <div className="ml-auto">
+              <Dropdown
+                width={200}
+                trigger={<IconButton label={tr("更多桌面工具")}><Ellipsis className="size-4" /></IconButton>}
+                items={[
+                  { label: tr("编辑信息"), icon: <Pencil className="size-3.5" />, onSelect: () => { setFocusWordGoal(false); setEditOpen(true); } },
+                  { label: tr("导出 EPUB"), icon: <Download className="size-3.5" />, onSelect: () => setEpubOpen(true) },
+                  { separator: true },
+                  { label: tr("宇宙与资产"), icon: <Globe className="size-3.5" />, onSelect: () => { window.location.href = `/editor/${novelId}?tab=relations&universe=1`; } },
+                  { label: tr("审阅与试读"), icon: <ShieldCheck className="size-3.5" />, onSelect: () => { window.location.href = `/editor/${novelId}?tab=relations&review=1`; } },
+                  { label: tr("剧情沙盘"), icon: <FlaskConical className="size-3.5" />, onSelect: () => { window.location.href = `/editor/${novelId}?tab=relations&sandbox=1`; } },
+                ]}
+              />
+            </div>
+          </div>
+        ) : null}
+        {/* 作品头部：窄屏隐藏（AppShell 作品 titlebar 已是单行「← + 书名」，避免叠罗汉） */}
+        <section className="hidden gap-4 md:flex">
           <div
             className="hidden w-24 shrink-0 overflow-hidden rounded-md shadow-paper sm:block"
             style={{
@@ -218,7 +242,8 @@ export default function NovelOverviewPage() {
           </div>
         </section>
 
-        {/* 统计 */}
+        {/* 统计 + 写作统计：窄屏隐藏 4 块 KPI 大卡与重复统计卡 */}
+        <div className="hidden md:block">
         {treeApi.loading && !treeApi.data ? (
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             {[0, 1, 2, 3].map((item) => (
@@ -238,6 +263,7 @@ export default function NovelOverviewPage() {
         )}
 
         <WritingStatsCard key={novel.id} novelId={novel.id} onStats={setWritingStats} />
+        </div>
 
         {treeApi.error ? (
           <Card className="flex items-center justify-between gap-3 border-danger/30 bg-danger/5 p-3.5">
@@ -259,11 +285,11 @@ export default function NovelOverviewPage() {
 
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
           <div className="space-y-4">
-            <VolumeProgressCard volumes={volumes} looseChapters={looseChapters} editorBase={editorBase} />
+            <div className="hidden md:block"><VolumeProgressCard volumes={volumes} looseChapters={looseChapters} editorBase={editorBase} /></div>
             <RecentChaptersCard chapters={chapterEntries.slice(0, 6)} editorBase={editorBase} />
           </div>
 
-          <aside className="space-y-4">
+          <aside className="hidden space-y-4 md:block">
             <QuickLinks novelId={novelId} />
 
             <Card className="p-3.5 sm:p-4">

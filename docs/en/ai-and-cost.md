@@ -2,7 +2,7 @@
 
 ## 1. Where the model comes from
 
-When you connect through DeepSeek Harness, DSH manages models and credentials. Yanfield can use custom routes registered in DSH as well as the following DeepSeek routes:
+When you connect through DeepSeek Harness, DSH manages models and credentials. Yishu can use custom routes registered in DSH as well as the following DeepSeek routes:
 
 | Route | Display name | Credential | When to use |
 | --- | --- | --- | --- |
@@ -14,9 +14,9 @@ Settings → Model services syncs the routes registered in DSH. Pick a model und
 - account route not ready: "Not signed in to DeepSeek yet: sign in to DSH and this route works immediately"
 - key route not ready: "No DeepSeek API key yet: add one under Model services in DSH, or set the DEEPSEEK_API_KEY environment variable"
 
-On first setup, Yanfield prefers a signed-in account route, then an official key route with credentials. Restarting preserves the selected route. If the official route reports a missing credential, the request can fall back to a signed-in account route.
+On first setup, Yishu prefers a signed-in account route, then an official key route with credentials. Restarting preserves the selected route. If the official route reports a missing credential, the request can fall back to a signed-in account route.
 
-For a local inference server, go to Settings → Models in DSH and add a Custom model API using OpenAI Chat Completions. Enter the server URL, model ID, and context window allocated by the server. In Yanfield, select the model from the model list. If the list is already open, click Refresh models. The full writing assistant workflow requires the server to stream tool calls and accept tool results for the next response.
+For a local inference server, go to Settings → Models in DSH and add a Custom model API using OpenAI Chat Completions. Enter the server URL, model ID, and context window allocated by the server. In Yishu, select the model from the model list. If the list is already open, click Refresh models. The full writing assistant workflow requires the server to stream tool calls and accept tool results for the next response.
 
 ## 2. Model catalog
 
@@ -66,7 +66,7 @@ Built-in DeepSeek price table (CNY per million tokens):
 
 ## 6. Context budget (unlimited by default)
 
-Unlimited by default: DeepSeek's window is 1,048,576 tokens, so Yanfield carries as much outline, material and previous prose as fits. To cap cost, pick 96k / 128k / 256k / 512k or choose Custom and enter up to 2,000,000 tokens under Settings → AI & context.
+Unlimited by default: DeepSeek's window is 1,048,576 tokens, so Yishu carries as much outline, material and previous prose as fits. To cap cost, pick 96k / 128k / 256k / 512k or choose Custom and enter up to 2,000,000 tokens under Settings → AI & context.
 
 `0 = unlimited` still has a guard: each request reserves roughly 10% of the model window plus the output allowance (`max output`, 8k when set to auto) and trims the oldest observations first. If a request still exceeds the window it fails with an explicit context-overflow message (required vs. available tokens) instead of being silently truncated.
 
