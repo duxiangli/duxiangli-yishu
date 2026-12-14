@@ -1,0 +1,1668 @@
+{
+  "upstreamBaselineCommit": "082a52c77f3d04d55155511672794895077ad4d3",
+  "generatedAt": "2026-12-14T11:58:12.502Z",
+  "files": [
+    {
+      "path": ".github/ISSUE_TEMPLATE/bug_report.yml",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/config.yml",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/feature_request.yml",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": ".github/pull_request_template.md",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": ".github/workflows/release.yml",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": ".gitignore",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": "AGENTS.md",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": "LICENSE",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": "README.en.md",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": "README.md",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": "client/app.css",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "client/app.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "client/shims/link.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "client/shims/navigation.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "docs/ai-and-cost.md",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": "docs/architecture.md",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": "docs/development.md",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": "docs/en/ai-and-cost.md",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": "docs/en/architecture.md",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": "docs/en/development.md",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": "docs/en/faq.md",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": "docs/en/features.md",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": "docs/faq.md",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": "docs/features.md",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": "icon.svg",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "package-lock.json",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": "package.json",
+      "phase": "docs-config",
+      "status": "pending"
+    },
+    {
+      "path": "scripts/agent-live.mjs",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "scripts/build.mjs",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "scripts/check-i18n.mjs",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "scripts/check.mjs",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/http.ts",
+      "phase": "CR-1a",
+      "status": "replaced",
+      "contractTest": "scripts/cr1a-contracts.test.mjs"
+    },
+    {
+      "path": "src/shims/next-server.ts",
+      "phase": "CR-1a",
+      "status": "replaced",
+      "contractTest": "scripts/cr1a-contracts.test.mjs"
+    },
+    {
+      "path": "src/yanfield/app/api/_lib/export.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/_lib/http.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/_lib/location-fields.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/_lib/novels.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/_lib/open-folder.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/_lib/providers.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/_lib/settings.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/_lib/text.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/ai/agent/[id]/apply/route.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/ai/agent/[id]/route.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/ai/agent/route.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/ai/archives/extract/route.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/ai/chat/route.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/ai/codex/route.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/ai/context/route.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/ai/pricing/route.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/ai/sse.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/ai/task/route.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/archives/[id]/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/archives/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/backup/export/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/backup/import/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/blueprints/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/chapters/[id]/blueprint/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/chapters/[id]/move/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/chapters/[id]/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/chapters/[id]/versions/[versionId]/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/chapters/[id]/versions/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/chapters/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/characters/[id]/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/characters/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/chat/sessions/[id]/messages/[messageId]/route.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/chat/sessions/[id]/messages/route.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/chat/sessions/[id]/route.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/chat/sessions/route.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/codex-order/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/demo/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/export/[novelId]/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/foreshadows/[id]/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/foreshadows/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/import/apply/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/import/txt/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/locations/[id]/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/locations/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/novels/[id]/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/novels/[id]/tree/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/novels/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/outlines/novel/[novelId]/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/outlines/volume/[volumeId]/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/presets/[id]/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/presets/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/providers/[id]/balance/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/providers/[id]/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/providers/[id]/test/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/providers/harness/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/providers/models/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/providers/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/search/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/settings/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/stats/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/system/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/volumes/[id]/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/volumes/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/world/[id]/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/api/world/route.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/editor/[novelId]/layout.tsx",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/editor/[novelId]/loading.tsx",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/editor/[novelId]/page.tsx",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/globals.css",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/library/page.tsx",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/novel/[novelId]/archives/page.tsx",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/novel/[novelId]/bible/page.tsx",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/novel/[novelId]/outline/page.tsx",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/novel/[novelId]/page.tsx",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/app/settings/page.tsx",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/ActionReview.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/AgentPicker.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/AgentProgress.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/AgentReply.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/AgentRunCard.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/AiPanel.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/AiSpendLine.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/AiTaskBar.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/BalanceIndicator.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/ChatComposer.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/ChatHistorySheet.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/ChatMessageView.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/CodexProposal.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/ContextDrawer.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/ContextMeter.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/MentionPicker.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/ModelKeyHint.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/ModelPicker.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/ThinkingPreview.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/UsageIndicator.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/WelcomePanel.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/errors.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/index.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/model-info.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/skills.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/styles.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/types.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/use-ai-chat.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ai/utils.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/archives/ArchiveDetail.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/archives/ArchiveEditor.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/archives/extract.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/brand/InkstoneMark.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/cards/CardEditorDocument.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/cards/CharacterEditor.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/cards/ForeshadowEditor.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/cards/LocationEditor.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/cards/MaterialPreview.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/cards/RelationsEditor.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/cards/WorldEditor.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/diff/DiffBlockView.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/diff/DiffReview.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/diff/InlineDiffText.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/diff/index.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/AgentReview.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/AiPanelSlot.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/ArchiveInlinePanel.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/ChapterHistory.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/ChapterTree.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/CodexPanel.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/CommandPalette.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/EditorCanvas.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/EditorErrorBoundary.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/EditorHeader.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/EditorRightRail.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/EditorStates.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/EditorStatusBar.module.css",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/EditorStatusBar.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/EditorWorkbench.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/FindReplaceBar.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/FloatWindow.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/FormatToolbar.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/LeftPanel.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/OutlineInlinePanel.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/PromptDialog.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/SaveButton.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/SaveIndicator.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/SelectionToolbar.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/editor/StatusMenu.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/landing/constants.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/layout/AppShell.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/library/CoverPicker.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/library/CreateNovelDialog.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/library/EditNovelDialog.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/library/LibraryToolbar.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/library/NovelCard.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/library/NovelGrid.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/library/OverviewSections.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/library/types.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/library/utils.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/outline/BlueprintEditor.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/outline/NovelOutlinePanel.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/outline/VolumePanel.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/outline/ai-assist.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/outline/form-kit.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/outline/use-blueprint-index.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/AboutSection.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/AgentSection.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/AppearanceSection.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/BackupSection.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/ContextSection.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/DataSection.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/EditorPreview.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/EditorSection.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/PresetDialog.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/PresetsSection.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/ProviderDialog.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/ProviderModelsField.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/ProvidersSection.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/SettingsDialog.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/SettingsDialogHost.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/open.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/sections.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/settings-utils.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/settings/useSettingsEditor.ts",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ui/LinkPendingIcon.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/components/ui/kit.tsx",
+      "phase": "CR-3",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent-display.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/changes.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/chapter-batch.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/chapter-directory.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/chapter-pair.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/chapter-split.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/chapter-tool.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/client.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/complete.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/context.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/instructions.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/links.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/loop.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/materials.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/prose-edit.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/prose.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/read-page.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/recap.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/receipt.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/reply.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/run.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/schema.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/store.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/thoughts.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/tools.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/types.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/agent/workspace.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/archive-extract.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/assist-brief.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/balance.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/cache-usage.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/codex.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/context.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/cost.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/deepseek-pricing.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/engine.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/harness-bridge.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/history.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/model-capabilities.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/model-sync.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/official-pricing.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/preset-en.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/prompts.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/provider-kind.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/provider.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ai/thinking.ts",
+      "phase": "CR-2",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/api-utils.ts",
+      "phase": "CR-1a",
+      "status": "replaced",
+      "contractTest": "scripts/cr1a-contracts.test.mjs"
+    },
+    {
+      "path": "src/yanfield/lib/app-nav.ts",
+      "phase": "CR-1a",
+      "status": "replaced",
+      "contractTest": "scripts/cr1a-contracts.test.mjs"
+    },
+    {
+      "path": "src/yanfield/lib/backup-format.ts",
+      "phase": "CR-1a",
+      "status": "replaced",
+      "contractTest": "scripts/cr1a-contracts.test.mjs"
+    },
+    {
+      "path": "src/yanfield/lib/backup-preferences.ts",
+      "phase": "CR-1a",
+      "status": "replaced",
+      "contractTest": "scripts/cr1a-contracts.test.mjs"
+    },
+    {
+      "path": "src/yanfield/lib/build-info.ts",
+      "phase": "CR-1a",
+      "status": "replaced",
+      "contractTest": "scripts/cr1a-contracts.test.mjs"
+    },
+    {
+      "path": "src/yanfield/lib/chapter-version.ts",
+      "phase": "CR-1a",
+      "status": "replaced",
+      "contractTest": "scripts/cr1a-contracts.test.mjs"
+    },
+    {
+      "path": "src/yanfield/lib/chat-title.ts",
+      "phase": "CR-1a",
+      "status": "replaced",
+      "contractTest": "scripts/cr1a-contracts.test.mjs"
+    },
+    {
+      "path": "src/yanfield/lib/client/api.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/cover.ts",
+      "phase": "CR-1a",
+      "status": "replaced",
+      "contractTest": "scripts/cr1a-contracts.test.mjs"
+    },
+    {
+      "path": "src/yanfield/lib/db/backup-file.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/db/backup-references.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/db/backup.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/db/chapter-versions.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/db/codex-order.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/db/data-path.mjs",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/db/index.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/defaults.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/diff/blocks.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/agent-review.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/bridge.tsx",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/codex-order.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/draft-recovery.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/events.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/find-highlight.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/find.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/hand-off.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/inactive-selection.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/navigation.tsx",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/normalize.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/reorder.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/save-queue.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/selection-reference.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/settings.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/types.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/useChapterContent.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/useChapterDraft.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/useEditorBridgeValue.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/useNovelTree.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/editor/world-tree.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/i18n/core.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/i18n/en.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/i18n/en/ai.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/i18n/en/archives.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/i18n/en/cards.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/i18n/en/common.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/i18n/en/editor.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/i18n/en/landing.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/i18n/en/library.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/i18n/en/outline.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/i18n/en/presets.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/i18n/en/server.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/i18n/en/settings.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/i18n/index.tsx",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/model-settings.ts",
+      "phase": "CR-1a",
+      "status": "replaced",
+      "contractTest": "scripts/cr1a-contracts.test.mjs"
+    },
+    {
+      "path": "src/yanfield/lib/novel-goal.ts",
+      "phase": "CR-1a",
+      "status": "replaced",
+      "contractTest": "scripts/cr1a-contracts.test.mjs"
+    },
+    {
+      "path": "src/yanfield/lib/repo.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/seed.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/types.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ui/clipboard.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ui/cn.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ui/composed.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ui/entity-tone.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ui/hooks.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ui/overlay-motion.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ui/portal.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ui/session-cache.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/lib/ui/theme.ts",
+      "phase": "CR-5",
+      "status": "pending"
+    },
+    {
+      "path": "src/yanfield/package.json",
+      "phase": "CR-5",
+      "status": "pending"
+    }
+  ]
+}
