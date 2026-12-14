@@ -2,6 +2,7 @@
  * OpenAI Responses API 协议适配器（/v1/responses）
  */
 import { assertSafeProviderUrl, formatProviderConnectionError, ProviderGatewayError, sanitizeProviderError } from "./security";
+import { createGatewayWatchdog, readWithWatchdog, releaseReaderSafely, gatewayTimeoutProviderError, nonStreamingTimeoutSignal, type GatewayWatchdog } from "./gateway-timeouts";
 import type {
   ProviderAdapter,
   ProviderModelInfo,
@@ -20,7 +21,7 @@ function normalizeResponsesBase(raw: string): string {
 
 async function* readNamedSse(
   response: Response,
-  signal?: AbortSignal,
+  watchdog: GatewayWatchdog,
 ): AsyncGenerator<{ event: string; data: Record<string, unknown> }> {
   const body = response.body;
   if (!body) return;
@@ -30,8 +31,7 @@ async function* readNamedSse(
   let currentEvent = "";
   try {
     while (true) {
-      signal?.throwIfAborted();
-      const { value, done } = await reader.read();
+      const { value, done } = await readWithWatchdog(reader, watchdog);
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split(/\r?\n/);
@@ -59,7 +59,7 @@ async function* readNamedSse(
       }
     }
   } finally {
-    reader.releaseLock();
+    await releaseReaderSafely(reader);
   }
 }
 
@@ -143,16 +143,26 @@ export const openAiResponsesAdapter: ProviderAdapter = {
           : (request.toolChoice ?? "auto");
     }
 
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      signal: request.signal,
-      redirect: "error",
-    });
+    // 总时限 + 建连/首帧 + 流式空闲；与调用方 AbortSignal 联动，防止上游挂住导致 run 永久 running。
+    const watchdog = createGatewayWatchdog(request.signal, request.timeouts);
+    let res: Response;
+    try {
+      res = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: watchdog.signal,
+        redirect: "error",
+      });
+    } catch (error) {
+      watchdog.cleanup();
+      if (watchdog.signal.aborted) throw watchdog.signal.reason ?? error;
+      throw error;
+    }
 
     if (!res.ok) {
       const errText = sanitizeProviderError(await res.text().catch(() => ""), creds.apiKey);
+      watchdog.cleanup();
       throw new ProviderGatewayError(
         res.status === 400 ? "UPSTREAM_BAD_REQUEST" : `UPSTREAM_HTTP_${res.status}`,
         `OpenAI Responses 上游返回 ${res.status}: ${errText || res.statusText}`,
@@ -162,7 +172,8 @@ export const openAiResponsesAdapter: ProviderAdapter = {
     }
 
     let finishReason: string | undefined;
-    for await (const { event, data } of readNamedSse(res, request.signal)) {
+    try {
+      for await (const { event, data } of readNamedSse(res, watchdog)) {
       if (event === "response.output_text.delta" && typeof data.delta === "string" && data.delta) {
         yield { type: "text_delta", text: data.delta };
       } else if (
@@ -205,7 +216,10 @@ export const openAiResponsesAdapter: ProviderAdapter = {
               typeof outDetails?.reasoning_tokens === "number" ? outDetails.reasoning_tokens : undefined,
           };
         }
+        }
       }
+    } finally {
+      watchdog.cleanup();
     }
 
     yield { type: "done", finishReason };
@@ -261,7 +275,16 @@ export const openAiResponsesAdapter: ProviderAdapter = {
     });
     const headers: Record<string, string> = { Accept: "application/json" };
     if (creds.apiKey.trim()) headers.Authorization = `Bearer ${creds.apiKey.trim()}`;
-    const res = await fetch(endpoint, { method: "GET", headers, signal, redirect: "error" });
+    // 非流式请求同样必须有超时：模型列表接口挂住会让「拉取最新模型」永远转圈。
+    const fetchSignal = nonStreamingTimeoutSignal(signal);
+    let res: Response;
+    try {
+      res = await fetch(endpoint, { method: "GET", cache: "no-store", headers, signal: fetchSignal, redirect: "error" });
+    } catch (error) {
+      const timeout = gatewayTimeoutProviderError(fetchSignal, "获取模型列表超时");
+      if (timeout) throw timeout;
+      throw error;
+    }
     if (!res.ok) {
       const errText = sanitizeProviderError(await res.text().catch(() => ""), creds.apiKey);
       throw new ProviderGatewayError(`UPSTREAM_HTTP_${res.status}`, `获取模型列表失败 (${res.status}): ${errText}`, res.status);

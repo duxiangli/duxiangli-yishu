@@ -1,5 +1,5 @@
 /**
- * Yanfield desktop shell (M1).
+ * Yishu desktop shell (M1).
  *
  * Runs the standalone local server in-process, loads it in a sandboxed
  * BrowserWindow, and adds the OS integration a writing desk needs:
@@ -24,6 +24,8 @@ import { MAX_BACKUP_FILE } from "../src/yanfield/lib/backup-format"
 import * as repo from "../src/yanfield/lib/repo"
 import { getDb, getDbPath } from "../src/yanfield/lib/db"
 import { assetDirectory, copyAssetDirectory } from "../src/yanfield/lib/universe/asset-transfer"
+import { closeAllBookMemoryDbs } from "../src/yanfield/lib/memory/db"
+import { tryAcquireWorkspaceMutationLock } from "../src/yanfield/lib/workspace/mutation-lock"
 import { desktopPreferencesPath, readDesktopPreferences, writeDesktopPreferences, type DesktopPreferences } from "./preferences"
 import {
   DEFAULT_DESKTOP_CLOUD_PREFERENCES,
@@ -56,9 +58,10 @@ const staticDir = path.join(__dirname, "..", "standalone")
 const ENC_PREFIX = "yf-enc:v1:"
 const ORIGINAL_DB_PATH = process.env.YANFIELD_DB_PATH
 
-// 开发预览模式（electron dist/desktop/main.cjs）对齐已安装客户端的 userData 目录，
-// 确保 safeStorage（Windows DPAPI）使用同一份 Local State 密钥解密 secrets.enc.json。
-if (!app.isPackaged && !ORIGINAL_DB_PATH && !process.argv.includes("--yanfield-smoke")) {
+// userData 一律钉死在 %APPDATA%\dsh-yanfield：底层书稿库、DPAPI 密钥与本地镜像都依赖它，
+// 无论展示名改成「易书 Yishu」还是打包配置的 productName，都不允许这个目录漂移。
+// 仅便携模式（YANFIELD_DB_PATH）与冒烟模式会主动改道，故排除在外。
+if (!ORIGINAL_DB_PATH && !process.argv.includes("--yanfield-smoke")) {
   app.setName("dsh-yanfield")
   app.setPath("userData", path.join(app.getPath("appData"), "dsh-yanfield"))
 }
@@ -299,16 +302,36 @@ function applyPortableMode(): void {
   else process.env.YANFIELD_DB_PATH = ORIGINAL_DB_PATH
 }
 
-/** VACUUM INTO gives a consistent snapshot even while the local server is live. */
+/**
+ * VACUUM INTO gives a consistent snapshot even while the local server is live.
+ *
+ * 迁移必须同时带上 `<sourceDbDir>/books`（每本书的记忆库）：只拷主库与 assets/ 会让便携模式
+ * 静默丢掉全部记忆。迁移期间还要停掉后台同步、拿工作区变更锁并关闭所有已打开的记忆库连接，
+ * 否则主库与 books/ 会拷到不一致的中间态。
+ */
 async function migratePortable(enabled: boolean): Promise<void> {
   const paths = portablePaths()
-  if (enabled) {
-    fs.mkdirSync(paths.dir, { recursive: true })
-    const sourceDb = getDbPath()
-    if (path.resolve(sourceDb) === path.resolve(paths.db)) {
-      fs.writeFileSync(paths.marker, JSON.stringify({ version: 1, enabled: true, createdAt: new Date().toISOString() }))
-      return
-    }
+  if (!enabled) {
+    fs.rmSync(paths.marker, { force: true })
+    if (ORIGINAL_DB_PATH === undefined) delete process.env.YANFIELD_DB_PATH
+    else process.env.YANFIELD_DB_PATH = ORIGINAL_DB_PATH
+    return
+  }
+  fs.mkdirSync(paths.dir, { recursive: true })
+  const sourceDb = getDbPath()
+  if (path.resolve(sourceDb) === path.resolve(paths.db)) {
+    fs.writeFileSync(paths.marker, JSON.stringify({ version: 1, enabled: true, createdAt: new Date().toISOString() }))
+    return
+  }
+
+  const lock = tryAcquireWorkspaceMutationLock("desktop:portable-migration")
+  if (!lock) {
+    throw new Error("工作区正在恢复或回滚，暂时不能迁移到便携模式")
+  }
+  const worker = syncWorker
+  worker?.stop()
+  try {
+    closeAllBookMemoryDbs()
     const stamp = new Date().toISOString().replace(/[:.]/g, "-")
     if (fs.existsSync(paths.db)) {
       fs.copyFileSync(paths.db, path.join(paths.dir, `yanfield-before-portable-${stamp}.db`))
@@ -321,15 +344,24 @@ async function migratePortable(enabled: boolean): Promise<void> {
       fs.cpSync(targetAssets, path.join(paths.dir, `assets-before-portable-${stamp}`), { recursive: true, force: true })
       fs.rmSync(targetAssets, { recursive: true, force: true })
     }
+    const targetBooks = path.join(path.dirname(paths.db), "books")
+    if (fs.existsSync(targetBooks)) {
+      fs.cpSync(targetBooks, path.join(paths.dir, `books-before-portable-${stamp}`), { recursive: true, force: true })
+      fs.rmSync(targetBooks, { recursive: true, force: true })
+    }
     getDb().prepare("VACUUM INTO ?").run(paths.db)
     copyAssetDirectory(sourceDb, paths.db)
+    // 主库之外必须一并迁移每本书的记忆库，否则便携模式会静默丢掉全部记忆。
+    const sourceBooks = path.join(path.dirname(sourceDb), "books")
+    if (fs.existsSync(sourceBooks)) {
+      fs.cpSync(sourceBooks, targetBooks, { recursive: true, force: true })
+    }
     // Intentionally exclude secrets.enc.json / secrets.master.key: OS keychain (DPAPI/Keychain)
     // ciphertexts are machine/user-bound, so portable mode stays free of stale machine secrets.
     fs.writeFileSync(paths.marker, JSON.stringify({ version: 1, enabled: true, createdAt: new Date().toISOString() }))
-  } else {
-    fs.rmSync(paths.marker, { force: true })
-    if (ORIGINAL_DB_PATH === undefined) delete process.env.YANFIELD_DB_PATH
-    else process.env.YANFIELD_DB_PATH = ORIGINAL_DB_PATH
+  } finally {
+    lock.release()
+    worker?.start()
   }
 }
 
@@ -337,6 +369,35 @@ async function migratePortable(enabled: boolean): Promise<void> {
 function trustedIpcSender(event: { senderFrame?: { url: string } | null }): boolean {
   if (!server || !event.senderFrame) return false;
   return isAllowedAppUrl(event.senderFrame.url);
+}
+
+function isLoopbackUrl(target: string): boolean {
+  try {
+    const host = new URL(target).hostname.toLowerCase().replace(/^\[|\]$/g, "")
+    return host === "127.0.0.1" || host === "localhost" || host === "::1"
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 敏感 IPC（配对码 / 便携模式迁移 / 打开镜像目录）只允许**本机回环源**调用。
+ * 云端模式下窗口加载的是远程 Hub 页面，它同样通过 trustedIpcSender，
+ * 若不额外收紧，远程页面就能读出配对码（含访问令牌）并改写本机数据目录。
+ */
+function loopbackIpcSender(event: { senderFrame?: { url: string } | null }): boolean {
+  return trustedIpcSender(event) && isLoopbackUrl(event.senderFrame?.url ?? "")
+}
+
+/** 远程明文 http://（非回环）Hub 页面可能被中间人篡改，一律拒绝写配置 / 测连接 / 切模式。 */
+function insecureRemoteIpcSender(event: { senderFrame?: { url: string } | null }): boolean {
+  if (!trustedIpcSender(event)) return false
+  const raw = event.senderFrame?.url ?? ""
+  try {
+    return new URL(raw).protocol === "http:" && !isLoopbackUrl(raw)
+  } catch {
+    return false
+  }
 }
 
 const TITLEBAR_OVERLAY_DEFAULT_HEIGHT = 44
@@ -404,7 +465,7 @@ function registerDesktopIpc(): void {
     return checkForUpdates(true)
   })
   ipcMain.handle("yanfield:set-portable", async (event, value: unknown) => {
-    if (!trustedIpcSender(event)) return { ok: false, error: "untrusted sender" }
+    if (!loopbackIpcSender(event)) return { ok: false, error: "仅本机应用可执行该操作" }
     if (typeof value !== "boolean") return { ok: false, error: "boolean required" }
     try {
       await migratePortable(value)
@@ -426,6 +487,7 @@ function registerCloudIpc(): void {
     return cloudStateSnapshot()
   })
   ipcMain.handle("yanfield:cloud:save-config", (event, raw: unknown) => {
+    if (insecureRemoteIpcSender(event)) return { ok: false, error: "远程明文 HTTP 页面不允许调用该操作" }
     if (!trustedIpcSender(event)) return { ok: false, error: "untrusted sender" }
     const input = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
     const next: DesktopCloudSettings = { ...cloudSettings() }
@@ -457,10 +519,26 @@ function registerCloudIpc(): void {
     return { ok: true, state: cloudStateSnapshot() }
   })
   ipcMain.handle("yanfield:cloud:test-connection", async (event, raw: unknown) => {
+    if (insecureRemoteIpcSender(event)) return { ok: false, status: "unexpected", message: "远程明文 HTTP 页面不允许调用该操作" }
     if (!trustedIpcSender(event)) return { ok: false, status: "unexpected", message: "untrusted sender" }
     const input = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
-    const hubUrl = typeof input.hubUrl === "string" && input.hubUrl.trim() ? input.hubUrl : cloudSettings().hubUrl
-    const token = typeof input.token === "string" && input.token.trim() ? input.token : currentCloudToken()
+    const savedHubUrl = cloudSettings().hubUrl ?? ""
+    const hubUrl = typeof input.hubUrl === "string" && input.hubUrl.trim() ? input.hubUrl : savedHubUrl
+    let token = typeof input.token === "string" && input.token.trim() ? input.token : ""
+    if (!token) {
+      // 省略 token 时只允许对「已保存的同一个中枢」复用本机密钥：
+      // 否则任意 hubUrl 都能把已存访问令牌定向送到攻击者服务器（定向窃取）。
+      const requested = normalizeHubUrl(hubUrl)
+      const saved = normalizeHubUrl(savedHubUrl)
+      if (!requested || !saved || requested !== saved) {
+        return {
+          ok: false,
+          status: "missing-token",
+          message: "测试连接必须显式提供访问令牌：目标地址与已保存的中枢不一致",
+        }
+      }
+      token = currentCloudToken()
+    }
     const result = await testCloudConnection({ hubUrl, token, timeoutMs: DEFAULT_PREFLIGHT_TIMEOUT_MS })
     return {
       ok: result.ok,
@@ -472,6 +550,7 @@ function registerCloudIpc(): void {
     }
   })
   ipcMain.handle("yanfield:cloud:set-mode", (event, raw: unknown) => {
+    if (insecureRemoteIpcSender(event)) return { ok: false, error: "远程明文 HTTP 页面不允许调用该操作" }
     if (!trustedIpcSender(event)) return { ok: false, error: "untrusted sender" }
     if (raw !== "local" && raw !== "cloud") return { ok: false, error: "模式只能是 local 或 cloud" }
     const settings = cloudSettings()
@@ -490,7 +569,7 @@ function registerCloudIpc(): void {
     return { ok: result.ok, status: result.status, reason: result.reason, state: cloudStateSnapshot() }
   })
   ipcMain.handle("yanfield:cloud:open-mirror-directory", async (event) => {
-    if (!trustedIpcSender(event)) return { ok: false, error: "untrusted sender" }
+    if (!loopbackIpcSender(event)) return { ok: false, error: "仅本机应用可执行该操作" }
     const directory = mirrorDirectory(app.getPath("userData"))
     try {
       fs.mkdirSync(directory, { recursive: true })
@@ -501,7 +580,8 @@ function registerCloudIpc(): void {
     return error ? { ok: false, error } : { ok: true }
   })
   ipcMain.handle("yanfield:cloud:get-pairing", (event) => {
-    if (!trustedIpcSender(event)) return { ok: false, error: "untrusted sender" }
+    // 配对码内含中枢访问令牌：只允许本机回环源读取，绝不能由远程 Hub 页面取走。
+    if (!loopbackIpcSender(event)) return { ok: false, error: "仅本机应用可执行该操作" }
     const hubUrl = cloudSettings().hubUrl
     const token = currentCloudToken()
     if (!hubUrl || !token) return { ok: false, error: "请先填写中枢地址与访问令牌" }
@@ -572,7 +652,7 @@ function openBackupFile(file: string): void {
     void dialog.showMessageBox({
       type: "info",
       title: L("导入备份", "Import backup"),
-      message: L("当前为云端模式，导入备份请先切回本机离线模式。", "Yanfield is in cloud mode. Switch back to local offline mode before importing a backup."),
+      message: L("当前为云端模式，导入备份请先切回本机离线模式。", "Yishu is in cloud mode. Switch back to local offline mode before importing a backup."),
     })
     return
   }
@@ -610,7 +690,7 @@ async function createWindow(url: string | null, token: string): Promise<void> {
     minWidth: 960,
     minHeight: 600,
     show: false,
-    title: "砚田 Yanfield",
+    title: "易书 Yishu",
     backgroundColor: "#f5f1e8",
     icon: path.join(resourcesDir, "icon.png"),
     ...(isWinOverlay
@@ -670,9 +750,9 @@ async function createWindow(url: string | null, token: string): Promise<void> {
 function createTray(): void {
   const image = nativeImage.createFromPath(path.join(resourcesDir, "tray.png"))
   tray = new Tray(image)
-  tray.setToolTip("砚田 Yanfield")
+  tray.setToolTip("易书 Yishu")
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: L("打开砚田", "Open Yanfield"), click: () => { win?.show(); win?.focus() } },
+    { label: L("打开易书", "Open Yishu"), click: () => { win?.show(); win?.focus() } },
     { type: "separator" },
     { label: L("退出", "Quit"), click: () => { quitting = true; app.quit() } },
   ]))
@@ -705,13 +785,13 @@ async function checkForUpdates(manual: boolean): Promise<UpdateCheckResult> {
     dialog.showMessageBox({
       type: "info",
       title: L("检查更新", "Check for updates"),
-      message: L("当前处于离线状态，无法连接更新服务器。", "You are offline, so Yanfield cannot reach the update server."),
+      message: L("当前处于离线状态，无法连接更新服务器。", "You are offline, so Yishu cannot reach the update server."),
     })
   } else if (manual && result.status === "up-to-date") {
     dialog.showMessageBox({
       type: "info",
       title: L("检查更新", "Check for updates"),
-      message: L("当前已是最新版本。", "Yanfield is up to date."),
+      message: L("当前已是最新版本。", "Yishu is up to date."),
     })
   } else if (manual && result.status === "error") {
     dialog.showMessageBox({
@@ -751,8 +831,8 @@ function createMenu(): void {
           label: "打开备份…",
           click: () => {
             void dialog.showOpenDialog({
-              title: L("打开砚田备份", "Open a Yanfield backup"),
-              filters: [{ name: L("砚田备份", "Yanfield backup"), extensions: ["yanfield"] }],
+              title: L("打开易书备份", "Open a Yishu backup"),
+              filters: [{ name: L("易书备份", "Yishu backup"), extensions: ["yanfield"] }],
               properties: ["openFile"],
             }).then((result) => {
               if (!result.canceled && result.filePaths[0]) openBackupFile(result.filePaths[0])

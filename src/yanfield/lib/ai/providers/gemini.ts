@@ -4,6 +4,7 @@
  * - 支持 systemInstruction（Zone A 居首）、assistant -> model 映射、part.thought 思考分轨与 cachedContentTokenCount。
  */
 import { assertSafeProviderUrl, formatProviderConnectionError, ProviderGatewayError, sanitizeProviderError } from "./security";
+import { createGatewayWatchdog, readWithWatchdog, releaseReaderSafely, gatewayTimeoutProviderError, nonStreamingTimeoutSignal } from "./gateway-timeouts";
 import type {
   ProviderAdapter,
   ProviderModelInfo,
@@ -15,6 +16,8 @@ import type {
 
 function normalizeGeminiBase(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
+  // 允许直接粘贴模型列表整条地址（.../v1beta/models），否则会拼成 /models/v1beta
+  if (/\/models$/i.test(trimmed)) return trimmed.replace(/\/models$/i, "");
   if (/\/v1(?:beta)?$/i.test(trimmed)) return trimmed;
   return `${trimmed}/v1beta`;
 }
@@ -99,16 +102,26 @@ export const geminiAdapter: ProviderAdapter = {
       ];
     }
 
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      signal: request.signal,
-      redirect: "error",
-    });
+    // 总时限 + 建连/首帧 + 流式空闲；与调用方 AbortSignal 联动，防止上游挂住导致 run 永久 running。
+    const watchdog = createGatewayWatchdog(request.signal, request.timeouts);
+    let res: Response;
+    try {
+      res = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: watchdog.signal,
+        redirect: "error",
+      });
+    } catch (error) {
+      watchdog.cleanup();
+      if (watchdog.signal.aborted) throw watchdog.signal.reason ?? error;
+      throw error;
+    }
 
     if (!res.ok) {
       const errText = sanitizeProviderError(await res.text().catch(() => ""), creds.apiKey);
+      watchdog.cleanup();
       throw new ProviderGatewayError(
         res.status === 400 ? "UPSTREAM_BAD_REQUEST" : `UPSTREAM_HTTP_${res.status}`,
         `Gemini 上游返回 ${res.status}: ${errText || res.statusText}`,
@@ -119,17 +132,20 @@ export const geminiAdapter: ProviderAdapter = {
 
     const reader = res.body?.getReader();
     if (!reader) {
+      watchdog.cleanup();
       yield { type: "done" };
       return;
     }
     const decoder = new TextDecoder();
     let buffer = "";
     let finishReason: string | undefined;
+    // Gemini 的 usageMetadata 是**累计值**：流内每个 chunk 都带一次，必须只保留最后一次，
+    // 否则按 chunk 逐次 yield 会让 token 统计虚高 N 倍。
+    let lastUsage: Extract<UnifiedStreamEvent, { type: "usage" }> | null = null;
 
     try {
       while (true) {
-        request.signal?.throwIfAborted();
-        const { value, done } = await reader.read();
+        const { value, done } = await readWithWatchdog(reader, watchdog);
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split(/\r?\n/);
@@ -178,7 +194,7 @@ export const geminiAdapter: ProviderAdapter = {
           }
           const usage = parsed.usageMetadata as Record<string, unknown> | undefined;
           if (usage && typeof usage === "object") {
-            yield {
+            lastUsage = {
               type: "usage",
               inputTokens: typeof usage.promptTokenCount === "number" ? usage.promptTokenCount : undefined,
               outputTokens: typeof usage.candidatesTokenCount === "number" ? usage.candidatesTokenCount : undefined,
@@ -191,9 +207,12 @@ export const geminiAdapter: ProviderAdapter = {
         }
       }
     } finally {
-      reader.releaseLock();
+      await releaseReaderSafely(reader);
+      watchdog.cleanup();
     }
 
+    // 只在流正常结束后 emit 一次最终累计 usage（对齐 anthropic.ts），彻底消除逐 chunk 累加导致的虚高。
+    if (lastUsage) yield lastUsage;
     yield { type: "done", finishReason };
   },
 
@@ -247,7 +266,16 @@ export const geminiAdapter: ProviderAdapter = {
     });
     const headers: Record<string, string> = { Accept: "application/json" };
     if (creds.apiKey.trim()) headers["x-goog-api-key"] = creds.apiKey.trim();
-    const res = await fetch(endpoint, { method: "GET", headers, signal, redirect: "error" });
+    // 非流式请求同样必须有超时：模型列表接口挂住会让「拉取最新模型」永远转圈。
+    const fetchSignal = nonStreamingTimeoutSignal(signal);
+    let res: Response;
+    try {
+      res = await fetch(endpoint, { method: "GET", cache: "no-store", headers, signal: fetchSignal, redirect: "error" });
+    } catch (error) {
+      const timeout = gatewayTimeoutProviderError(fetchSignal, "获取 Gemini 模型列表超时");
+      if (timeout) throw timeout;
+      throw error;
+    }
     if (!res.ok) {
       const errText = sanitizeProviderError(await res.text().catch(() => ""), creds.apiKey);
       throw new ProviderGatewayError(`UPSTREAM_HTTP_${res.status}`, `获取 Gemini 模型列表失败 (${res.status}): ${errText}`, res.status);

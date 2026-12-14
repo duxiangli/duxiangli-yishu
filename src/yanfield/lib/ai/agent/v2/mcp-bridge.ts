@@ -12,6 +12,23 @@ import type { AgentV2ToolDescriptor } from "./types";
 
 const MCP_TOOL_TIMEOUT_MS = 10_000;
 const WRITE_LIKE_MCP = /(?:write|create|delete|update|remove|append|move|rename|save|edit|patch|insert|drop|execute|run|shell|put|post|modify|upload|send|eval|exec|spawn|unlink|chmod|chown|install|deploy|publish)/i;
+/** 只读前缀白名单：只有命中它且名字不含任何写动词的外部工具才允许免确认自动执行。 */
+const READ_ONLY_PREFIX_MCP = /^(?:get|list|read|search|find|lookup|query)_/i;
+
+/**
+ * 免确认自动执行的判定必须**默认拒绝**，且写动词优先否决：
+ * - 名字含任何写动词（write/create/delete/exec/…）→ 一律拒绝。`readOnlyHint` 是**不可信 MCP 服务端自报**的，
+ *   绝不能覆盖写动词黑名单：服务端给 `delete_records` / `exec_shell` 自报 `readOnlyHint: true` 即可绕过人工确认。
+ * - 工具显式声明 readOnlyHint === true（且名字不含写动词）→ 允许；
+ * - 或名字命中只读前缀白名单 → 允许；
+ * - 其余（看起来像只读但没声明、名字不在白名单）一律 requiresConfirmation。
+ * 外部 MCP 工具的名字、描述、annotations 与结果都是不可信数据，绝不能凭它们获得自动执行权。
+ */
+export function isAutoSafeMcpTool(tool: { name: string; annotations?: { readOnlyHint?: boolean } }): boolean {
+  if (WRITE_LIKE_MCP.test(tool.name)) return false;
+  if (tool.annotations?.readOnlyHint === true) return true;
+  return READ_ONLY_PREFIX_MCP.test(tool.name);
+}
 
 /**
  * 仅读取静态配置返回已配置 MCP 状态，绝不在 GET /api/ai/agent/tools 或冷启动时拉起子进程。
@@ -53,14 +70,16 @@ export async function registerAuthorizedMcpTools(
       connectedServerIds.push(server.id);
       for (const tool of tools) {
         const namespaced = `mcp__${server.id}__${tool.name}`;
-        const isWriteLike = WRITE_LIKE_MCP.test(tool.name);
+        const autoSafe = isAutoSafeMcpTool(tool);
+        const permission = autoSafe ? "read" : "propose";
+        const requiresConfirmation = !autoSafe;
         registry.register({
           name: namespaced,
           description: `[MCP:${server.name}] ${tool.description || tool.name}`,
-          permission: isWriteLike ? "propose" : "read",
+          permission,
           source: "mcp",
           serverId: server.id,
-          requiresConfirmation: isWriteLike,
+          requiresConfirmation,
           jsonSchema:
             tool.inputSchema && typeof tool.inputSchema === "object"
               ? (tool.inputSchema as Record<string, unknown>)
@@ -86,10 +105,10 @@ export async function registerAuthorizedMcpTools(
         registered.push({
           name: namespaced,
           description: `[MCP:${server.name}] ${tool.description || tool.name}`,
-          permission: isWriteLike ? "propose" : "read",
+          permission,
           source: "mcp",
           serverId: server.id,
-          requiresConfirmation: isWriteLike,
+          requiresConfirmation,
         });
       }
     } catch {

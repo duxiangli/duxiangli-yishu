@@ -11,6 +11,7 @@ import { getAiProfilesState, getProfileCredentials } from "./store";
 import { streamWithToolFallback } from "./tool-fallback";
 import { decodeModelSelection, parseRoleAssignment, type RoleAssignmentValue } from "./types";
 import type {
+  ModelCatalogResult,
   ModelProfile,
   ModelProtocol,
   ModelTaskRole,
@@ -89,7 +90,18 @@ export function resolveProfileForRole(
     if (seen.has(key)) continue;
     seen.add(key);
     const creds = getProfileCredentials(candidate.id);
-    if (!isUsableCredentials(creds)) continue;
+    if (!isUsableCredentials(creds)) {
+      // 用户手动指定的档位不可用（不存在 / 未启用 / 缺可用密钥）时**绝不静默回落到其他厂商**：
+      // 那会让作者以为在用 A 家模型，实际内容却被送到 B 家（隐私与计费双重事故）。直接抛可读错误。
+      if (decodedExplicit && candidate.id === decodedExplicit.profileId) {
+        throw new ProviderGatewayError(
+          "EXPLICIT_PROFILE_UNUSABLE",
+          "手动指定的模型档位不可用（不存在、未启用或缺少可用密钥），已拒绝静默切换到其他服务商",
+          400,
+        );
+      }
+      continue;
+    }
     if (!candidate.model || candidate.model === creds.profile.model) return creds;
     return { ...creds, profile: { ...creds.profile, model: candidate.model } };
   }
@@ -245,6 +257,25 @@ export async function listProfileModels(
 }
 
 /**
+ * 端点等价判定：协议 + host（含端口）+ 去尾斜杠的 pathname 必须完全一致。
+ * 用于「复用 Vault 里已存密钥」前的强校验，防止表单把密钥定向送到攻击者地址。
+ */
+export function sameProviderEndpoint(a: string, b: string): boolean {
+  const normalize = (raw: string): string | null => {
+    try {
+      const url = new URL(raw.trim());
+      if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+      return `${url.protocol}//${url.host.toLowerCase()}${url.pathname.replace(/\/+$/, "")}`;
+    } catch {
+      return null;
+    }
+  };
+  const left = normalize(a);
+  const right = normalize(b);
+  return left !== null && left === right;
+}
+
+/**
  * 表单草稿态实时拉取模型列表（未保存档位也可直接探测最新可用模型；编辑态未重输 Key 时自动复用已安全存储的密钥）
  */
 export async function listAdhocModels(
@@ -260,7 +291,18 @@ export async function listAdhocModels(
   let effectiveKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
   if (!effectiveKey && input.profileId) {
     const saved = getProfileCredentials(input.profileId);
-    if (saved) effectiveKey = saved.apiKey;
+    if (saved) {
+      // 复用 Vault 密钥前必须确认目标地址就是该档位保存的地址：
+      // 否则任何人只要知道 profileId，就能把已存 API Key 定向发到自己的服务器。
+      if (!sameProviderEndpoint(input.baseUrl, saved.profile.baseUrl)) {
+        throw new ProviderGatewayError(
+          "PROFILE_BASE_URL_MISMATCH",
+          "接口地址与已保存档位不一致，拒绝复用已保存的密钥",
+          400,
+        );
+      }
+      effectiveKey = saved.apiKey;
+    }
   }
   const adapter = getProviderAdapter(input.protocol);
   if (!adapter.listModels) {
@@ -290,4 +332,69 @@ export async function listAdhocModels(
     },
     signal,
   );
+}
+
+/* ------------------------------ 模型目录（实时 vs 回退） ------------------------------ */
+
+/** 去重（按 id）并按 created 降序（较新在前）；无 created 时保持上游原始顺序。 */
+export function normalizeModelList(models: ProviderModelInfo[]): ProviderModelInfo[] {
+  const seen = new Set<string>();
+  const out: ProviderModelInfo[] = [];
+  for (const item of Array.isArray(models) ? models : []) {
+    const id = typeof item?.id === "string" ? item.id.trim() : "";
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ ...item, id, label: item.label ?? id });
+  }
+  if (out.some((m) => typeof m.created === "number")) {
+    out.sort((a, b) => Number(b.created ?? 0) - Number(a.created ?? 0) || a.id.localeCompare(b.id));
+  }
+  return out;
+}
+
+/** 适配器抛出的错误信息已在上游脱敏（不含 Key），这里只做长度裁剪与状态提取。 */
+function describeUpstream(error: unknown): { status?: number; reason: string } {
+  const shaped = error as { status?: unknown; message?: unknown };
+  const status = typeof shaped?.status === "number" ? shaped.status : undefined;
+  const reason = typeof shaped?.message === "string" ? shaped.message : String(error);
+  return { ...(status !== undefined ? { status } : {}), reason: reason.replace(/\s+/g, " ").slice(0, 300) };
+}
+
+/**
+ * 表单草稿态模型目录：上游成功 → source="live" 且原样透传（去重/按 created 排序）；
+ * 任何失败（401/404/网络/不支持枚举）→ source="fallback"，models 为空并带脱敏原因，
+ * 绝不把预设列表伪装成「在线拉取结果」。
+ */
+export async function listAdhocModelCatalog(
+  input: {
+    protocol: ModelProtocol;
+    baseUrl: string;
+    apiKey?: string;
+    profileId?: string;
+    allowLocalhost?: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<ModelCatalogResult> {
+  try {
+    const models = await listAdhocModels(input, signal);
+    return { models: normalizeModelList(models), source: "live" };
+  } catch (error) {
+    // 「地址与已存档位不一致」是拒绝复用密钥的安全裁决，必须原样抛给路由层返回 400，
+    // 绝不能被降级成 fallback 目录（否则前端只看到「拉取失败」而不知道密钥已被拒绝复用）。
+    if (error instanceof ProviderGatewayError && error.code === "PROFILE_BASE_URL_MISMATCH") throw error;
+    return { models: [], source: "fallback", upstream: describeUpstream(error) };
+  }
+}
+
+/** 已保存档位的模型目录，契约与 listAdhocModelCatalog 一致。 */
+export async function listProfileModelCatalog(
+  profileId: string,
+  signal?: AbortSignal,
+): Promise<ModelCatalogResult> {
+  try {
+    const models = await listProfileModels(profileId, signal);
+    return { models: normalizeModelList(models), source: "live" };
+  } catch (error) {
+    return { models: [], source: "fallback", upstream: describeUpstream(error) };
+  }
 }

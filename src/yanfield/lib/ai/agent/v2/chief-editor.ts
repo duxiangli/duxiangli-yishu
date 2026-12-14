@@ -21,7 +21,7 @@ import { uid } from "@/lib/ui/cn";
 import { parseAuditAttribution, type AuditAttributionSummary } from "../audit-attribution";
 import { buildAuditPreflightBlock, buildAuditPreflightFromData } from "../audit-preflight";
 import { validatePatchProsePurity } from "../prose-purity-gate";
-import { mergePatchIntoParagraph } from "../patch-merge";
+import { tryMergePatchIntoParagraph } from "../patch-merge";
 import { runAgentV2Loop, type AgentV2StreamEvent } from "./loop";
 import { PROSE_RESTRAINT_RULE } from "./skills";
 import type {
@@ -42,6 +42,16 @@ export interface ChiefEditorPlan {
   writeMode: "none" | "logic_fix" | "rewrite";
   includePolish: boolean;
   reason: string;
+}
+
+/** 跨阶段（audit / logic_fix / rewrite / polish / self_verify）累计 Token 预算默认值。 */
+export const DEFAULT_CHIEF_EDITOR_TOKEN_BUDGET = 300_000;
+
+function resolveTokenBudget(explicit?: number): number {
+  if (typeof explicit === "number" && Number.isFinite(explicit) && explicit > 0) return Math.round(explicit);
+  const fromEnv = Number(process.env.YANFIELD_CHIEF_EDITOR_TOKEN_BUDGET);
+  if (Number.isFinite(fromEnv) && fromEnv > 0) return Math.round(fromEnv);
+  return DEFAULT_CHIEF_EDITOR_TOKEN_BUDGET;
 }
 
 const PURE_AUDIT_CUE_RE = /(?:只做(?:深度)?审计|深度审计|只挑刺|只查|只诊断|只做诊断|挑刺|体检|排查漏洞|逻辑审计|核查逻辑|查漏(?!并|补|修|改|润))/;
@@ -300,9 +310,15 @@ export function applyPatchesToChapterHtml(
     }
 
     if (matchedIdx >= 0) {
-      const nextText = mergePatchIntoParagraph(working[matchedIdx], anchor, repl);
-      working[matchedIdx] = nextText;
-      dirty.set(matchedIdx, nextText);
+      // 锚点必须真实命中该块才能合入；未命中（如同段已被前一条补丁改写）一律记为「未能定位」，
+      // 绝不能用 replacementText 整段覆写，静默吃掉原段其余正文。
+      const nextText = tryMergePatchIntoParagraph(working[matchedIdx], anchor, repl);
+      if (nextText === null) {
+        matchedIdx = -1;
+      } else {
+        working[matchedIdx] = nextText;
+        dirty.set(matchedIdx, nextText);
+      }
     }
     blockIndexByPatch.push(matchedIdx);
   }
@@ -546,6 +562,8 @@ export interface RunChiefEditorInput {
   allowMcp?: boolean;
   zoneAPrefix?: string;
   baseDynamicContext?: string;
+  /** 跨阶段累计 Token 上限（默认 300_000；也可用 YANFIELD_CHIEF_EDITOR_TOKEN_BUDGET 覆盖）。 */
+  tokenBudget?: number;
   signal?: AbortSignal;
 }
 
@@ -608,10 +626,36 @@ export async function* runChiefEditorOrchestrator(
   let memoryPatchesEmitted: MemoryPatchProposal[] = [];
   let totalSteps = 0;
 
+  // 跨阶段累计 Token 熔断：超预算后不再启动新阶段，避免一次「全面精修」把整本书的额度烧光。
+  const tokenBudget = resolveTokenBudget(input.tokenBudget);
+  let usedTokens = 0;
+  const trackUsage = (ev: { type: string; inputTokens?: number; outputTokens?: number }) => {
+    if (ev.type !== "usage") return;
+    usedTokens += (ev.inputTokens ?? 0) + (ev.outputTokens ?? 0);
+  };
+  const overBudget = (): boolean => usedTokens >= tokenBudget;
+  const budgetSkipUpdate = (
+    stage: ChiefEditorStageId,
+    role: ModelTaskRole,
+    modelLabel: string,
+  ): ChiefEditorStreamEvent => ({
+    type: "stage_update",
+    update: {
+      stage,
+      status: "skipped",
+      role,
+      modelLabel,
+      summary: `累计已消耗约 ${usedTokens} tokens，超过本轮主编预算上限 ${tokenBudget}，不再启动该阶段`,
+    },
+  });
+
   // =========================================================================
   // 阶段 1：前置体检 + 分维深度审计（audit 槽位）
   // =========================================================================
-  if (plan.stages.includes("audit")) {
+  if (plan.stages.includes("audit") && overBudget()) {
+    const auditModel = resolveStageModel("audit", input.userOverrideProfileId, input.userOverrideModel);
+    yield budgetSkipUpdate("audit", "audit", auditModel.modelLabel);
+  } else if (plan.stages.includes("audit")) {
     const auditModel = resolveStageModel("audit", input.userOverrideProfileId, input.userOverrideModel);
     yield {
       type: "stage_update",
@@ -658,6 +702,7 @@ export async function* runChiefEditorOrchestrator(
       signal: input.signal,
     })) {
       input.signal?.throwIfAborted();
+      trackUsage(ev);
       if (ev.type === "text_delta") {
         stage1Text += ev.text;
       } else if (ev.type === "done") {
@@ -795,7 +840,10 @@ export async function* runChiefEditorOrchestrator(
   const stage3Id: ChiefEditorStageId = plan.stages.includes("rewrite") ? "rewrite" : "logic_fix";
   const stage3Origin: TextPatchOrigin = stage3Id === "rewrite" ? "rewrite" : "logic_fix";
 
-  if (runStage3) {
+  if (runStage3 && overBudget()) {
+    const rewriteModel = resolveStageModel("rewrite", input.userOverrideProfileId, input.userOverrideModel);
+    yield budgetSkipUpdate(stage3Id, "rewrite", rewriteModel.modelLabel);
+  } else if (runStage3) {
     const rewriteModel = resolveStageModel("rewrite", input.userOverrideProfileId, input.userOverrideModel);
     const shouldSkipLogicFix =
       stage3Id === "logic_fix" &&
@@ -862,6 +910,7 @@ export async function* runChiefEditorOrchestrator(
         signal: input.signal,
       })) {
         input.signal?.throwIfAborted();
+        trackUsage(ev);
         if (ev.type === "text_patch") {
           stage3Patches.push({ ...ev.proposal, origin: stage3Origin });
         } else if (ev.type === "memory_patch_proposal") {
@@ -905,7 +954,10 @@ export async function* runChiefEditorOrchestrator(
   // 阶段 4：减法润色（writing 槽位，按需启用）
   // =========================================================================
   const stage4Patches: TextPatchProposal[] = [];
-  if (plan.stages.includes("polish")) {
+  if (plan.stages.includes("polish") && overBudget()) {
+    const writingModel = resolveStageModel("writing", input.userOverrideProfileId, input.userOverrideModel);
+    yield budgetSkipUpdate("polish", "writing", writingModel.modelLabel);
+  } else if (plan.stages.includes("polish")) {
     const writingModel = resolveStageModel("writing", input.userOverrideProfileId, input.userOverrideModel);
     // 若是 full_refine 且阶段 1-2 检出 0 正文硬伤、仅含档案问题且用户没有单独强调润色，则按需仍可执行润色；
     // 除非显式为纯档案问题且无需改稿（此处仅当 plan.includePolish 为 true 才运行）。
@@ -959,6 +1011,7 @@ export async function* runChiefEditorOrchestrator(
       signal: input.signal,
     })) {
       input.signal?.throwIfAborted();
+      trackUsage(ev);
       if (ev.type === "text_patch") {
         stage4Patches.push({ ...ev.proposal, origin: "polish" });
       } else if (ev.type === "done") {
@@ -1010,8 +1063,10 @@ export async function* runChiefEditorOrchestrator(
       outline,
     });
 
-    // 若命中异常，带具体失败清单触发最多 1 次定向回炉修正
-    if (!verification.passed && combinedPatches.length > 0) {
+    // 若命中异常，带具体失败清单触发最多 1 次定向回炉修正（超预算时不再回炉，避免继续烧额度）
+    if (!verification.passed && combinedPatches.length > 0 && overBudget()) {
+      yield budgetSkipUpdate("self_verify", "rewrite", rewriteModel.modelLabel);
+    } else if (!verification.passed && combinedPatches.length > 0) {
       retryCount = 1;
       const issueListText = verification.issues.map((it, idx) => `${idx + 1}. ${it.message}`).join("\n");
       const failingPatchesText = verification.failingPatchIndices
@@ -1045,6 +1100,7 @@ export async function* runChiefEditorOrchestrator(
         signal: input.signal,
       })) {
         input.signal?.throwIfAborted();
+        trackUsage(ev);
         if (ev.type === "text_patch") {
           retryPatches.push(ev.proposal);
         } else if (ev.type === "done") {

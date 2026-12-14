@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { ApiError, apiDelete, apiGet, apiPost } from "@/lib/client/api";
 import { useT } from "@/lib/i18n";
+import { yanfieldPortal } from "@/lib/ui/portal";
 import type {
   MemoryEvidenceAnchor,
   MemoryHookPriority,
@@ -310,7 +311,10 @@ export function MemoryDiffReviewCard({
   const jumpToEvidenceQuote = (quote: string, matchIndex = 0) => {
     const clean = quote.trim();
     if (!clean || typeof document === "undefined") return;
-    const editorRoot = document.querySelector(".ProseMirror");
+    // 编辑器挂在 shadow root 里：document.querySelector 穿不过 shadow 边界，必须先在当前 root 查。
+    const rootNode = yanfieldPortal().getRootNode() as Document | ShadowRoot;
+    const scope = typeof rootNode?.querySelector === "function" ? rootNode : document;
+    const editorRoot = scope.querySelector(".ProseMirror") ?? document.querySelector(".ProseMirror");
     if (!editorRoot) return;
     const walker = document.createTreeWalker(editorRoot, NodeFilter.SHOW_TEXT);
     const hits: Array<{ node: Text; offset: number }> = [];

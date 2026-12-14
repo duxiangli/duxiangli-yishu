@@ -116,8 +116,14 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
   React.useEffect(() => {
     if (!selectionPopup) return;
     const onPointerDown = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target?.closest("[data-markup-toolbar]")) return;
+      // 整个界面挂在 shadow root 里：document 上的监听收到的是跨 shadow 边界后的重定向事件，
+      // e.target 会变成 shadow host，于是「在 target 上 closest 工具栏」恒为 null，
+      // 点工具栏里的按钮反而被当成「点了外部」。composedPath() 保留真实路径，必须用它判断。
+      const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+      const insideToolbar = path.length > 0
+        ? path.some((node) => node instanceof Element && node.matches?.("[data-markup-toolbar]"))
+        : Boolean((e.target as HTMLElement | null)?.closest?.("[data-markup-toolbar]"));
+      if (insideToolbar) return;
       setSelectionPopup(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {

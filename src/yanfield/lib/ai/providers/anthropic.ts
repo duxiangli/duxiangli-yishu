@@ -5,6 +5,7 @@
  * - 解析 content_block_delta (text_delta / thinking_delta) 与 cache_read/creation_input_tokens。
  */
 import { assertSafeProviderUrl, formatProviderConnectionError, ProviderGatewayError, sanitizeProviderError } from "./security";
+import { createGatewayWatchdog, readWithWatchdog, releaseReaderSafely, gatewayTimeoutProviderError, nonStreamingTimeoutSignal } from "./gateway-timeouts";
 import type {
   ProviderAdapter,
   ProviderModelInfo,
@@ -153,16 +154,26 @@ export const anthropicAdapter: ProviderAdapter = {
       }
     }
 
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      signal: request.signal,
-      redirect: "error",
-    });
+    // 总时限 + 建连/首帧 + 流式空闲；与调用方 AbortSignal 联动，防止上游挂住导致 run 永久 running。
+    const watchdog = createGatewayWatchdog(request.signal, request.timeouts);
+    let res: Response;
+    try {
+      res = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: watchdog.signal,
+        redirect: "error",
+      });
+    } catch (error) {
+      watchdog.cleanup();
+      if (watchdog.signal.aborted) throw watchdog.signal.reason ?? error;
+      throw error;
+    }
 
     if (!res.ok) {
       const errText = sanitizeProviderError(await res.text().catch(() => ""), creds.apiKey);
+      watchdog.cleanup();
       throw new ProviderGatewayError(
         res.status === 400 ? "UPSTREAM_BAD_REQUEST" : `UPSTREAM_HTTP_${res.status}`,
         `Anthropic 上游返回 ${res.status}: ${errText || res.statusText}`,
@@ -173,6 +184,7 @@ export const anthropicAdapter: ProviderAdapter = {
 
     const reader = res.body?.getReader();
     if (!reader) {
+      watchdog.cleanup();
       yield { type: "done" };
       return;
     }
@@ -188,8 +200,7 @@ export const anthropicAdapter: ProviderAdapter = {
 
     try {
       while (true) {
-        request.signal?.throwIfAborted();
-        const { value, done } = await reader.read();
+        const { value, done } = await readWithWatchdog(reader, watchdog);
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split(/\r?\n/);
@@ -261,7 +272,8 @@ export const anthropicAdapter: ProviderAdapter = {
         }
       }
     } finally {
-      reader.releaseLock();
+      await releaseReaderSafely(reader);
+      watchdog.cleanup();
     }
 
     if (
@@ -339,7 +351,16 @@ export const anthropicAdapter: ProviderAdapter = {
       "anthropic-version": "2023-06-01",
     };
     if (creds.apiKey.trim()) headers["x-api-key"] = creds.apiKey.trim();
-    const res = await fetch(endpoint, { method: "GET", headers, signal, redirect: "error" });
+    // 非流式请求同样必须有超时：模型列表接口挂住会让「拉取最新模型」永远转圈。
+    const fetchSignal = nonStreamingTimeoutSignal(signal);
+    let res: Response;
+    try {
+      res = await fetch(endpoint, { method: "GET", cache: "no-store", headers, signal: fetchSignal, redirect: "error" });
+    } catch (error) {
+      const timeout = gatewayTimeoutProviderError(fetchSignal, "获取模型列表超时");
+      if (timeout) throw timeout;
+      throw error;
+    }
     if (!res.ok) {
       const errText = sanitizeProviderError(await res.text().catch(() => ""), creds.apiKey);
       throw new ProviderGatewayError(`UPSTREAM_HTTP_${res.status}`, `获取模型列表失败 (${res.status}): ${errText}`, res.status);

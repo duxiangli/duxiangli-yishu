@@ -68,9 +68,19 @@ type DropTarget =
   | { kind: "chapter"; volumeId: string | null; insertAt: number };
 
 /** 触屏没有 HTML5 拖拽，用指针下的 data-drop 行计算插入点。 */
-function dropFromPoint(x: number, y: number, drag: DragPayload | null): DropTarget | null {
+function dropFromPoint(
+  x: number,
+  y: number,
+  drag: DragPayload | null,
+  origin?: Element | null,
+): DropTarget | null {
   if (!drag || typeof document === "undefined") return null;
-  const hit = document.elementFromPoint(x, y);
+  // 目录树挂在 shadow root 里：document.elementFromPoint 只会返回 shadow host，
+  // 必须先在事件节点所属的 root 上取元素，否则触屏拖拽永远命中不到 [data-drop] 行。
+  const root = origin?.getRootNode?.() as Document | ShadowRoot | undefined;
+  const hit = root && typeof (root as ShadowRoot).elementFromPoint === "function"
+    ? (root as ShadowRoot).elementFromPoint(x, y)
+    : document.elementFromPoint(x, y);
   const row = hit?.closest("[data-drop]");
   if (!(row instanceof HTMLElement)) return null;
   const index = Number(row.dataset.index ?? "0");
@@ -200,7 +210,7 @@ export function ChapterTree({
     },
     onPointerMove: (event: React.PointerEvent<HTMLSpanElement>) => {
       if (event.pointerType === "mouse" || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
-      const next = dropFromPoint(event.clientX, event.clientY, dragRef.current);
+      const next = dropFromPoint(event.clientX, event.clientY, dragRef.current, event.currentTarget);
       if (next) rememberDrop(next);
     },
     onPointerUp: (event: React.PointerEvent<HTMLSpanElement>) => {

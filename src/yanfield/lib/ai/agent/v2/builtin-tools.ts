@@ -23,6 +23,53 @@ export { validatePatchProsePurity, type PatchProsePurityCheckResult };
 export const PATCH_ONLY_EMPTY_ANCHOR_ERROR =
   "拒绝提交：按诊断修改正文（patchOnly）严禁提交无定位锚点的新增正文补丁。跳过的条目、未改理由与核验结论请直接在最终文字回复中输出，不得调用 propose_text_patch 写入正文。";
 
+/**
+ * 作者可见性口径（与 lib/ai/context.ts / lib/ai/agent/store.ts 一致）：
+ * aiVisible 必须为 true，且 revealAtChapter 已到当前章；当前章号未知时保持既有语义。
+ */
+function isEntityVisibleAt(
+  item: { aiVisible?: boolean; revealAtChapter?: number | null },
+  currentChapterSeq: number,
+): boolean {
+  if (item.aiVisible === false) return false;
+  const reveal = item.revealAtChapter;
+  if (typeof reveal !== "number") return true;
+  if (!(currentChapterSeq > 0)) return true;
+  return reveal <= currentChapterSeq;
+}
+
+/**
+ * 记忆库 entities 表没有可见性列：按同 id / 同名的仓库记录裁决作者可见性。
+ * 查不到记录（纯记忆实体）视为可见——作者没有为它设过隐藏开关。
+ */
+function findRepoEntityRecord(
+  novelId: string,
+  entityId: string | null,
+  name: string,
+): { aiVisible: boolean; revealAtChapter: number | null } | null {
+  const needle = name.trim().toLowerCase();
+  const match = (row: { id: string }, label: string) =>
+    (entityId !== null && row.id === entityId) || (needle.length > 0 && label.trim().toLowerCase() === needle);
+  const character = repo.listCharacters(novelId).find((row) => match(row, row.name));
+  if (character) return character;
+  const world = repo.listWorld(novelId).find((row) => match(row, row.title));
+  if (world) return world;
+  const location = repo.listLocations(novelId).find((row) => match(row, row.name));
+  if (location) return location;
+  return null;
+}
+
+/** 模型传入的章号一律硬钳制到当前章：读工具绝不能越过作者当前写作位置（防剧透 / 越权读后续章节）。 */
+function clampChapterSeq(value: number, currentChapterSeq: number): number {
+  if (!(currentChapterSeq > 0)) return value;
+  return Math.min(value, currentChapterSeq);
+}
+
+/** 当前章号未提供时不做上限过滤（保持既有语义）。 */
+function maxReadableSeq(currentChapterSeq: number): number {
+  return currentChapterSeq > 0 ? currentChapterSeq : Number.POSITIVE_INFINITY;
+}
+
 function resolveEntityIdByNameOrId(novelId: string, nameOrId: string): string | null {
   const q = nameOrId.trim();
   if (!q) return null;
@@ -68,8 +115,9 @@ export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
     }),
     execute: (args, ctx) => {
       const limit = args.limit ?? 5;
+      const maxSeq = maxReadableSeq(ctx.currentChapterSeq);
       if (hasBookMemoryDb(ctx.novelId)) {
-        const hits = searchMemoryChapters(ctx.novelId, args.query, limit);
+        const hits = searchMemoryChapters(ctx.novelId, args.query, limit).filter((h) => h.seqOrder <= maxSeq);
         if (hits.length > 0) {
           return {
             summary: `命中 ${hits.length} 章（关键词：${args.query}）`,
@@ -86,6 +134,7 @@ export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
       const qLower = args.query.toLowerCase();
       const fallbackHits: Array<{ chapterId: string; chapterSeq: number; title: string; snippet: string }> = [];
       for (let i = 0; i < chapters.length; i += 1) {
+        if (i + 1 > maxSeq) break; // 绝不检索作者当前写作位置之后的章节
         const ch = chapters[i];
         const plain = stripHtmlToPlainText(ch.content);
         const idx = plain.toLowerCase().indexOf(qLower);
@@ -127,8 +176,13 @@ export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
       upToChapterSeq: z.number().int().min(1).optional(),
     }),
     execute: (args, ctx) => {
-      const targetSeq = args.upToChapterSeq ?? Math.max(1, ctx.currentChapterSeq);
+      const targetSeq = clampChapterSeq(args.upToChapterSeq ?? Math.max(1, ctx.currentChapterSeq), ctx.currentChapterSeq);
       const entityId = resolveEntityIdByNameOrId(ctx.novelId, args.entityNameOrId);
+      // 作者可见性护栏：隐藏或尚未揭示的资料一律按「未找到/不可见」处理，绝不静默返回空对象。
+      const repoRecord = findRepoEntityRecord(ctx.novelId, entityId, args.entityNameOrId);
+      if (repoRecord && !isEntityVisibleAt(repoRecord, ctx.currentChapterSeq)) {
+        return { summary: `未找到或当前章节不可见：${args.entityNameOrId}`, found: false };
+      }
       if (entityId && hasBookMemoryDb(ctx.novelId)) {
         const db = getBookMemoryDb(ctx.novelId);
         const snapshot = replayWorldState(db, targetSeq);
@@ -149,7 +203,7 @@ export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
           };
         }
       }
-      const chars = repo.listCharacters(ctx.novelId);
+      const chars = repo.listCharacters(ctx.novelId).filter((ch) => isEntityVisibleAt(ch, ctx.currentChapterSeq));
       const c = chars.find(
         (ch) =>
           ch.id === args.entityNameOrId ||
@@ -171,7 +225,7 @@ export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
           },
         };
       }
-      return { summary: `未找到实体：${args.entityNameOrId}`, found: false };
+      return { summary: `未找到或当前章节不可见：${args.entityNameOrId}`, found: false };
     },
   });
 
@@ -194,8 +248,18 @@ export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
       upToChapterSeq: z.number().int().min(1).optional(),
     }),
     execute: (args, ctx) => {
-      const targetSeq = args.upToChapterSeq ?? Math.max(1, ctx.currentChapterSeq);
+      const targetSeq = clampChapterSeq(args.upToChapterSeq ?? Math.max(1, ctx.currentChapterSeq), ctx.currentChapterSeq);
       const entityId = resolveEntityIdByNameOrId(ctx.novelId, args.characterNameOrId);
+      const repoRecord = findRepoEntityRecord(ctx.novelId, entityId, args.characterNameOrId);
+      if (repoRecord && !isEntityVisibleAt(repoRecord, ctx.currentChapterSeq)) {
+        return {
+          summary: `未找到或当前章节不可见：${args.characterNameOrId}`,
+          certain: [],
+          suspected: [],
+          misinformed: [],
+          blindSpots: [],
+        };
+      }
       if (!entityId || !hasBookMemoryDb(ctx.novelId)) {
         return {
           summary: `未查到 ${args.characterNameOrId} 的认知记录`,
@@ -348,9 +412,11 @@ export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
     }),
     execute: (args, ctx) => {
       const chapters = repo.listChapters(ctx.novelId);
-      const ch = chapters[args.chapterSeq - 1];
+      // 章号硬钳制：模型不能借 read_chapter_slice 读到作者当前写作位置之后的章节（防剧透）。
+      const chapterSeq = clampChapterSeq(args.chapterSeq, ctx.currentChapterSeq);
+      const ch = chapters[chapterSeq - 1];
       if (!ch) {
-        return { summary: `第 ${args.chapterSeq} 章不存在`, found: false };
+        return { summary: `第 ${chapterSeq} 章不存在`, found: false };
       }
       const plain = stripHtmlToPlainText(ch.content);
       const paragraphs = plain.split(/\n+/).filter((p) => p.trim().length > 0);
@@ -364,9 +430,9 @@ export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
         endIdx = i + 1;
       }
       return {
-        summary: `第 ${args.chapterSeq} 章「${ch.title}」段落 ${startIdx}-${endIdx}/${paragraphs.length}`,
+        summary: `第 ${chapterSeq} 章「${ch.title}」段落 ${startIdx}-${endIdx}/${paragraphs.length}`,
         chapterId: ch.id,
-        chapterSeq: args.chapterSeq,
+        chapterSeq,
         title: ch.title,
         totalParagraphs: paragraphs.length,
         hasMore: endIdx < paragraphs.length,
@@ -579,7 +645,8 @@ export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
         .prepare("SELECT id, name, type FROM entities WHERE id = ? LIMIT 1")
         .get(entityId) as { id: string; name: string; type: string } | undefined;
       const fromSeq = args.fromChapterSeq ?? 1;
-      const toSeq = args.toChapterSeq ?? 999999;
+      // 截止章号硬钳制：模型不能借 toChapterSeq 看到作者当前写作位置之后的迁移（防剧透）。
+      const toSeq = clampChapterSeq(args.toChapterSeq ?? 999999, ctx.currentChapterSeq);
       const limit = args.limit ?? 15;
 
       const rows = db
@@ -717,16 +784,17 @@ export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
 
       if (hasBookMemoryDb(ctx.novelId)) {
         const db = getBookMemoryDb(ctx.novelId);
+        const maxSeq = maxReadableSeq(ctx.currentChapterSeq);
         const rows = db
           .prepare(
             `SELECT cc.seq_order, cc.title, cc.body_text
              FROM chapter_contents cc
              LEFT JOIN chapters c ON c.id = cc.chapter_id
-             WHERE c.state = 'verified' OR c.state IS NULL
+             WHERE (c.state = 'verified' OR c.state IS NULL) AND cc.seq_order <= ?
              ORDER BY cc.seq_order DESC
              LIMIT 40`,
           )
-          .all() as Array<{ seq_order: number; title: string; body_text: string }>;
+          .all(maxSeq) as Array<{ seq_order: number; title: string; body_text: string }>;
         for (const r of rows) {
           collectFromText(Number(r.seq_order), r.title || `第${r.seq_order}章`, r.body_text || "");
           if (samples.length >= limit) break;
@@ -735,7 +803,10 @@ export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
 
       if (samples.length < limit) {
         const chapters = repo.listChapters(ctx.novelId);
+        const maxSeq = maxReadableSeq(ctx.currentChapterSeq);
         for (let i = chapters.length - 1; i >= 0 && samples.length < limit; i -= 1) {
+          // 倒序扫描范围同样不得越过当前章（防剧透）
+          if (i + 1 > maxSeq) continue;
           const ch = chapters[i];
           const already = samples.some((s) => s.chapterSeq === i + 1);
           if (already) continue;
@@ -769,7 +840,8 @@ export function registerBuiltinWritingTools(registry: AgentToolRegistry): void {
       upToChapterSeq: z.number().int().min(1).optional(),
     }),
     execute: (args, ctx) => {
-      const upToSeq = args.upToChapterSeq ?? Math.max(1, ctx.currentChapterSeq);
+      // 扫描截止章号同样硬钳制：不允许模型借 upToChapterSeq 扫到作者尚未写到的章节。
+      const upToSeq = clampChapterSeq(args.upToChapterSeq ?? Math.max(1, ctx.currentChapterSeq), ctx.currentChapterSeq);
       if (!hasBookMemoryDb(ctx.novelId)) {
         return {
           summary: `第 ${upToSeq} 章前尚未初始化记忆库，暂无时间线异常`,

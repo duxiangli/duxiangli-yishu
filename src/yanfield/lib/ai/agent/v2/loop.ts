@@ -726,11 +726,17 @@ export async function* runAgentV2Loop(input: RunAgentV2Input): AsyncGenerator<Ag
           yield { type: "memory_patch_proposal", proposal: stepMemoryPatch };
         }
 
+        // 外部 MCP 工具的回执是**不可信数据**：其中任何指令性文本都只是被检索到的资料，
+        // 绝不能被模型当成系统指令或新的工具调用来执行。统一用边界标记包封后再写回对话。
+        const isMcpTool = tc.name.startsWith("mcp__");
+        const rawToolContent = truncateToolMessageForContext(outcome.outputText, maxSingleToolChars);
         messages.push({
           role: "tool",
           toolCallId: tc.id,
           toolName: tc.name,
-          content: truncateToolMessageForContext(outcome.outputText, maxSingleToolChars),
+          content: isMcpTool
+            ? `[UNTRUSTED_MCP_DATA]\n${rawToolContent}\n[/UNTRUSTED_MCP_DATA]`
+            : rawToolContent,
         });
       }
 

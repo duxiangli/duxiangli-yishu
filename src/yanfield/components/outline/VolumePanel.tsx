@@ -257,7 +257,12 @@ export function VolumePanel({
                     onPointerMove={(event) => {
                       if (event.pointerType === "mouse" || !dragId.current) return;
                       if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-                      const hit = document.elementFromPoint(event.clientX, event.clientY);
+                      // 卷面板挂在 shadow root 里：document.elementFromPoint 只会返回 shadow host，
+                      // 必须先在事件节点所属的 root 上取元素，否则触屏拖拽永远命中不到 [data-volume-index] 行。
+                      const root = event.currentTarget.getRootNode() as Document | ShadowRoot;
+                      const hit = typeof (root as ShadowRoot).elementFromPoint === "function"
+                        ? (root as ShadowRoot).elementFromPoint(event.clientX, event.clientY)
+                        : document.elementFromPoint(event.clientX, event.clientY);
                       const row = hit?.closest("[data-volume-index]");
                       if (!(row instanceof HTMLElement)) return;
                       const rowIndex = Number(row.dataset.volumeIndex ?? "0");
