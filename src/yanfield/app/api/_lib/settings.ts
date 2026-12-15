@@ -1,47 +1,103 @@
 /**
  * 设置 PATCH 的深度合并与数值收敛。
- * repo.saveSettings 是浅合并，这里先按现有设置做深合并，避免子对象丢字段。
+ *
+ * `repo.saveSettings` 只做浅合并，所以这里按「标量调参器 / 枚举表 / 分区合并器」
+ * 三层声明式结构，把入参合并到现有设置上，避免重复模板与漏合并。
  */
 import { ApiError } from "@/lib/api-utils";
 import { MAX_CONTEXT_BUDGET, MAX_OUTPUT_TOKENS } from "@/lib/types";
 import { unifyModelSettings } from "@/lib/model-settings";
-import type { AgentId, AgentPersonaOverride, AiPricing, AppSettings, ContextConfig, GoldenSnippet, MemeConfig, RagConfig, StyleDnaConfig } from "@/lib/types";
+import type {
+  AgentId,
+  AgentPersonaOverride,
+  AiPricing,
+  AppSettings,
+  ContextConfig,
+  GoldenSnippet,
+  MemeConfig,
+  RagConfig,
+  StyleDnaConfig,
+} from "@/lib/types";
 import { AGENT_IDS, isObject, pickEnum, pickFields, type FieldSpec, type Json } from "./http";
 
 type Models = AppSettings["models"];
 type CustomAgent = AppSettings["customAgent"];
 type AgentOverrides = AppSettings["agentOverrides"];
 
-const SIMPLE_FIELDS: FieldSpec = {
-  editorFontSize: "num",
-  editorLineHeight: "num",
-  editorFontWeight: "num",
-  editorLetterSpacing: "num",
-  paragraphSpacing: "num",
-  pagePaddingX: "num",
-  pagePaddingY: "num",
-  maxContentWidth: "num",
-  firstLineIndent: "bool",
-  autoSave: "bool",
-  autoSaveDelayMs: "num",
-  typewriterMode: "bool",
-  focusMode: "bool",
-  showStatusBar: "bool",
-  showInlineHints: "bool",
-  motionEnabled: "bool",
-  dailyWordGoal: "num",
-  standaloneSetupCompleted: "bool",
-  memoryAutoExtractOnLeave: "bool",
-  memoryAutoExtractMinCharDelta: "num",
+const fail = (message: string): never => {
+  throw new ApiError(message, 400);
 };
 
-const THEMES = ["light", "dark", "system"] as const;
-const UI_FONTS = ["standard", "large", "xlarge"] as const;
-const PROSE_FONTS = ["serif", "sans"] as const;
-const SUMMARY_MODES = ["summary", "tail"] as const;
-const CHARACTER_DETAILS = ["brief", "standard", "full"] as const;
+const objectOrFail = (value: unknown, message: string): Json => {
+  if (!isObject(value)) fail(message);
+  return value as Json;
+};
 
-const CONTEXT_BOOL_KEYS = [
+const integerRange = (value: number, low: number, high: number): number =>
+  Math.min(high, Math.max(low, Math.round(value)));
+
+const decimalRange = (value: number, low: number, high: number): number =>
+  Math.min(high, Math.max(low, Math.round(value * 100) / 100));
+
+const round4 = (value: number): number => Math.round(value * 10000) / 10000;
+
+const WEIGHT_CHOICES = [300, 400, 500, 600] as const;
+const closestWeight = (value: number): number =>
+  WEIGHT_CHOICES.reduce((best, weight) => (Math.abs(weight - value) < Math.abs(best - value) ? weight : best));
+
+/* ------------------------------ 标量字段 ------------------------------ */
+
+const SCALAR_SPEC = Object.fromEntries(
+  [
+    ["editorFontSize", "num"],
+    ["editorLineHeight", "num"],
+    ["editorFontWeight", "num"],
+    ["editorLetterSpacing", "num"],
+    ["paragraphSpacing", "num"],
+    ["pagePaddingX", "num"],
+    ["pagePaddingY", "num"],
+    ["maxContentWidth", "num"],
+    ["firstLineIndent", "bool"],
+    ["autoSave", "bool"],
+    ["autoSaveDelayMs", "num"],
+    ["typewriterMode", "bool"],
+    ["focusMode", "bool"],
+    ["showStatusBar", "bool"],
+    ["showInlineHints", "bool"],
+    ["motionEnabled", "bool"],
+    ["dailyWordGoal", "num"],
+    ["standaloneSetupCompleted", "bool"],
+    ["memoryAutoExtractOnLeave", "bool"],
+    ["memoryAutoExtractMinCharDelta", "num"],
+  ] as const,
+) as FieldSpec;
+
+const SCALAR_TUNERS: Readonly<Record<string, (value: number) => number>> = {
+  editorFontSize: (value) => integerRange(value, 12, 36),
+  editorLineHeight: (value) => decimalRange(value, 1.2, 3),
+  editorFontWeight: closestWeight,
+  editorLetterSpacing: (value) => decimalRange(value, 0, 0.1),
+  paragraphSpacing: (value) => integerRange(value, 0, 40),
+  pagePaddingX: (value) => integerRange(value, 16, 160),
+  pagePaddingY: (value) => integerRange(value, 16, 160),
+  maxContentWidth: (value) => {
+    const width = integerRange(value, 0, 1100);
+    return width === 0 ? 0 : Math.max(620, width);
+  },
+  autoSaveDelayMs: (value) => integerRange(value, 200, 10000),
+  dailyWordGoal: (value) => integerRange(value, 0, 100000),
+  memoryAutoExtractMinCharDelta: (value) => integerRange(value, 50, 2000),
+};
+
+const ENUM_FIELDS = [
+  ["theme", ["light", "dark", "system"], "主题"],
+  ["proseFont", ["serif", "sans"], "正文字体"],
+  ["uiFont", ["standard", "large", "xlarge"], "界面字号"],
+] as const;
+
+/* ------------------------------ 分区合并器 ------------------------------ */
+
+const CONTEXT_FLAGS = [
   "includeNovelOutline",
   "includeVolumeOutline",
   "includeChapterBlueprint",
@@ -52,273 +108,290 @@ const CONTEXT_BOOL_KEYS = [
   "includeStyleGuide",
   "includeSelection",
 ] as const;
+const CONTEXT_NUMBERS = ["includeChapterSummaries", "archiveDepth", "contextBudget", "maxTokens"] as const;
+const SUMMARY_MODES = ["summary", "tail"] as const;
+const CHARACTER_DETAILS = ["brief", "standard", "full"] as const;
 
-const CONTEXT_NUM_KEYS = ["includeChapterSummaries", "archiveDepth", "contextBudget", "maxTokens"] as const;
-
-const AGENT_KEYS = ["name", "role", "persona", "greeting"] as const;
-
-/** 智能体人设覆盖允许的字段与长度上限（与设置「智能体」分组一一对应）。 */
-const AGENT_OVERRIDE_KEYS = ["name", "role", "description", "greeting", "instructions"] as const;
-const AGENT_OVERRIDE_LIMIT = 500;
-
-function clampInt(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, Math.round(value)));
-}
-
-function mergeContext(current: ContextConfig, raw: unknown): ContextConfig {
-  if (!isObject(raw)) throw new ApiError("defaultContext 必须是对象", 400);
-  const next: ContextConfig = { ...current };
-  for (const key of CONTEXT_BOOL_KEYS) {
-    const value = raw[key];
+function readContext(base: ContextConfig, incoming: unknown): ContextConfig {
+  const source = objectOrFail(incoming, "defaultContext 必须是对象");
+  const merged: Record<string, unknown> = { ...base };
+  for (const flag of CONTEXT_FLAGS) {
+    const value = source[flag];
     if (value === undefined) continue;
-    if (typeof value !== "boolean") throw new ApiError(`defaultContext.${key} 必须是布尔值`, 400);
-    next[key] = value;
+    if (typeof value !== "boolean") fail(`defaultContext.${flag} 必须是布尔值`);
+    merged[flag] = value;
   }
-  for (const key of CONTEXT_NUM_KEYS) {
-    const value = raw[key];
-    if (value === undefined) continue;
-    const num = Number(value);
-    if (!Number.isFinite(num) || num < 0) throw new ApiError(`defaultContext.${key} 必须是非负数字`, 400);
-    if (key === "contextBudget" && num > MAX_CONTEXT_BUDGET) throw new ApiError(`上下文预算最多 ${MAX_CONTEXT_BUDGET} tokens`, 400);
-    if (key === "maxTokens" && num > MAX_OUTPUT_TOKENS) throw new ApiError(`单次输出上限最多 ${MAX_OUTPUT_TOKENS} tokens`, 400);
-    next[key] = Math.floor(num);
-  }
-  if (raw.customInstruction !== undefined) {
-    if (typeof raw.customInstruction !== "string") {
-      throw new ApiError("defaultContext.customInstruction 必须是字符串", 400);
+  for (const field of CONTEXT_NUMBERS) {
+    const raw = source[field];
+    if (raw === undefined) continue;
+    const amount = Number(raw);
+    if (!Number.isFinite(amount) || amount < 0) fail(`defaultContext.${field} 必须是非负数字`);
+    if (field === "contextBudget" && amount > MAX_CONTEXT_BUDGET) {
+      fail(`上下文预算最多 ${MAX_CONTEXT_BUDGET} tokens`);
     }
-    next.customInstruction = raw.customInstruction;
+    if (field === "maxTokens" && amount > MAX_OUTPUT_TOKENS) {
+      fail(`单次输出上限最多 ${MAX_OUTPUT_TOKENS} tokens`);
+    }
+    merged[field] = Math.floor(amount);
   }
-  const summaryMode = pickEnum(raw, "chapterSummaryMode", SUMMARY_MODES, "defaultContext.chapterSummaryMode");
-  if (summaryMode) next.chapterSummaryMode = summaryMode;
-  const characterDetail = pickEnum(raw, "characterDetail", CHARACTER_DETAILS, "defaultContext.characterDetail");
-  if (characterDetail) next.characterDetail = characterDetail;
-  return next;
+  if (source.customInstruction !== undefined) {
+    if (typeof source.customInstruction !== "string") fail("defaultContext.customInstruction 必须是字符串");
+    merged.customInstruction = source.customInstruction;
+  }
+  const summaryMode = pickEnum(source, "chapterSummaryMode", SUMMARY_MODES, "defaultContext.chapterSummaryMode");
+  if (summaryMode !== undefined) merged.chapterSummaryMode = summaryMode;
+  const detail = pickEnum(source, "characterDetail", CHARACTER_DETAILS, "defaultContext.characterDetail");
+  if (detail !== undefined) merged.characterDetail = detail;
+  return merged as unknown as ContextConfig;
 }
 
-function mergeModels(current: Models, raw: unknown): Models {
-  if (!isObject(raw)) throw new ApiError("models 必须是对象", 400);
-  const next: Models = { chat: { ...current.chat }, prose: { ...current.prose } };
-  for (const role of ["chat", "prose"] as const) {
-    const value = raw[role];
-    if (value === undefined) continue;
-    if (!isObject(value)) throw new ApiError(`models.${role} 必须是对象`, 400);
-    if (value.providerId !== undefined) {
-      const providerId = value.providerId;
+function readModels(base: Models, incoming: unknown): Models {
+  const source = objectOrFail(incoming, "models 必须是对象");
+  const merged: Models = { chat: { ...base.chat }, prose: { ...base.prose } };
+  for (const slot of ["chat", "prose"] as const) {
+    const slotValue = source[slot];
+    if (slotValue === undefined) continue;
+    if (!isObject(slotValue)) fail(`models.${slot} 必须是对象`);
+    const slotObject = slotValue as Json;
+    if (slotObject.providerId !== undefined) {
+      const providerId = slotObject.providerId;
       if (providerId !== null && typeof providerId !== "string") {
-        throw new ApiError(`models.${role}.providerId 必须是字符串或 null`, 400);
+        fail(`models.${slot}.providerId 必须是字符串或 null`);
       }
-      next[role].providerId = providerId as string | null;
+      merged[slot].providerId = providerId as string | null;
     }
-    if (value.model !== undefined) {
-      if (typeof value.model !== "string") throw new ApiError(`models.${role}.model 必须是字符串`, 400);
-      next[role].model = value.model.trim();
+    if (slotObject.model !== undefined) {
+      if (typeof slotObject.model !== "string") fail(`models.${slot}.model 必须是字符串`);
+      merged[slot].model = (slotObject.model as string).trim();
     }
   }
-  const rawObject = raw as { chat?: unknown; prose?: unknown };
-  if (rawObject.chat !== undefined) return unifyModelSettings({ ...next, prose: next.chat });
-  if (rawObject.prose !== undefined) return unifyModelSettings({ ...next, chat: next.prose });
-  return unifyModelSettings(next);
+  if (source.chat !== undefined) return unifyModelSettings({ ...merged, prose: merged.chat });
+  if (source.prose !== undefined) return unifyModelSettings({ ...merged, chat: merged.prose });
+  return unifyModelSettings(merged);
 }
 
-function mergeCustomAgent(current: CustomAgent, raw: unknown): CustomAgent {
-  if (!isObject(raw)) throw new ApiError("customAgent 必须是对象", 400);
-  const next: CustomAgent = { ...current };
-  for (const key of AGENT_KEYS) {
-    const value = raw[key];
+const CUSTOM_AGENT_KEYS = ["name", "role", "persona", "greeting"] as const;
+
+function readCustomAgent(base: CustomAgent, incoming: unknown): CustomAgent {
+  const source = objectOrFail(incoming, "customAgent 必须是对象");
+  const merged: Record<string, string> = { ...base };
+  for (const key of CUSTOM_AGENT_KEYS) {
+    const value = source[key];
     if (value === undefined) continue;
-    if (typeof value !== "string") throw new ApiError(`customAgent.${key} 必须是字符串`, 400);
-    next[key] = value;
+    if (typeof value !== "string") fail(`customAgent.${key} 必须是字符串`);
+    merged[key] = value as string;
   }
-  return next;
+  return merged as CustomAgent;
 }
 
-/** 合并单个智能体的人设覆盖：字符串字段 trim + 限长，空字符串表示删除该字段。 */
-function mergeAgentOverride(current: AgentPersonaOverride, raw: Json, agentId: AgentId): AgentPersonaOverride {
-  const next: AgentPersonaOverride = { ...current };
-  for (const key of AGENT_OVERRIDE_KEYS) {
-    const value = raw[key];
+const OVERRIDE_FIELDS = ["name", "role", "description", "greeting", "instructions"] as const;
+const OVERRIDE_LIMIT = 500;
+
+function readOneOverride(current: AgentPersonaOverride, source: Json, agentId: AgentId): AgentPersonaOverride {
+  const next: Record<string, unknown> = { ...current };
+  for (const key of OVERRIDE_FIELDS) {
+    const value = source[key];
     if (value === undefined) continue;
-    if (typeof value !== "string") throw new ApiError(`agentOverrides.${agentId}.${key} 必须是字符串`, 400);
-    const trimmed = value.trim().slice(0, AGENT_OVERRIDE_LIMIT);
-    if (trimmed) next[key] = trimmed;
+    if (typeof value !== "string") fail(`agentOverrides.${agentId}.${key} 必须是字符串`);
+    const normalized = (value as string).trim().slice(0, OVERRIDE_LIMIT);
+    if (normalized) next[key] = normalized;
     else delete next[key];
   }
-  return next;
+  return next as AgentPersonaOverride;
 }
 
-function mergeAgentOverrides(current: AgentOverrides, raw: unknown): AgentOverrides {
-  if (!isObject(raw)) throw new ApiError("agentOverrides 必须是对象", 400);
-  const next: AgentOverrides = { ...current };
-  for (const [agentId, value] of Object.entries(raw)) {
-    if (!AGENT_IDS.includes(agentId as AgentId)) {
-      throw new ApiError(`agentOverrides.${agentId} 不是有效的智能体 id`, 400);
+function readOverrides(base: AgentOverrides, incoming: unknown): AgentOverrides {
+  const source = objectOrFail(incoming, "agentOverrides 必须是对象");
+  const merged: AgentOverrides = { ...base };
+  for (const [rawId, entry] of Object.entries(source)) {
+    if (!AGENT_IDS.includes(rawId as AgentId)) fail(`agentOverrides.${rawId} 不是有效的智能体 id`);
+    if (!isObject(entry)) fail(`agentOverrides.${rawId} 必须是对象`);
+    const id = rawId as AgentId;
+    const combined = readOneOverride(merged[id] ?? {}, entry as Json, id);
+    if (Object.keys(combined).length > 0) merged[id] = combined;
+    else delete merged[id];
+  }
+  return merged;
+}
+
+const PRICING_FIELDS = ["inputPerMillion", "outputPerMillion", "cachedInputPerMillion"] as const;
+
+function readPricing(base: AiPricing, incoming: unknown): AiPricing {
+  const source = objectOrFail(incoming, "aiPricing 必须是对象");
+  const merged: Record<string, unknown> = { ...base };
+  for (const key of PRICING_FIELDS) {
+    const raw = source[key];
+    if (raw === undefined) continue;
+    if (key === "cachedInputPerMillion" && raw === null) {
+      delete merged.cachedInputPerMillion;
+      continue;
     }
-    const id = agentId as AgentId;
-    if (!isObject(value)) throw new ApiError(`agentOverrides.${agentId} 必须是对象`, 400);
-    const merged = mergeAgentOverride(next[id] ?? {}, value, id);
-    if (Object.keys(merged).length > 0) next[id] = merged;
-    else delete next[id];
-  }
-  return next;
-}
-
-function mergePricing(current: AiPricing, raw: unknown): AiPricing {
-  if (!isObject(raw)) throw new ApiError("aiPricing 必须是对象", 400);
-  const next: AiPricing = { ...current };
-  for (const key of ["inputPerMillion", "outputPerMillion", "cachedInputPerMillion"] as const) {
-    if (raw[key] === undefined) continue;
-    if(key==="cachedInputPerMillion" && raw[key]===null){delete next.cachedInputPerMillion;continue;}
-    const num = Number(raw[key]);
-    if (!Number.isFinite(num) || num < 0 || num > 100000) {
-      throw new ApiError(`aiPricing.${key} 必须是 0 到 100000 之间的数字`, 400);
+    const amount = Number(raw);
+    if (!Number.isFinite(amount) || amount < 0 || amount > 100000) {
+      fail(`aiPricing.${key} 必须是 0 到 100000 之间的数字`);
     }
-    next[key] = Math.round(num * 10000) / 10000;
+    merged[key] = round4(amount);
   }
-  return next;
+  return merged as unknown as AiPricing;
 }
 
-function mergeRag(current: RagConfig, raw: unknown): RagConfig {
-  if (!isObject(raw)) throw new ApiError("rag 必须是对象", 400);
-  const next: RagConfig = { ...current };
-  if (raw.enabled !== undefined) {
-    if (typeof raw.enabled !== "boolean") throw new ApiError("rag.enabled 必须是布尔值", 400);
-    next.enabled = raw.enabled;
+function readRag(base: RagConfig, incoming: unknown): RagConfig {
+  const source = objectOrFail(incoming, "rag 必须是对象");
+  const merged: RagConfig = { ...base };
+  if (source.enabled !== undefined) {
+    if (typeof source.enabled !== "boolean") fail("rag.enabled 必须是布尔值");
+    merged.enabled = source.enabled as boolean;
   }
-  if (raw.providerId !== undefined) {
-    if (raw.providerId !== null && typeof raw.providerId !== "string") throw new ApiError("rag.providerId 必须是字符串或 null", 400);
-    next.providerId = raw.providerId as string | null;
-  }
-  if (raw.model !== undefined) {
-    if (typeof raw.model !== "string") throw new ApiError("rag.model 必须是字符串", 400);
-    next.model = raw.model.trim().slice(0, 200);
-  }
-  if (raw.topK !== undefined) {
-    const value = Number(raw.topK);
-    if (!Number.isInteger(value) || value < 1 || value > 20) throw new ApiError("rag.topK 必须是 1 至 20", 400);
-    next.topK = value;
-  }
-  return next;
-}
-
-function mergeStyleDna(current: StyleDnaConfig, raw: unknown): StyleDnaConfig {
-  if (!isObject(raw)) throw new ApiError("styleDna 必须是对象", 400);
-  const next: StyleDnaConfig = { ...current };
-  if (raw.summary !== undefined) {
-    if (typeof raw.summary !== "string") throw new ApiError("styleDna.summary 必须是字符串", 400);
-    next.summary = raw.summary.trim().slice(0, 4000);
-  }
-  if (raw.forbiddenWords !== undefined) {
-    if (!Array.isArray(raw.forbiddenWords) || raw.forbiddenWords.length > 200 || raw.forbiddenWords.some((word) => typeof word !== "string")) {
-      throw new ApiError("styleDna.forbiddenWords 格式不正确", 400);
+  if (source.providerId !== undefined) {
+    if (source.providerId !== null && typeof source.providerId !== "string") {
+      fail("rag.providerId 必须是字符串或 null");
     }
-    next.forbiddenWords = [...new Set(raw.forbiddenWords.map((word) => word.trim().slice(0, 100)).filter(Boolean))];
+    merged.providerId = source.providerId as string | null;
   }
-  return next;
+  if (source.model !== undefined) {
+    if (typeof source.model !== "string") fail("rag.model 必须是字符串");
+    merged.model = (source.model as string).trim().slice(0, 200);
+  }
+  if (source.topK !== undefined) {
+    const value = Number(source.topK);
+    if (!Number.isInteger(value) || value < 1 || value > 20) fail("rag.topK 必须是 1 至 20");
+    merged.topK = value;
+  }
+  return merged;
 }
 
-function mergeMemes(current: MemeConfig, raw: unknown): MemeConfig {
-  if (!isObject(raw)) throw new ApiError("memes 必须是对象", 400);
-  const next: MemeConfig = { ...current };
-  if (raw.enabled !== undefined) {
-    if (typeof raw.enabled !== "boolean") throw new ApiError("memes.enabled 必须是布尔值", 400);
-    next.enabled = raw.enabled;
+function readStyleDna(base: StyleDnaConfig, incoming: unknown): StyleDnaConfig {
+  const source = objectOrFail(incoming, "styleDna 必须是对象");
+  const merged: StyleDnaConfig = { ...base };
+  if (source.summary !== undefined) {
+    if (typeof source.summary !== "string") fail("styleDna.summary 必须是字符串");
+    merged.summary = (source.summary as string).trim().slice(0, 4000);
   }
-  if (raw.defaultIntensity !== undefined) {
-    if (raw.defaultIntensity !== "light" && raw.defaultIntensity !== "medium" && raw.defaultIntensity !== "heavy") {
-      throw new ApiError("memes.defaultIntensity 无效", 400);
+  if (source.forbiddenWords !== undefined) {
+    const words = source.forbiddenWords;
+    if (!Array.isArray(words) || words.length > 200 || words.some((word) => typeof word !== "string")) {
+      fail("styleDna.forbiddenWords 格式不正确");
     }
-    next.defaultIntensity = raw.defaultIntensity;
+    merged.forbiddenWords = [
+      ...new Set((words as string[]).map((word) => word.trim().slice(0, 100)).filter((word) => word.length > 0)),
+    ];
   }
-  if (raw.defaultAdaptation !== undefined) {
-    if (raw.defaultAdaptation !== "auto" && raw.defaultAdaptation !== "direct" && raw.defaultAdaptation !== "adapted") {
-      throw new ApiError("memes.defaultAdaptation 无效", 400);
-    }
-    next.defaultAdaptation = raw.defaultAdaptation;
-  }
-  if (raw.autoSelect !== undefined) {
-    if (typeof raw.autoSelect !== "boolean") throw new ApiError("memes.autoSelect 必须是布尔值", 400);
-    next.autoSelect = raw.autoSelect;
-  }
-  if (raw.cooldownDays !== undefined) {
-    const value = Number(raw.cooldownDays);
-    if (!Number.isInteger(value) || value < 0 || value > 365) throw new ApiError("memes.cooldownDays 必须是 0–365 的整数", 400);
-    next.cooldownDays = value;
-  }
-  if (raw.promptBudget !== undefined) {
-    const value = Number(raw.promptBudget);
-    if (!Number.isInteger(value) || value < 400 || value > 8000) throw new ApiError("memes.promptBudget 必须是 400–8000 的整数", 400);
-    next.promptBudget = value;
-  }
-  return next;
+  return merged;
 }
 
-function mergeGoldenSnippets(current: GoldenSnippet[], raw: unknown): GoldenSnippet[] {
-  if (!Array.isArray(raw) || raw.length > 200 || raw.some((item) => !isObject(item) || typeof item.id !== "string" || typeof item.tag !== "string" || typeof item.text !== "string")) {
-    throw new ApiError("goldenSnippets 格式不正确", 400);
+const MEME_INTENSITIES = ["light", "medium", "heavy"] as const;
+const MEME_ADAPTATIONS = ["auto", "direct", "adapted"] as const;
+
+function readMemes(base: MemeConfig, incoming: unknown): MemeConfig {
+  const source = objectOrFail(incoming, "memes 必须是对象");
+  const merged: MemeConfig = { ...base };
+  if (source.enabled !== undefined) {
+    if (typeof source.enabled !== "boolean") fail("memes.enabled 必须是布尔值");
+    merged.enabled = source.enabled as boolean;
   }
-  return raw.map((item) => ({
-    id: item.id.slice(0, 200),
-    tag: item.tag.trim().slice(0, 100),
-    text: item.text.trim().slice(0, 4000),
-    createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
-  })).filter((item) => item.id && item.text);
+  if (source.defaultIntensity !== undefined) {
+    if (!MEME_INTENSITIES.includes(source.defaultIntensity as (typeof MEME_INTENSITIES)[number])) {
+      fail("memes.defaultIntensity 无效");
+    }
+    merged.defaultIntensity = source.defaultIntensity as MemeConfig["defaultIntensity"];
+  }
+  if (source.defaultAdaptation !== undefined) {
+    if (!MEME_ADAPTATIONS.includes(source.defaultAdaptation as (typeof MEME_ADAPTATIONS)[number])) {
+      fail("memes.defaultAdaptation 无效");
+    }
+    merged.defaultAdaptation = source.defaultAdaptation as MemeConfig["defaultAdaptation"];
+  }
+  if (source.autoSelect !== undefined) {
+    if (typeof source.autoSelect !== "boolean") fail("memes.autoSelect 必须是布尔值");
+    merged.autoSelect = source.autoSelect as boolean;
+  }
+  if (source.cooldownDays !== undefined) {
+    const value = Number(source.cooldownDays);
+    if (!Number.isInteger(value) || value < 0 || value > 365) {
+      fail("memes.cooldownDays 必须是 0–365 的整数");
+    }
+    merged.cooldownDays = value;
+  }
+  if (source.promptBudget !== undefined) {
+    const value = Number(source.promptBudget);
+    if (!Number.isInteger(value) || value < 400 || value > 8000) {
+      fail("memes.promptBudget 必须是 400–8000 的整数");
+    }
+    merged.promptBudget = value;
+  }
+  return merged;
 }
+
+function readGoldenSnippets(incoming: unknown): GoldenSnippet[] {
+  const malformed =
+    !Array.isArray(incoming) ||
+    incoming.length > 200 ||
+    incoming.some(
+      (entry) =>
+        !isObject(entry) ||
+        typeof entry.id !== "string" ||
+        typeof entry.tag !== "string" ||
+        typeof entry.text !== "string",
+    );
+  if (malformed) fail("goldenSnippets 格式不正确");
+  return (incoming as Array<{ id: string; tag: string; text: string; createdAt?: unknown }>)
+    .map((entry) => ({
+      id: entry.id.slice(0, 200),
+      tag: entry.tag.trim().slice(0, 100),
+      text: entry.text.trim().slice(0, 4000),
+      createdAt: typeof entry.createdAt === "string" ? entry.createdAt : new Date().toISOString(),
+    }))
+    .filter((entry) => entry.id && entry.text);
+}
+
+const THINKING_LEVELS = ["default", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
+
+function readThinking(base: AppSettings["modelThinking"], incoming: unknown): NonNullable<AppSettings["modelThinking"]> {
+  if (!isObject(incoming) || Object.keys(incoming).length > 200) fail("modelThinking 必须是模型档位映射");
+  const merged: Record<string, string> = { ...(base ?? {}) };
+  for (const [key, value] of Object.entries(incoming as Json)) {
+    if (
+      !key ||
+      key.length > 512 ||
+      typeof value !== "string" ||
+      !(THINKING_LEVELS as readonly string[]).includes(value)
+    ) {
+      fail("思考档位无效");
+    }
+    merged[key] = value as string;
+  }
+  return merged as NonNullable<AppSettings["modelThinking"]>;
+}
+
+type SectionReader = (current: AppSettings, raw: unknown) => Partial<AppSettings>;
+
+const SECTION_READERS: ReadonlyArray<readonly [string, SectionReader]> = [
+  ["defaultContext", (current, raw) => ({ defaultContext: readContext(current.defaultContext, raw) })],
+  ["modelThinking", (current, raw) => ({ modelThinking: readThinking(current.modelThinking, raw) })],
+  ["models", (current, raw) => ({ models: readModels(current.models, raw) })],
+  ["customAgent", (current, raw) => ({ customAgent: readCustomAgent(current.customAgent, raw) })],
+  ["agentOverrides", (current, raw) => ({ agentOverrides: readOverrides(current.agentOverrides, raw) })],
+  ["aiPricing", (current, raw) => ({ aiPricing: readPricing(current.aiPricing, raw) })],
+  ["rag", (current, raw) => ({ rag: readRag(current.rag, raw) })],
+  ["styleDna", (current, raw) => ({ styleDna: readStyleDna(current.styleDna, raw) })],
+  ["memes", (current, raw) => ({ memes: readMemes(current.memes, raw) })],
+  ["goldenSnippets", (_current, raw) => ({ goldenSnippets: readGoldenSnippets(raw) })],
+];
 
 export function buildSettingsPatch(current: AppSettings, body: Json): Partial<AppSettings> {
-  const patch = pickFields<AppSettings>(body, SIMPLE_FIELDS);
-  if (patch.editorFontSize !== undefined) patch.editorFontSize = clampInt(patch.editorFontSize, 12, 36);
-  if (patch.editorLineHeight !== undefined) {
-    patch.editorLineHeight = Math.min(3, Math.max(1.2, Math.round(patch.editorLineHeight * 100) / 100));
+  const patch = pickFields<AppSettings>(body, SCALAR_SPEC);
+  const fields = patch as Record<string, unknown>;
+  for (const [key, tune] of Object.entries(SCALAR_TUNERS)) {
+    const raw = fields[key];
+    if (typeof raw === "number") fields[key] = tune(raw);
   }
-  if (patch.autoSaveDelayMs !== undefined) patch.autoSaveDelayMs = clampInt(patch.autoSaveDelayMs, 200, 10000);
-  if (patch.dailyWordGoal !== undefined) patch.dailyWordGoal = clampInt(patch.dailyWordGoal, 0, 100000);
-  if (patch.memoryAutoExtractMinCharDelta !== undefined) {
-    patch.memoryAutoExtractMinCharDelta = clampInt(patch.memoryAutoExtractMinCharDelta, 50, 2000);
+  for (const [key, options, label] of ENUM_FIELDS) {
+    const selected = pickEnum(body, key, options, label);
+    if (selected !== undefined) fields[key] = selected;
   }
-  if (patch.editorFontWeight !== undefined) {
-    const allowed = [300, 400, 500, 600];
-    patch.editorFontWeight = allowed.reduce((best, value) =>
-      Math.abs(value - (patch.editorFontWeight as number)) < Math.abs(best - (patch.editorFontWeight as number)) ? value : best,
-    );
+  for (const [key, read] of SECTION_READERS) {
+    if (body[key] === undefined) continue;
+    Object.assign(patch, read(current, body[key]));
   }
-  if (patch.editorLetterSpacing !== undefined) {
-    patch.editorLetterSpacing = Math.min(0.1, Math.max(0, Math.round(patch.editorLetterSpacing * 100) / 100));
-  }
-  if (patch.paragraphSpacing !== undefined) patch.paragraphSpacing = clampInt(patch.paragraphSpacing, 0, 40);
-  if (patch.pagePaddingX !== undefined) patch.pagePaddingX = clampInt(patch.pagePaddingX, 16, 160);
-  if (patch.pagePaddingY !== undefined) patch.pagePaddingY = clampInt(patch.pagePaddingY, 16, 160);
-  if (patch.maxContentWidth !== undefined) {
-    const width = clampInt(patch.maxContentWidth, 0, 1100);
-    patch.maxContentWidth = width === 0 ? 0 : Math.max(620, width);
-  }
-
-  const theme = pickEnum(body, "theme", THEMES, "主题");
-  if (theme) patch.theme = theme;
-  const proseFont = pickEnum(body, "proseFont", PROSE_FONTS, "正文字体");
-  if (proseFont) patch.proseFont = proseFont;
-  const uiFont = pickEnum(body, "uiFont", UI_FONTS, "界面字号");
-  if (uiFont) patch.uiFont = uiFont;
-
-  if (body.defaultContext !== undefined) patch.defaultContext = mergeContext(current.defaultContext, body.defaultContext);
-  if(body.modelThinking!==undefined){
-    if(!isObject(body.modelThinking)||Object.keys(body.modelThinking).length>200)throw new ApiError("modelThinking 必须是模型档位映射",400);
-    const next={...current.modelThinking};
-    for(const [key,value] of Object.entries(body.modelThinking)){
-      if(!key||key.length>512||typeof value!=="string"||!["default","off","minimal","low","medium","high","xhigh","max","ultra"].includes(value))throw new ApiError("思考档位无效",400);
-      next[key]=value as NonNullable<AppSettings["modelThinking"]>[string];
-    }
-    patch.modelThinking=next;
-  }
-  if (body.models !== undefined) patch.models = mergeModels(current.models, body.models);
-  if (body.customAgent !== undefined) patch.customAgent = mergeCustomAgent(current.customAgent, body.customAgent);
-  if (body.agentOverrides !== undefined) {
-    patch.agentOverrides = mergeAgentOverrides(current.agentOverrides, body.agentOverrides);
-  }
-  if (body.aiPricing !== undefined) patch.aiPricing = mergePricing(current.aiPricing, body.aiPricing);
-  if (body.rag !== undefined) patch.rag = mergeRag(current.rag, body.rag);
-  if (body.styleDna !== undefined) patch.styleDna = mergeStyleDna(current.styleDna, body.styleDna);
-  if (body.memes !== undefined) patch.memes = mergeMemes(current.memes, body.memes);
-  if (body.goldenSnippets !== undefined) patch.goldenSnippets = mergeGoldenSnippets(current.goldenSnippets, body.goldenSnippets);
   return patch;
 }

@@ -1,162 +1,142 @@
 /**
- * REST 路由共享工具：请求体解析、字段白名单校验、查询参数与枚举白名单。
- * 仅供 server Route Handler 使用；放在 `_` 前缀目录下不会成为路由。
+ * REST 路由公共输入层：请求体、字段类型收敛、查询参数与枚举标签白名单。
+ *
+ * 类型解析采用注册表驱动（`COERCERS`）：新增字段类型只需登记一个转换器，
+ * 不需要改动 `pickFields` 的分发结构。
  */
-import { ApiError, readJson } from "@/lib/api-utils";
-import {
-  AGENTS,
-  AI_FEATURE_LABEL,
-  ARCHIVE_STATUS_LABEL,
-  CHAPTER_STATUS_LABEL,
-  CHARACTER_ROLE_LABEL,
-  CUSTOM_AGENT,
-  FORESHADOW_STATUS_LABEL,
-  NOVEL_STATUS_LABEL,
-  WORLD_CATEGORY_LABEL,
-  WORLD_IMPORTANCE_LABEL,
-} from "@/lib/types";
-import type {
-  AgentId,
-  AiFeature,
-  ChapterStatus,
-  CharacterRole,
-  ForeshadowStatus,
-  NovelStatus,
-  WorldCategory,
-  WorldImportance,
-} from "@/lib/types";
+import { ApiError as RouteFailure, readJson } from "@/lib/api-utils";
+import { AGENTS, AI_FEATURE_LABEL, ARCHIVE_STATUS_LABEL, CHAPTER_STATUS_LABEL, CHARACTER_ROLE_LABEL, CUSTOM_AGENT, FORESHADOW_STATUS_LABEL, NOVEL_STATUS_LABEL, WORLD_CATEGORY_LABEL, WORLD_IMPORTANCE_LABEL } from "@/lib/types";
+import type { AgentId } from "@/lib/types";
 
 export type Json = Record<string, unknown>;
 
 export function isObject(value: unknown): value is Json {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function typeError(key: string, expected: string): ApiError {
-  return new ApiError(`字段 ${key} ${expected}`, 400);
-}
+const rejected = (key: string, reason: string): RouteFailure => new RouteFailure(`字段 ${key} ${reason}`, 400);
+
+/* ------------------------------ 基础转换器 ------------------------------ */
+
+const textValue = (input: unknown, key: string): string => {
+  if (typeof input !== "string") throw rejected(key, "必须是字符串");
+  return input;
+};
+
+const finiteNumber = (input: unknown, key: string): number => {
+  const candidate =
+    typeof input === "number"
+      ? input
+      : typeof input === "string" && input.trim().length > 0
+        ? Number(input)
+        : Number.NaN;
+  if (!Number.isFinite(candidate)) throw rejected(key, "必须是数字");
+  return candidate;
+};
+
+const truthValue = (input: unknown, key: string): boolean => {
+  if (typeof input === "boolean") return input;
+  if (input === 1 || input === "1" || input === "true") return true;
+  if (input === 0 || input === "0" || input === "false") return false;
+  throw rejected(key, "必须是布尔值");
+};
+
+const textArray = (input: unknown, key: string): string[] => {
+  const valid = Array.isArray(input) && input.every((entry) => typeof entry === "string");
+  if (!valid) throw rejected(key, "必须是字符串数组");
+  return input as string[];
+};
+
+const jsonValue = (input: unknown, key: string): unknown => {
+  try {
+    JSON.stringify(input);
+  } catch {
+    throw rejected(key, "必须是可序列化的 JSON 值");
+  }
+  return input;
+};
+
+export type FieldType = "str" | "num" | "bool" | "str|null" | "num|null" | "str[]" | "obj" | "json";
+export type FieldSpec = Record<string, FieldType>;
+
+type Coercer = (input: unknown, key: string) => unknown;
+
+/** 字段类型 → 转换器；`null` 联合类型仅在字面量 null 时短路。 */
+const COERCERS: Readonly<Record<FieldType, Coercer>> = {
+  str: textValue,
+  num: finiteNumber,
+  bool: truthValue,
+  "str|null": (input, key) => (input === null ? null : textValue(input, key)),
+  "num|null": (input, key) => (input === null ? null : finiteNumber(input, key)),
+  "str[]": textArray,
+  obj: (input, key) => {
+    if (!isObject(input)) throw rejected(key, "必须是对象");
+    return input;
+  },
+  json: jsonValue,
+};
 
 /* ------------------------------ 请求体 ------------------------------ */
 
 /** 读取 JSON body：空 body 或非对象 → 400 */
 export async function readBody(request: Request): Promise<Json> {
-  const body = await readJson<unknown>(request);
-  if (!isObject(body) || Object.keys(body).length === 0) throw new ApiError("请求体不能为空", 400);
-  return body;
+  const parsed = await readJson<unknown>(request);
+  if (!isObject(parsed) || Object.keys(parsed).length === 0) {
+    throw new RouteFailure("请求体不能为空", 400);
+  }
+  return parsed;
 }
 
 /** 读取可选 JSON body：空 body 视为 {} */
 export async function readOptionalBody(request: Request): Promise<Json> {
-  const body = await readJson<unknown>(request);
-  if (body === null || body === undefined) return {};
-  if (!isObject(body)) throw new ApiError("请求体必须是 JSON 对象", 400);
-  return body;
+  const parsed = await readJson<unknown>(request);
+  if (parsed === null || parsed === undefined) return {};
+  if (!isObject(parsed)) throw new RouteFailure("请求体必须是 JSON 对象", 400);
+  return parsed;
 }
 
 /* ------------------------------ 同步 ID 直通 ------------------------------ */
 
-const SYNC_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const SYNC_ID_SHAPE = /^[A-Za-z0-9_-]{1,64}$/;
 
 /**
  * 跨端同步创建时的可选 ID 直通：undefined = 未传（服务端生成）；
  * null = 格式非法；字符串 = 校验通过的调用方 ID（保持双端 ID 一致，免 idmap）。
  */
 export function optionalSyncId(body: Json): string | null | undefined {
-  if (body.id === undefined) return undefined;
-  if (typeof body.id !== "string" || !SYNC_ID_PATTERN.test(body.id)) return null;
-  return body.id;
+  if (!("id" in body) || body.id === undefined) return undefined;
+  const candidate = body.id;
+  if (typeof candidate !== "string" || !SYNC_ID_SHAPE.test(candidate)) return null;
+  return candidate;
 }
 
-/* ------------------------------ 字段校验 ------------------------------ */
-
-export type FieldType = "str" | "num" | "bool" | "str|null" | "num|null" | "str[]" | "obj" | "json";
-export type FieldSpec = Record<string, FieldType>;
-
-function asString(value: unknown, key: string): string {
-  if (typeof value !== "string") throw typeError(key, "必须是字符串");
-  return value;
-}
-
-function asNumber(value: unknown, key: string): number {
-  const num =
-    typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : Number.NaN;
-  if (!Number.isFinite(num)) throw typeError(key, "必须是数字");
-  return num;
-}
-
-function asBoolean(value: unknown, key: string): boolean {
-  if (typeof value === "boolean") return value;
-  if (value === 1 || value === "1" || value === "true") return true;
-  if (value === 0 || value === "0" || value === "false") return false;
-  throw typeError(key, "必须是布尔值");
-}
-
-function asStringArray(value: unknown, key: string): string[] {
-  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
-    throw typeError(key, "必须是字符串数组");
-  }
-  return value as string[];
-}
-
-function asJsonValue(value: unknown, key: string): unknown {
-  try {
-    JSON.stringify(value);
-  } catch {
-    throw typeError(key, "必须是可序列化的 JSON 值");
-  }
-  return value;
-}
+/* ------------------------------ 字段白名单 ------------------------------ */
 
 /** 按 spec 从 body 中拾取字段并强校验类型（未传字段不出现） */
 export function pickFields<T extends object = Record<string, unknown>>(body: Json, spec: FieldSpec): Partial<T> {
-  const picked: Record<string, unknown> = {};
-  for (const [key, type] of Object.entries(spec)) {
-    const value = body[key];
-    if (value === undefined) continue;
-    switch (type) {
-      case "str":
-        picked[key] = asString(value, key);
-        break;
-      case "num":
-        picked[key] = asNumber(value, key);
-        break;
-      case "bool":
-        picked[key] = asBoolean(value, key);
-        break;
-      case "str[]":
-        picked[key] = asStringArray(value, key);
-        break;
-      case "str|null":
-        picked[key] = value === null ? null : asString(value, key);
-        break;
-      case "num|null":
-        picked[key] = value === null ? null : asNumber(value, key);
-        break;
-      case "obj":
-        if (!isObject(value)) throw typeError(key, "必须是对象");
-        picked[key] = value;
-        break;
-      case "json":
-        picked[key] = asJsonValue(value, key);
-        break;
-    }
+  const output: Record<string, unknown> = {};
+  for (const key of Object.keys(spec)) {
+    const raw = body[key];
+    if (raw === undefined) continue;
+    const coerce = COERCERS[spec[key]];
+    if (!coerce) continue;
+    output[key] = coerce(raw, key);
   }
-  return picked as Partial<T>;
+  return output as Partial<T>;
 }
 
 /** 必填非空字符串（自动 trim） */
 export function requireString(body: Json, key: string, label = key): string {
-  const value = body[key];
-  if (typeof value !== "string" || value.trim() === "") throw new ApiError(`${label}不能为空`, 400);
-  return value.trim();
+  const raw = body[key];
+  if (typeof raw !== "string" || raw.trim() === "") throw new RouteFailure(`${label}不能为空`, 400);
+  return raw.trim();
 }
 
 /** 可选字符串（不 trim，保留用户输入） */
 export function optionalString(body: Json, key: string): string | undefined {
-  const value = body[key];
-  if (value === undefined) return undefined;
-  if (typeof value !== "string") throw typeError(key, "必须是字符串");
-  return value;
+  const raw = body[key];
+  if (raw === undefined) return undefined;
+  return textValue(raw, key);
 }
 
 /** 可选枚举字段 */
@@ -166,41 +146,45 @@ export function pickEnum<T extends string>(
   allowed: readonly T[],
   label = key,
 ): T | undefined {
-  const value = body[key];
-  if (value === undefined) return undefined;
-  if (typeof value !== "string" || !allowed.includes(value as T)) throw new ApiError(`${label}取值不合法`, 400);
-  return value as T;
+  const raw = body[key];
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || !allowed.includes(raw as T)) {
+    throw new RouteFailure(`${label}取值不合法`, 400);
+  }
+  return raw as T;
 }
 
 /** 必填非空数组（元素类型由调用方校验） */
 export function requireArray(body: Json, key: string, label = key): unknown[] {
-  const value = body[key];
-  if (!Array.isArray(value) || value.length === 0) throw new ApiError(`${label}不能为空`, 400);
-  return value;
+  const raw = body[key];
+  if (!Array.isArray(raw) || raw.length === 0) throw new RouteFailure(`${label}不能为空`, 400);
+  return raw;
 }
 
 /* ------------------------------ 查询参数 ------------------------------ */
 
 export function queryParam(request: Request, key: string): string | undefined {
-  const value = new URL(request.url).searchParams.get(key);
-  const trimmed = value?.trim();
+  const raw = new URL(request.url).searchParams.get(key);
+  const trimmed = raw?.trim();
   return trimmed ? trimmed : undefined;
 }
 
 export function requireQueryParam(request: Request, key: string, label = key): string {
   const value = queryParam(request, key);
-  if (!value) throw new ApiError(`缺少查询参数 ${label}`, 400);
+  if (!value) throw new RouteFailure(`缺少查询参数 ${label}`, 400);
   return value;
 }
 
 /* ------------------------------ 枚举常量 ------------------------------ */
 
-export const NOVEL_STATUSES = Object.keys(NOVEL_STATUS_LABEL) as NovelStatus[];
-export const CHAPTER_STATUSES = Object.keys(CHAPTER_STATUS_LABEL) as ChapterStatus[];
-export const CHARACTER_ROLES = Object.keys(CHARACTER_ROLE_LABEL) as CharacterRole[];
-export const WORLD_CATEGORIES = Object.keys(WORLD_CATEGORY_LABEL) as WorldCategory[];
-export const WORLD_IMPORTANCES = Object.keys(WORLD_IMPORTANCE_LABEL) as WorldImportance[];
-export const FORESHADOW_STATUSES = Object.keys(FORESHADOW_STATUS_LABEL) as ForeshadowStatus[];
-export const ARCHIVE_STATUSES = Object.keys(ARCHIVE_STATUS_LABEL) as (keyof typeof ARCHIVE_STATUS_LABEL)[];
-export const AI_FEATURES = Object.keys(AI_FEATURE_LABEL) as AiFeature[];
-export const AGENT_IDS = [...AGENTS.map((agent) => agent.id), CUSTOM_AGENT.id] as AgentId[];
+const labelKeys = <T extends string>(labels: Record<T, string>): T[] => Object.keys(labels) as T[];
+
+export const NOVEL_STATUSES = labelKeys(NOVEL_STATUS_LABEL);
+export const CHAPTER_STATUSES = labelKeys(CHAPTER_STATUS_LABEL);
+export const CHARACTER_ROLES = labelKeys(CHARACTER_ROLE_LABEL);
+export const WORLD_CATEGORIES = labelKeys(WORLD_CATEGORY_LABEL);
+export const WORLD_IMPORTANCES = labelKeys(WORLD_IMPORTANCE_LABEL);
+export const FORESHADOW_STATUSES = labelKeys(FORESHADOW_STATUS_LABEL);
+export const ARCHIVE_STATUSES = labelKeys(ARCHIVE_STATUS_LABEL);
+export const AI_FEATURES = labelKeys(AI_FEATURE_LABEL);
+export const AGENT_IDS = [...AGENTS.map((item) => item.id), CUSTOM_AGENT.id] as AgentId[];

@@ -1,26 +1,35 @@
 /**
- * 导入相关的文本工具：按章节标题拆分、纯文本 ⇄ Tiptap HTML。
- *
- * 纯函数实现已下沉到 `@/lib/import/`，这里只保留 API 层兼容包装。
+ * 导入 API 的兼容文本层：危险标签清理、章节拆分与错误码翻译。
+ * 纯解析逻辑位于 `@/lib/import/`，本文件只做请求侧包装。
  */
 import { ApiError } from "@/lib/api-utils";
 import { countWords, stripHtml } from "@/lib/ui/cn";
-import {
-  DEFAULT_SPLIT_REGEX,
-  splitChapters as splitChaptersPure,
-} from "@/lib/import/manuscript";
+import { DEFAULT_SPLIT_REGEX, splitChapters as splitChaptersPure } from "@/lib/import/manuscript";
 import { looksLikeHtml, textToHtml } from "@/lib/import/html";
 import type { ImportChapterDraft } from "@/lib/types";
 import { MAX_IMPORT_CHAPTERS } from "@/lib/import/limits";
 
 export { countWords, stripHtml, looksLikeHtml, textToHtml, DEFAULT_SPLIT_REGEX, MAX_IMPORT_CHAPTERS };
 
+const DANGEROUS_BLOCK = /<\s*(script|style|iframe|object|embed)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi;
+const INLINE_HANDLER = /\son\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+
+function scrubActiveMarkup(html: string): string {
+  return html.replace(DANGEROUS_BLOCK, "").replace(INLINE_HANDLER, "");
+}
+
 /** 章节正文入库前统一转 HTML：已是 HTML 则清掉危险标签/内联事件 */
 export function toContentHtml(content: string): string {
   if (!looksLikeHtml(content)) return textToHtml(content);
-  return content
-    .replace(/<\s*(script|style|iframe|object|embed)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, "")
-    .replace(/\son\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+  return scrubActiveMarkup(content);
+}
+
+interface ErrorWithStatus extends Error {
+  status?: number;
+}
+
+function isImportLayerError(error: unknown): error is ErrorWithStatus {
+  return error instanceof Error && error.name === "ImportError";
 }
 
 /**
@@ -33,9 +42,8 @@ export function splitChapters(text: string, customRegex?: string, fallbackTitle 
   try {
     return splitChaptersPure(text, customRegex, fallbackTitle);
   } catch (error) {
-    if (error instanceof Error && error.name === "ImportError") {
-      const status = (error as Error & { status?: number }).status ?? 400;
-      throw new ApiError(error.message, status);
+    if (isImportLayerError(error)) {
+      throw new ApiError(error.message, error.status ?? 400);
     }
     throw error;
   }

@@ -177,42 +177,58 @@
     {
       "path": "src/yanfield/app/api/_lib/export.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/_lib/http.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/_lib/location-fields.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/_lib/novels.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/_lib/open-folder.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/_lib/providers.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/_lib/settings.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/_lib/text.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/ai/agent/[id]/apply/route.ts",
@@ -277,12 +293,16 @@
     {
       "path": "src/yanfield/app/api/backup/export/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/backup/import/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/blueprints/route.ts",
@@ -357,12 +377,16 @@
     {
       "path": "src/yanfield/app/api/demo/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/export/[novelId]/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/foreshadows/[id]/route.ts",
@@ -377,12 +401,16 @@
     {
       "path": "src/yanfield/app/api/import/apply/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/import/txt/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/locations/[id]/route.ts",
@@ -432,32 +460,44 @@
     {
       "path": "src/yanfield/app/api/providers/[id]/balance/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/providers/[id]/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/providers/[id]/test/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/providers/harness/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/providers/models/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/providers/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/search/route.ts",
@@ -467,7 +507,9 @@
     {
       "path": "src/yanfield/app/api/settings/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/stats/route.ts",
@@ -477,7 +519,9 @@
     {
       "path": "src/yanfield/app/api/system/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2c-contracts.test.mjs",
+      "replacedAt": "2026-12-15T03:40:00.916Z"
     },
     {
       "path": "src/yanfield/app/api/volumes/[id]/route.ts",
