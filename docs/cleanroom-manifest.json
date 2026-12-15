@@ -1189,7 +1189,9 @@
     {
       "path": "src/yanfield/lib/ai/agent-display.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:44:55.225Z"
     },
     {
       "path": "src/yanfield/lib/ai/agent/changes.ts",
@@ -1329,17 +1331,23 @@
     {
       "path": "src/yanfield/lib/ai/assist-brief.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:44:55.225Z"
     },
     {
       "path": "src/yanfield/lib/ai/balance.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:44:55.225Z"
     },
     {
       "path": "src/yanfield/lib/ai/cache-usage.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:44:55.225Z"
     },
     {
       "path": "src/yanfield/lib/ai/codex.ts",
@@ -1354,12 +1362,16 @@
     {
       "path": "src/yanfield/lib/ai/cost.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:44:55.225Z"
     },
     {
       "path": "src/yanfield/lib/ai/deepseek-pricing.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:44:55.225Z"
     },
     {
       "path": "src/yanfield/lib/ai/engine.ts",
@@ -1369,7 +1381,9 @@
     {
       "path": "src/yanfield/lib/ai/harness-bridge.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:44:55.225Z"
     },
     {
       "path": "src/yanfield/lib/ai/history.ts",
@@ -1379,32 +1393,44 @@
     {
       "path": "src/yanfield/lib/ai/model-capabilities.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:44:55.225Z"
     },
     {
       "path": "src/yanfield/lib/ai/model-sync.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:44:55.225Z"
     },
     {
       "path": "src/yanfield/lib/ai/official-pricing.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:44:55.225Z"
     },
     {
       "path": "src/yanfield/lib/ai/preset-en.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:44:55.225Z"
     },
     {
       "path": "src/yanfield/lib/ai/prompts.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:44:55.225Z"
     },
     {
       "path": "src/yanfield/lib/ai/provider-kind.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:44:55.225Z"
     },
     {
       "path": "src/yanfield/lib/ai/provider.ts",
@@ -1414,7 +1440,9 @@
     {
       "path": "src/yanfield/lib/ai/thinking.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:44:55.225Z"
     },
     {
       "path": "src/yanfield/lib/api-utils.ts",
@@ -1523,7 +1551,9 @@
     {
       "path": "src/yanfield/lib/defaults.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:44:55.225Z"
     },
     {
       "path": "src/yanfield/lib/diff/blocks.ts",

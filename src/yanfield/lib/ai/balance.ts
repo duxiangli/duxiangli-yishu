@@ -2,131 +2,158 @@ import type { ProviderConfig } from "@/lib/types";
 import { ProviderError } from "./provider-error";
 import { getHarnessBridge, harnessRouteOf, type HarnessWallet } from "./harness-bridge";
 
+export interface ProviderBalanceEntry {
+  currency: "CNY" | "USD";
+  total: string;
+  granted: string;
+  toppedUp: string;
+}
+
 export interface ProviderBalance {
   isAvailable: boolean;
-  balances: { currency: "CNY" | "USD"; total: string; granted: string; toppedUp: string }[];
+  balances: ProviderBalanceEntry[];
   fetchedAt: string;
 }
 
-/** 只有 DeepSeek 官方直连地址才能用 API Key 查余额。 */
-export function supportsBalance(provider: Pick<ProviderConfig, "baseUrl">): boolean {
+const OFFICIAL_HOST = "api.deepseek.com";
+const DEEPSEEK_ACCOUNT_ROUTE = "deepseek-account";
+const BALANCE_ENDPOINT = "https://api.deepseek.com/user/balance";
+const REQUEST_TIMEOUT_MS = 15_000;
+const AMOUNT_PATTERN = /^-?\d+(?:\.\d+)?$/;
+
+const MESSAGES = {
+  unsupported: "此服务暂未接入官方余额查询",
+  accountMissing: "没有读到已登录的 DeepSeek 账号：请先在 DSH 里登录 DeepSeek 账号，或给这个服务填官方 API Key",
+  missingKey: "请先填写 API Key",
+  unauthorized: "余额查询鉴权失败，请检查 API Key",
+  badShape: "余额接口返回格式不受支持",
+  badAmount: "余额接口返回金额格式异常",
+} as const;
+
+function hostnameOf(rawUrl: string): string | null {
   try {
-    return new URL(provider.baseUrl).hostname === "api.deepseek.com";
+    return new URL(rawUrl).hostname;
   } catch {
-    return false;
+    return null;
   }
 }
 
-/**
- * DeepSeek 账号路由的余额由宿主的账号服务读取。
- */
-export function supportsAccountBalance(provider: Pick<ProviderConfig, "kind" | "baseUrl">): boolean {
-  return provider.kind === "harness" && harnessRouteOf(provider.baseUrl) === "deepseek-account";
+/** 只有 DeepSeek 官方直连地址才能用 API Key 查余额。 */
+export function supportsBalance(target: Pick<ProviderConfig, "baseUrl">): boolean {
+  return hostnameOf(target.baseUrl) === OFFICIAL_HOST;
+}
+
+/** DeepSeek 账号路由的余额由宿主的账号服务读取。 */
+export function supportsAccountBalance(target: Pick<ProviderConfig, "kind" | "baseUrl">): boolean {
+  return target.kind === "harness" && harnessRouteOf(target.baseUrl) === DEEPSEEK_ACCOUNT_ROUTE;
 }
 
 /** 面板底栏与设置页共用的「是否显示余额入口」判断。 */
-export function providerShowsBalance(provider: Pick<ProviderConfig, "kind" | "baseUrl">): boolean {
-  return supportsBalance(provider) || supportsAccountBalance(provider);
+export function providerShowsBalance(target: Pick<ProviderConfig, "kind" | "baseUrl">): boolean {
+  if (supportsAccountBalance(target)) return true;
+  return supportsBalance(target);
 }
 
-function parseCents(raw: string): number {
+function toCents(raw: string): number {
   const trimmed = raw.trim();
-  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(trimmed);
-  if (!match) return Math.round((Number(trimmed) || 0) * 100);
-  const sign = match[1] === "-" ? -1 : 1;
-  const whole = Number(match[2]);
-  const frac = (match[3] ?? "").padEnd(2, "0").slice(0, 2);
-  return sign * (whole * 100 + Number(frac));
+  const decimal = /^(-?)(\d+)(?:\.(\d+))?$/.exec(trimmed);
+  if (!decimal) return Math.round((Number(trimmed) || 0) * 100);
+  const sign = decimal[1] === "-" ? -1 : 1;
+  const whole = Number(decimal[2]) * 100;
+  const fraction = Number((decimal[3] ?? "").padEnd(2, "0").slice(0, 2));
+  return sign * (whole + fraction);
 }
 
-function formatCents(cents: number): string {
-  return Number.isFinite(cents) ? (cents / 100).toFixed(2) : "0.00";
-}
+const centsToText = (cents: number): string => (Number.isFinite(cents) ? (cents / 100).toFixed(2) : "0.00");
 
-/** 把 DSH 钱包快照折算成面板需要的 total/granted/toppedUp 三段。 */
-function mergeWallets(
-  normal: HarnessWallet[],
-  bonus: HarnessWallet[],
-): ProviderBalance["balances"] {
-  const currencies: Array<"CNY" | "USD"> = [];
-  for (const wallet of [...normal, ...bonus]) {
-    if (!currencies.includes(wallet.currency)) currencies.push(wallet.currency);
+function walletSum(wallets: HarnessWallet[], currency: "CNY" | "USD"): number {
+  let total = 0;
+  for (const wallet of wallets) {
+    if (wallet.currency === currency) total += toCents(wallet.balance);
   }
-  // 人民币优先，与面板「余额 ¥xx」的主展示顺序一致。
-  currencies.sort((left, right) => (left === "CNY" ? -1 : right === "CNY" ? 1 : 0));
-  const totalCentsOf = (wallet: HarnessWallet[]) =>
-    wallet.reduce((sum, item) => sum + parseCents(item.balance), 0);
-  return currencies.map((currency) => {
-    const toppedUpCents = totalCentsOf(normal.filter((item) => item.currency === currency));
-    const grantedCents = totalCentsOf(bonus.filter((item) => item.currency === currency));
-    const totalCents = toppedUpCents + grantedCents;
-    return {
-      currency,
-      total: formatCents(totalCents),
-      granted: formatCents(grantedCents),
-      toppedUp: formatCents(toppedUpCents),
-    };
-  });
+  return total;
 }
 
-async function getHarnessAccountBalance(): Promise<ProviderBalance> {
+/** 把宿主钱包快照折算成面板需要的 total/granted/toppedUp 三段。 */
+function summarizeWallets(topUps: HarnessWallet[], bonuses: HarnessWallet[]): ProviderBalanceEntry[] {
+  const currencies = [...new Set([...topUps, ...bonuses].map((wallet) => wallet.currency))];
+  // 人民币优先，与面板「余额 ¥xx」的主展示顺序一致。
+  currencies.sort((left, right) => Number(right === "CNY") - Number(left === "CNY"));
+  const summary: ProviderBalanceEntry[] = [];
+  for (const currency of currencies) {
+    const toppedUp = walletSum(topUps, currency);
+    const granted = walletSum(bonuses, currency);
+    summary.push({
+      currency,
+      total: centsToText(toppedUp + granted),
+      granted: centsToText(granted),
+      toppedUp: centsToText(toppedUp),
+    });
+  }
+  return summary;
+}
+
+function balanceErrorDetail(error: unknown): string {
+  return error instanceof Error && error.message ? `：${error.message}` : "";
+}
+
+async function fromHarnessAccount(): Promise<ProviderBalance> {
   const bridge = getHarnessBridge();
-  if (!bridge?.accountBalance) throw new ProviderError("此服务暂未接入官方余额查询", 400);
+  const readBalance = bridge?.accountBalance;
+  if (!bridge || !readBalance) throw new ProviderError(MESSAGES.unsupported, 400);
   let snapshot;
   try {
-    snapshot = await bridge.accountBalance();
+    snapshot = await readBalance.call(bridge);
   } catch (error) {
-    const detail = error instanceof Error && error.message ? `：${error.message}` : "";
-    throw new ProviderError(`余额查询失败${detail}`, 502);
+    throw new ProviderError(`余额查询失败${balanceErrorDetail(error)}`, 502);
   }
-  if (!snapshot) {
-    throw new ProviderError(
-      "没有读到已登录的 DeepSeek 账号：请先在 DSH 里登录 DeepSeek 账号，或给这个服务填官方 API Key",
-      400,
-    );
-  }
-  const balances = mergeWallets(snapshot.wallets, snapshot.bonusWallets);
+  if (!snapshot) throw new ProviderError(MESSAGES.accountMissing, 400);
+  const balances = summarizeWallets(snapshot.wallets, snapshot.bonusWallets);
+  const funded = balances.some((entry) => Number(entry.total) > 0);
+  return { isAvailable: funded, balances, fetchedAt: new Date().toISOString() };
+}
+
+function parseBalanceEntry(item: Record<string, unknown>): ProviderBalanceEntry {
+  const currency = String(item.currency);
+  const amounts = [item.total_balance, item.granted_balance, item.topped_up_balance];
+  const currencyOk = currency === "CNY" || currency === "USD";
+  const amountsOk = amounts.every((value) => typeof value === "string" && AMOUNT_PATTERN.test(value));
+  if (!currencyOk || !amountsOk) throw new ProviderError(MESSAGES.badAmount);
   return {
-    isAvailable: balances.some((item) => Number(item.total) > 0),
-    balances,
-    fetchedAt: new Date().toISOString(),
+    currency: currency as "CNY" | "USD",
+    total: String(item.total_balance),
+    granted: String(item.granted_balance),
+    toppedUp: String(item.topped_up_balance),
   };
 }
 
-export async function getProviderBalance(provider: ProviderConfig): Promise<ProviderBalance> {
-  if (supportsAccountBalance(provider)) return getHarnessAccountBalance();
-  if (!supportsBalance(provider)) throw new ProviderError("此服务暂未接入官方余额查询", 400);
-  if (!provider.apiKey?.trim()) throw new ProviderError("请先填写 API Key", 400);
-  const response = await fetch("https://api.deepseek.com/user/balance", {
-    headers: { Authorization: `Bearer ${provider.apiKey.trim()}` },
+async function fromOfficialApi(target: ProviderConfig): Promise<ProviderBalance> {
+  const apiKey = target.apiKey?.trim();
+  if (!apiKey) throw new ProviderError(MESSAGES.missingKey, 400);
+  const response = await fetch(BALANCE_ENDPOINT, {
+    headers: { Authorization: `Bearer ${apiKey}` },
     cache: "no-store",
     redirect: "error",
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
-  if (!response.ok)
-    throw new ProviderError(
-      response.status === 401
-        ? "余额查询鉴权失败，请检查 API Key"
-        : `余额查询失败（HTTP ${response.status}），请稍后刷新`,
-      response.status,
-    );
-  const data = await response.json();
-  if (typeof data.is_available !== "boolean" || !Array.isArray(data.balance_infos))
-    throw new ProviderError("余额接口返回格式不受支持");
-  const balances: ProviderBalance["balances"] = data.balance_infos.map((item: Record<string, unknown>) => {
-    if (
-      !["CNY", "USD"].includes(String(item.currency)) ||
-      ![item.total_balance, item.granted_balance, item.topped_up_balance].every(
-        (value) => typeof value === "string" && /^-?\d+(?:\.\d+)?$/.test(value),
-      )
-    )
-      throw new ProviderError("余额接口返回金额格式异常");
-    return {
-      currency: item.currency as "CNY" | "USD",
-      total: String(item.total_balance),
-      granted: String(item.granted_balance),
-      toppedUp: String(item.topped_up_balance),
-    };
-  });
-  return { isAvailable: data.is_available, balances, fetchedAt: new Date().toISOString() };
+  if (!response.ok) {
+    const denied = response.status === 401;
+    const text = denied ? MESSAGES.unauthorized : `余额查询失败（HTTP ${response.status}），请稍后刷新`;
+    throw new ProviderError(text, response.status);
+  }
+  const payload = await response.json();
+  if (typeof payload?.is_available !== "boolean" || !Array.isArray(payload.balance_infos)) {
+    throw new ProviderError(MESSAGES.badShape);
+  }
+  const entries: ProviderBalanceEntry[] = [];
+  for (const raw of payload.balance_infos as Record<string, unknown>[]) {
+    entries.push(parseBalanceEntry(raw));
+  }
+  return { isAvailable: payload.is_available, balances: entries, fetchedAt: new Date().toISOString() };
+}
+
+export async function getProviderBalance(target: ProviderConfig): Promise<ProviderBalance> {
+  if (supportsAccountBalance(target)) return fromHarnessAccount();
+  if (!supportsBalance(target)) throw new ProviderError(MESSAGES.unsupported, 400);
+  return fromOfficialApi(target);
 }

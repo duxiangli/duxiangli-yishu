@@ -1,4 +1,9 @@
-import type {ProviderKind} from "@/lib/types";
+import type { ProviderKind } from "@/lib/types";
+
+const KNOWN_KINDS = new Map<string, ProviderKind>([
+  ["demo", "demo"],
+  ["harness", "harness"],
+]);
 
 /**
  * 易书只保留 DeepSeek 与离线演示两种 Provider。
@@ -7,7 +12,6 @@ import type {ProviderKind} from "@/lib/types";
  * 不改写数据库，避免升级后配置丢失。
  */
 export function normalizeProviderKind(raw: unknown): ProviderKind {
-  if (raw === "demo") return "demo";
-  if (raw === "harness") return "harness";
-  return "deepseek";
+  if (typeof raw !== "string") return "deepseek";
+  return KNOWN_KINDS.get(raw) ?? "deepseek";
 }
