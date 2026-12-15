@@ -1,64 +1,42 @@
 import { extractJson } from "@/lib/ai/prompts";
 import type { CharacterRole, ForeshadowStatus, LocationKind, WorldCategory } from "@/lib/types";
 
-const CATEGORIES = new Set<WorldCategory>(["power", "faction", "item", "rule", "history", "custom"]);
-const CATEGORY_ALIAS: Record<string, WorldCategory> = {
-  势力: "faction",
-  组织: "faction",
-  物品: "item",
-  规则: "rule",
-  历史: "history",
-  力量: "power",
-  体系: "power",
-};
+const WORLD_CATEGORY_VALUES: WorldCategory[] = ["power", "faction", "item", "rule", "history", "custom"];
+const CHARACTER_ROLE_VALUES: CharacterRole[] = ["protagonist", "antagonist", "supporting", "mentor", "ensemble", "other"];
+const FORESHADOW_STATUS_VALUES: ForeshadowStatus[] = ["planted", "advanced", "paid", "dropped"];
+const LOCATION_KIND_VALUES: LocationKind[] = [
+  "continent", "country", "region", "city", "town", "village", "building", "interior", "route", "wild", "other",
+];
 
-const ROLES = new Set<CharacterRole>(["protagonist", "antagonist", "supporting", "mentor", "ensemble", "other"]);
-const ROLE_ALIAS: Record<string, CharacterRole> = {
-  主角: "protagonist",
-  反派: "antagonist",
-  配角: "supporting",
-  导师: "mentor",
-  群像: "ensemble",
-  其他: "other",
-};
+function lookupTable<T extends string>(values: T[], aliases: Array<[string, T]>): Map<string, T> {
+  const table = new Map<string, T>();
+  for (const value of values) table.set(value, value);
+  for (const [alias, value] of aliases) table.set(alias, value);
+  return table;
+}
 
-const STATUSES = new Set<ForeshadowStatus>(["planted", "advanced", "paid", "dropped"]);
-const STATUS_ALIAS: Record<string, ForeshadowStatus> = {
-  已埋设: "planted",
-  埋设: "planted",
-  推进中: "advanced",
-  已回收: "paid",
-  已放弃: "dropped",
-};
+const CATEGORY_TABLE = lookupTable(WORLD_CATEGORY_VALUES, [
+  ["势力", "faction"], ["组织", "faction"], ["物品", "item"], ["规则", "rule"], ["历史", "history"], ["力量", "power"], ["体系", "power"],
+]);
+const ROLE_TABLE = lookupTable(CHARACTER_ROLE_VALUES, [
+  ["主角", "protagonist"], ["反派", "antagonist"], ["配角", "supporting"], ["导师", "mentor"], ["群像", "ensemble"], ["其他", "other"],
+]);
+const STATUS_TABLE = lookupTable(FORESHADOW_STATUS_VALUES, [
+  ["已埋设", "planted"], ["埋设", "planted"], ["推进中", "advanced"], ["已回收", "paid"], ["已放弃", "dropped"],
+]);
+const PLACE_TABLE = lookupTable(LOCATION_KIND_VALUES, [
+  ["大洲", "continent"], ["洲", "continent"], ["国家", "country"], ["国", "country"], ["王国", "country"], ["帝国", "country"],
+  ["地区", "region"], ["区域", "region"], ["州", "region"], ["郡", "region"], ["城市", "city"], ["城", "city"], ["都城", "city"],
+  ["京城", "city"], ["城镇", "town"], ["镇", "town"], ["村庄", "village"], ["村", "village"], ["建筑", "building"], ["室内", "interior"],
+  ["道路", "route"], ["野外", "wild"], ["自然", "wild"],
+]);
+const KIND_TABLE = new Map<string, CodexKind>([
+  ["character", "character"], ["角色", "character"], ["人物", "character"],
+  ["foreshadow", "foreshadow"], ["伏笔", "foreshadow"],
+  ["location", "location"], ["地点", "location"], ["场所", "location"], ["城市", "location"],
+]);
 
 export type CodexKind = "world" | "character" | "location" | "foreshadow";
-
-const PLACE_KINDS = new Set<LocationKind>(["continent", "country", "region", "city", "town", "village", "building", "interior", "route", "wild", "other"]);
-const PLACE_ALIAS: Record<string, LocationKind> = {
-  大洲: "continent",
-  洲: "continent",
-  国家: "country",
-  国: "country",
-  王国: "country",
-  帝国: "country",
-  地区: "region",
-  区域: "region",
-  州: "region",
-  郡: "region",
-  城市: "city",
-  城: "city",
-  都城: "city",
-  京城: "city",
-  城镇: "town",
-  镇: "town",
-  村庄: "village",
-  村: "village",
-  建筑: "building",
-  室内: "interior",
-  道路: "route",
-  野外: "wild",
-  自然: "wild",
-};
 export type CodexOp = "create" | "update";
 
 export interface CodexRelation {
@@ -114,239 +92,268 @@ export interface CodexTurn {
   content: string;
 }
 
-export const CODEX_SYSTEM = `你是这部小说的资料助手。作者会贴一段设定、角色或伏笔，或用一句话修改上一份清单。
-只输出一个 JSON 对象，不要 Markdown，不要解释：
-{"message":"一两句人话","items":[{"ref":"lan","op":"create","kind":"world|location|character|foreshadow","id":null,"parentRef":null,"title":"","category":"faction|item|rule|history|power|custom","placeKind":"continent|country|region|city|town|village|building|interior|route|wild|other","summary":"","content":"","relation":"位于|相邻","role":"supporting","identity":"","personality":"","relatesTo":null,"description":"","status":"planted","notes":"","picked":true}]}
-规则：
-- 有名字的势力、组织、规则、物品、历史各一张世界卡。category 没有 geography；国家不是世界卡，是地点卡（placeKind=country）。有名字的大洲、国家、地区、城市、城镇、村庄、建筑、室内、道路、野外各一张地点卡（kind=location，placeKind 选层级）。有名字的人各一张角色卡。没有情节钩子就不要建伏笔。
-- 道路、街巷、建筑、物品只有和关键剧情相关（推动主线、承载伏笔、有特殊规则）才建卡，一次性道具和普通场景不建；拿不准时不建，在 message 里列出名字问作者要不要建。地点卡的 summary 写一眼印象，content 写光声气味和怎么走。
-- 有名字、或带明确钩子（信物、暗号、身世、没兑现的约定等）的线索，每条一张伏笔卡：kind 用 "foreshadow"，title 写伏笔标题，description 写「埋了什么、打算怎么收」，notes 写提醒，status 从 planted/advanced/paid/dropped 里选一个。
-- 只给材料或对话里真的出现的线索建伏笔卡，不要编造材料/对话里没有的伏笔。
-- parentRef 按层级挂：城市挂国家，街区挂城市，房间挂建筑。parentRef 只能指向另一张地点卡，不能指向势力。没有合适的上级就留空。相邻的国与国 relation 写「相邻」。
-- 气候、人口口径、里制、舆图画法写进国家卡的 content，不要拆成「气候格局」「生计」这种子卡。
-- 没有名字的人不建卡，原句留在相关人物的 identity。
-- 每张卡的 content 或 identity 只写这段里关于它自己的事实，不要把整段原文复制进每一张，也不要编造没写的人名、距离、制度。
-- 目录里已有同名卡时 op 用 update，id 用目录里的 id，不要再建一张。挂到已有卡时 parentRef 填那个 id。
-- 修改时只填要改的字段。作者上一份清单里 picked 为 false 的条目不要放回来，除非这次明确要求。
-- 信息不够、或作者只是在问，items 用空数组，在 message 里问一个问题。`;
+export const CODEX_SYSTEM = `你是长篇小说项目的资料整理助手。作者会贴来一段世界观、人物、地点或伏笔材料，也可能用一句话让你修改上一版清单。
+请只回复一个 JSON 对象，不要 Markdown 代码块，也不要额外说明：
+{"message":"一两句给作者看的话","items":[{"ref":"lan","op":"create","kind":"world|location|character|foreshadow","id":null,"parentRef":null,"title":"","category":"faction|item|rule|history|power|custom","placeKind":"continent|country|region|city|town|village|building|interior|route|wild|other","summary":"","content":"","relation":"位于|相邻","role":"supporting","identity":"","personality":"","relatesTo":null,"description":"","status":"planted","notes":"","picked":true}]}
+整理口径：
+- 有正式名字的势力、组织、规则、物品、历史与力量体系各建一张世界卡。category 里没有“地理”；国家归入地点卡（placeKind=country），不要建成世界卡。凡有名字的大洲、国家、地区、城市、城镇、村庄、建筑、室内、道路或野外区域，各建一张地点卡（kind 填 location，placeKind 按行政或空间层级选择）。有名字的人物各建一张角色卡。没有明确情节作用的线索不必建伏笔卡。
+- 道路、街巷、建筑和道具只有在牵动剧情（推进主线、承载伏笔或有特殊使用规则）时才建卡；一次性道具与普通过场场景不建。拿不准就先不建，在 message 里把名字列出来问作者是否需要建卡。地点卡的 summary 写初见印象，content 写声音、光线、气味与到达路线。
+- 有名字或带明确悬念钩子（信物、暗号、身世、未兑现的约定等）的线索，每条建一张伏笔卡：kind 填 "foreshadow"，title 是伏笔标题，description 写「埋下了什么、准备如何收束」，notes 写提醒，status 从 planted / advanced / paid / dropped 中选。
+- 只为材料或对话里确实出现过的线索建伏笔卡，不要凭空补造不存在的伏笔。
+- parentRef 按空间层级填写：城市挂在国家下，街区挂在城市下，房间挂在建筑下。parentRef 只能指向另一张地点卡，不能指向势力卡；找不到合适上级就留空。两国接壤时 relation 写「相邻」。
+- 气候、人口统计口径、里制与舆图绘制方式都写进国家卡的 content，不要另拆成「气候格局」「生计」之类子卡。
+- 没有名字的路人不要建卡，把原句记在相关人物的 identity 字段里。
+- 每张卡的 content 或 identity 只写材料中关于它自己的事实，不要把整段材料抄进每张卡，也不得编造没出现的人名、距离或制度。
+- 目录里已经有同名卡时 op 填 update，id 用目录给出的 id，不要再新建一张。要挂到已有卡下时，parentRef 直接填该卡 id。
+- 修改已有卡时只填需要改的字段。作者上一版清单里 picked 为 false 的条目不要重新放回，除非作者这次明确要求。
+- 信息不足，或作者只是在提问时，items 留空数组，在 message 里只问一个最关键的问题。`;
 
-function asRecord(value: unknown): Record<string, unknown> | null {
+function plainRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value as Record<string, unknown>;
 }
 
-function textOf(value: unknown): string {
+function trimmedText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function categoryOf(value: unknown): WorldCategory {
-  const raw = textOf(value);
-  if (CATEGORIES.has(raw as WorldCategory)) return raw as WorldCategory;
-  return CATEGORY_ALIAS[raw] ?? "custom";
+function mappedOr<T>(value: unknown, table: Map<string, T>, fallbackWhenUnknown: T | null): T | null {
+  const text = trimmedText(value);
+  if (!text) return null;
+  return table.get(text) ?? fallbackWhenUnknown;
 }
 
-function roleOf(value: unknown): CharacterRole {
-  const raw = textOf(value);
-  if (ROLES.has(raw as CharacterRole)) return raw as CharacterRole;
-  return ROLE_ALIAS[raw] ?? "supporting";
+function placeKindValue(value: unknown): LocationKind | null {
+  return mappedOr(value, PLACE_TABLE, null);
 }
 
-function statusOf(value: unknown): ForeshadowStatus {
-  const raw = textOf(value);
-  if (STATUSES.has(raw as ForeshadowStatus)) return raw as ForeshadowStatus;
-  return STATUS_ALIAS[raw] ?? "planted";
+function kindValue(value: unknown): CodexKind {
+  return KIND_TABLE.get(trimmedText(value)) ?? "world";
 }
 
-function placeKindOf(value: unknown): LocationKind | null {
-  const raw = textOf(value);
-  if (!raw) return null;
-  if (PLACE_KINDS.has(raw as LocationKind)) return raw as LocationKind;
-  return PLACE_ALIAS[raw] ?? null;
-}
-
-function kindOf(value: unknown): CodexKind {
-  const raw = textOf(value);
-  if (raw === "character" || raw === "角色" || raw === "人物") return "character";
-  if (raw === "foreshadow" || raw === "伏笔") return "foreshadow";
-  if (raw === "location" || raw === "地点" || raw === "场所" || raw === "城市") return "location";
-  return "world";
-}
-
-function relatesOf(value: unknown): CodexRelation | null {
-  const row = asRecord(value);
+function relationValue(value: unknown): CodexRelation | null {
+  const row = plainRecord(value);
   if (!row) return null;
-  const ref = textOf(row.ref) || textOf(row.target) || textOf(row.name);
-  const relation = textOf(row.relation);
+  const ref = trimmedText(row.ref) || trimmedText(row.target) || trimmedText(row.name);
+  const relation = trimmedText(row.relation);
   if (!ref || !relation) return null;
   return { ref, relation };
 }
 
-function itemFromRow(row: Record<string, unknown>, index: number): CodexItem | null {
-  const kind = kindOf(row.kind);
-  const title = textOf(row.title) || textOf(row.name);
+function parentRefOf(row: Record<string, unknown>): string | null {
+  const candidate = trimmedText(row.parentRef) || trimmedText(row.parentId) || trimmedText(row.parent);
+  return candidate || null;
+}
+
+function opOf(row: Record<string, unknown>): CodexOp {
+  const raw = trimmedText(row.op);
+  return raw === "update" || raw === "更新" ? "update" : "create";
+}
+
+function codexItemFrom(row: Record<string, unknown>, position: number): CodexItem | null {
+  const title = trimmedText(row.title) || trimmedText(row.name);
   if (!title) return null;
-  const parentRef = textOf(row.parentRef) || textOf(row.parentId) || textOf(row.parent);
   return {
-    ref: textOf(row.ref) || `n${index + 1}`,
-    op: textOf(row.op) === "update" || textOf(row.op) === "更新" ? "update" : "create",
-    kind,
-    id: textOf(row.id) || null,
-    parentRef: parentRef || null,
+    ref: trimmedText(row.ref) || `n${position + 1}`,
+    op: opOf(row),
+    kind: kindValue(row.kind),
+    id: trimmedText(row.id) || null,
+    parentRef: parentRefOf(row),
     title,
-    category: textOf(row.category) ? categoryOf(row.category) : null,
-    summary: textOf(row.summary),
-    content: textOf(row.content),
-    relation: textOf(row.relation),
-    role: textOf(row.role) ? roleOf(row.role) : null,
-    identity: textOf(row.identity),
-    personality: textOf(row.personality),
-    relatesTo: relatesOf(row.relatesTo),
-    description: textOf(row.description),
-    status: textOf(row.status) ? statusOf(row.status) : null,
-    notes: textOf(row.notes),
-    placeKind: placeKindOf(row.placeKind) ?? placeKindOf(row.locationKind),
+    category: mappedOr(row.category, CATEGORY_TABLE, "custom"),
+    summary: trimmedText(row.summary),
+    content: trimmedText(row.content),
+    relation: trimmedText(row.relation),
+    role: mappedOr(row.role, ROLE_TABLE, "supporting"),
+    identity: trimmedText(row.identity),
+    personality: trimmedText(row.personality),
+    relatesTo: relationValue(row.relatesTo),
+    description: trimmedText(row.description),
+    status: mappedOr(row.status, STATUS_TABLE, "planted"),
+    notes: trimmedText(row.notes),
+    placeKind: placeKindValue(row.placeKind) ?? placeKindValue(row.locationKind),
     picked: row.picked !== false,
   };
 }
 
 /** 从模型输出里取出说明和卡片清单。解析失败返回 null。 */
 export function parseCodexReply(text: string): CodexReply | null {
-  const parsed = extractJson<unknown>(text);
-  const record = asRecord(parsed);
+  const record = plainRecord(extractJson<unknown>(text));
   if (!record) return null;
-  const list = Array.isArray(record.items) ? record.items : [];
+  const rows = Array.isArray(record.items) ? record.items : [];
   const items: CodexItem[] = [];
-  list.forEach((item, index) => {
-    const row = asRecord(item);
-    if (!row) return;
-    const next = itemFromRow(row, index);
-    if (next) items.push(next);
-  });
-  const message = textOf(record.message);
+  for (let position = 0; position < rows.length; position += 1) {
+    const row = plainRecord(rows[position]);
+    if (!row) continue;
+    const item = codexItemFrom(row, position);
+    if (item) items.push(item);
+  }
+  const message = trimmedText(record.message);
   if (!message && items.length === 0) return null;
   return { message, items };
 }
 
-/** 同名已有卡改为更新；相邻不挂父级；parentRef 写成标题时改成 ref。 */
-export function prepareCodexItems(items: CodexItem[], catalog: CodexCatalogCard[]): CodexItem[] {
-  const seenRef = new Set<string>();
+function uniqueRef(ref: string, taken: Set<string>, nextCount: number): string {
+  if (!taken.has(ref)) return ref;
+  return `${ref}-${nextCount + 1}`;
+}
+
+function cleanInputItems(items: CodexItem[]): CodexItem[] {
+  const takenRefs = new Set<string>();
   const cleaned: CodexItem[] = [];
   for (const item of items) {
     const title = item.title.trim();
     if (!title) continue;
-    let ref = item.ref.trim() || title;
-    if (seenRef.has(ref)) ref = `${ref}-${cleaned.length + 1}`;
-    seenRef.add(ref);
+    const preferredRef = item.ref.trim() || title;
+    const ref = uniqueRef(preferredRef, takenRefs, cleaned.length);
+    takenRefs.add(ref);
     const relation = item.relation.trim();
+    const blocksParent = (item.kind === "world" || item.kind === "location") && relation.includes("相邻");
     cleaned.push({
       ...item,
       ref,
       title,
       relation,
-      parentRef: (item.kind === "world" || item.kind === "location") && relation.includes("相邻") ? null : item.parentRef,
+      parentRef: blocksParent ? null : item.parentRef,
     });
   }
+  return cleaned;
+}
 
-  const byRef = new Map(cleaned.map((item) => [item.ref, item]));
-  const byTitle = new Map(cleaned.filter((item) => item.kind === "world" || item.kind === "location").map((item) => [`${item.kind}:${item.title}`, item]));
-  const catalogByTitle = new Map(
-    catalog.filter((card) => card.kind === "world" || card.kind === "location").map((card) => [`${card.kind}:${card.title}`, card.id]),
-  );
-  const linked = cleaned.map((item) => {
+function sameScopeKey(kind: CodexKind, title: string): string {
+  return `${kind}:${title}`;
+}
+
+function resolveParentRefs(items: CodexItem[], catalog: CodexCatalogCard[]): CodexItem[] {
+  const refSet = new Set(items.map((item) => item.ref));
+  const sameScopeByTitle = new Map<string, string>();
+  for (const item of items) {
+    if (item.kind === "world" || item.kind === "location") sameScopeByTitle.set(sameScopeKey(item.kind, item.title), item.ref);
+  }
+  const catalogParentByTitle = new Map<string, string>();
+  for (const card of catalog) {
+    if (card.kind === "world" || card.kind === "location") catalogParentByTitle.set(sameScopeKey(card.kind, card.title), card.id);
+  }
+  return items.map((item) => {
     if (item.kind !== "world" && item.kind !== "location") return item;
-    if (!item.parentRef || byRef.has(item.parentRef)) return item;
-    const named = byTitle.get(`${item.kind}:${item.parentRef}`);
-    if (named) return { ...item, parentRef: named.ref };
-    const existing = catalogByTitle.get(`${item.kind}:${item.parentRef}`);
-    return existing ? { ...item, parentRef: existing } : item;
-  });
-
-  const catalogByKey = new Map(catalog.map((card) => [`${card.kind}:${card.title}`, card]));
-  const usedIds = new Set<string>();
-  return linked.map((item) => {
-    if (item.op === "update" && item.id) {
-      usedIds.add(item.id);
-      return item;
-    }
-    const found = catalogByKey.get(`${item.kind}:${item.title}`);
-    if (!found || usedIds.has(found.id)) return { ...item, op: "create", id: null };
-    usedIds.add(found.id);
-    return { ...item, op: "update", id: found.id };
+    if (!item.parentRef || refSet.has(item.parentRef)) return item;
+    const titleMatch = sameScopeByTitle.get(sameScopeKey(item.kind, item.parentRef));
+    if (titleMatch) return { ...item, parentRef: titleMatch };
+    const catalogMatch = catalogParentByTitle.get(sameScopeKey(item.kind, item.parentRef));
+    return catalogMatch ? { ...item, parentRef: catalogMatch } : item;
   });
 }
 
-function orderByParent(items: CodexItem[]): CodexItem[] {
-  const byRef = new Map(items.map((item) => [item.ref, item]));
-  const seen = new Set<string>();
-  const out: CodexItem[] = [];
-  const visit = (item: CodexItem, stack: Set<string>) => {
-    if (seen.has(item.ref) || stack.has(item.ref)) return;
-    stack.add(item.ref);
-    const parent = item.parentRef ? byRef.get(item.parentRef) : undefined;
-    if (parent) visit(parent, stack);
-    stack.delete(item.ref);
-    seen.add(item.ref);
-    out.push(item);
+function resolveUpdateTargets(items: CodexItem[], catalog: CodexCatalogCard[]): CodexItem[] {
+  const catalogByKey = new Map<string, CodexCatalogCard>();
+  for (const card of catalog) catalogByKey.set(sameScopeKey(card.kind, card.title), card);
+  const committedIds = new Set<string>();
+  return items.map((item) => {
+    if (item.op === "update" && item.id) {
+      committedIds.add(item.id);
+      return item;
+    }
+    const match = catalogByKey.get(sameScopeKey(item.kind, item.title));
+    if (!match || committedIds.has(match.id)) return { ...item, op: "create", id: null };
+    committedIds.add(match.id);
+    return { ...item, op: "update", id: match.id };
+  });
+}
+
+/** 同名已有卡改为更新；相邻不挂父级；parentRef 写成标题时改成 ref。 */
+export function prepareCodexItems(items: CodexItem[], catalog: CodexCatalogCard[]): CodexItem[] {
+  const cleaned = cleanInputItems(items);
+  const linked = resolveParentRefs(cleaned, catalog);
+  return resolveUpdateTargets(linked, catalog);
+}
+
+function parentsBeforeChildren(items: CodexItem[]): CodexItem[] {
+  const byRef = new Map<string, CodexItem>();
+  for (const item of items) {
+    if (!byRef.has(item.ref)) byRef.set(item.ref, item);
+  }
+  const settled = new Set<string>();
+  const output: CodexItem[] = [];
+  const walk = (item: CodexItem, ancestry: Set<string>): void => {
+    if (settled.has(item.ref) || ancestry.has(item.ref)) return;
+    ancestry.add(item.ref);
+    if (item.parentRef) {
+      const parent = byRef.get(item.parentRef);
+      if (parent) walk(parent, ancestry);
+    }
+    ancestry.delete(item.ref);
+    settled.add(item.ref);
+    output.push(item);
   };
-  for (const item of items) visit(item, new Set());
-  return out;
+  for (const item of items) walk(item, new Set<string>());
+  return output;
 }
 
 /** 先写父级世界卡和地点卡，再写角色和伏笔。 */
 export function orderedCodexItems(items: CodexItem[]): CodexItem[] {
   const picked = items.filter((item) => item.picked);
-  return [
-    ...orderByParent(picked.filter((item) => item.kind === "world")),
-    ...orderByParent(picked.filter((item) => item.kind === "location")),
-    ...picked.filter((item) => item.kind === "character"),
-    ...picked.filter((item) => item.kind === "foreshadow"),
-  ];
+  const report: CodexItem[] = [];
+  report.push(...parentsBeforeChildren(picked.filter((item) => item.kind === "world")));
+  report.push(...parentsBeforeChildren(picked.filter((item) => item.kind === "location")));
+  report.push(...picked.filter((item) => item.kind === "character"));
+  report.push(...picked.filter((item) => item.kind === "foreshadow"));
+  return report;
+}
+
+function firstItemByRef(items: CodexItem[]): Map<string, CodexItem> {
+  const index = new Map<string, CodexItem>();
+  for (const item of items) {
+    if (!index.has(item.ref)) index.set(item.ref, item);
+  }
+  return index;
+}
+
+function collectDescendants(items: CodexItem[], rootRef: string): Set<string> {
+  const affected = new Set<string>([rootRef]);
+  const pending = [rootRef];
+  while (pending.length > 0) {
+    const parentRef = pending.pop();
+    if (parentRef === undefined) break;
+    for (const item of items) {
+      if (item.parentRef === parentRef && !affected.has(item.ref)) {
+        affected.add(item.ref);
+        pending.push(item.ref);
+      }
+    }
+  }
+  return affected;
+}
+
+function collectAncestors(byRef: Map<string, CodexItem>, ref: string): Set<string> {
+  const affected = new Set<string>([ref]);
+  let current = byRef.get(ref);
+  while (current?.parentRef) {
+    const parent = byRef.get(current.parentRef);
+    if (!parent) break;
+    affected.add(parent.ref);
+    current = parent;
+  }
+  return affected;
 }
 
 export function setCodexPicked(items: CodexItem[], ref: string, picked: boolean): CodexItem[] {
-  const refs = new Set<string>([ref]);
-  if (!picked) {
-    const queue = [ref];
-    while (queue.length > 0) {
-      const current = queue.pop();
-      if (!current) break;
-      for (const item of items) {
-        if (item.parentRef === current && !refs.has(item.ref)) {
-          refs.add(item.ref);
-          queue.push(item.ref);
-        }
-      }
-    }
-  } else {
-    let current = items.find((item) => item.ref === ref);
-    while (current?.parentRef) {
-      const parent = items.find((item) => item.ref === current?.parentRef);
-      if (!parent) break;
-      refs.add(parent.ref);
-      current = parent;
-    }
-  }
-  return items.map((item) => (refs.has(item.ref) ? { ...item, picked } : item));
+  const affected = picked ? collectAncestors(firstItemByRef(items), ref) : collectDescendants(items, ref);
+  return items.map((item) => (affected.has(item.ref) ? { ...item, picked } : item));
+}
+
+function catalogLines<T>(rows: T[] | undefined, limit: number, format: (row: T) => string): string {
+  const lines = (rows ?? []).slice(0, limit).map(format);
+  return lines.length > 0 ? lines.join("\n") : "（无）";
 }
 
 export function formatCodexCatalog(input: CodexCatalogInput): string {
-  const worlds = input.worlds
-    .slice(0, 80)
-    .map((item) => `- id=${item.id} parent=${item.parentId ?? ""} title=${item.title} category=${item.category}`)
-    .join("\n");
-  const characters = input.characters
-    .slice(0, 80)
-    .map((item) => `- id=${item.id} name=${item.name} role=${item.role}`)
-    .join("\n");
-  const locations = (input.locations ?? [])
-    .slice(0, 80)
-    .map((item) => `- id=${item.id} parent=${item.parentId ?? ""} name=${item.name} kind=${item.kind}`)
-    .join("\n");
-  const foreshadows = input.foreshadows
-    .slice(0, 40)
-    .map((item) => `- id=${item.id} title=${item.title} status=${item.status}`)
-    .join("\n");
-  return [`世界：`, worlds || "（无）", `地点：`, locations || "（无）", `角色：`, characters || "（无）", `伏笔：`, foreshadows || "（无）"].join("\n");
+  const blocks: Array<[string, string]> = [
+    ["世界", catalogLines(input.worlds, 80, (item) => `- id=${item.id} parent=${item.parentId ?? ""} title=${item.title} category=${item.category}`)],
+    ["地点", catalogLines(input.locations, 80, (item) => `- id=${item.id} parent=${item.parentId ?? ""} name=${item.name} kind=${item.kind}`)],
+    ["角色", catalogLines(input.characters, 80, (item) => `- id=${item.id} name=${item.name} role=${item.role}`)],
+    ["伏笔", catalogLines(input.foreshadows, 40, (item) => `- id=${item.id} title=${item.title} status=${item.status}`)],
+  ];
+  return blocks.map(([heading, body]) => `${heading}：\n${body}`).join("\n");
 }
 
 /** 写进提示词的正文节选上限（字符）。约两千字，足够模型定位人物和设定。 */
@@ -360,6 +367,13 @@ export function truncateCodexContext(text: string, limit: number = CODEX_CONTEXT
   return `${normalized.slice(0, limit)}…（已截断）`;
 }
 
+function dialogTranscript(history: CodexTurn[]): string {
+  return history
+    .slice(-6)
+    .map((turn) => `${turn.role === "assistant" ? "助手" : "作者"}：${turn.content.slice(0, 4000)}`)
+    .join("\n");
+}
+
 export function buildCodexUserPrompt(input: {
   catalog: string;
   history: CodexTurn[];
@@ -368,28 +382,19 @@ export function buildCodexUserPrompt(input: {
   /** 当前章节正文节选；为空时提示词里不出现正文段（保持旧行为）。 */
   contextText?: string;
 }): string {
-  const history = input.history
-    .slice(-6)
-    .map((turn) => `${turn.role === "assistant" ? "助手" : "作者"}：${turn.content.slice(0, 4000)}`)
-    .join("\n");
-  const draft = input.draft.length > 0 ? JSON.stringify(input.draft) : "（无）";
-  const context = truncateCodexContext(input.contextText ?? "");
-  const contextBlock = context ? [`【当前章节正文节选】\n${context}`] : [];
-  return [
-    "这是资料整理。",
-    `【已有卡片】\n${input.catalog}`,
-    ...contextBlock,
-    `【对话】\n${history || "（无）"}`,
-    `【上一份待写入清单】\n${draft}`,
-    `【作者这次说】\n${input.message.trim()}`,
-  ].join("\n\n");
+  const transcript = dialogTranscript(input.history);
+  const pendingDraft = input.draft.length > 0 ? JSON.stringify(input.draft) : "（无）";
+  const excerpt = truncateCodexContext(input.contextText ?? "");
+  const parts: string[] = ["这是资料整理。", `【已有卡片】\n${input.catalog}`];
+  if (excerpt) parts.push(`【当前章节正文节选】\n${excerpt}`);
+  parts.push(`【对话】\n${transcript || "（无）"}`);
+  parts.push(`【上一份待写入清单】\n${pendingDraft}`);
+  parts.push(`【作者这次说】\n${input.message.trim()}`);
+  return parts.join("\n\n");
 }
 
 /** 世界卡要写入的父级。undefined 表示这次不改父级。 */
-export function codexParentId(
-  item: CodexItem,
-  ids: ReadonlyMap<string, string>,
-): string | null | undefined {
+export function codexParentId(item: CodexItem, ids: ReadonlyMap<string, string>): string | null | undefined {
   if (item.kind !== "world" && item.kind !== "location") return undefined;
   if (item.parentRef) {
     if (ids.has(item.parentRef)) return ids.get(item.parentRef) ?? null;

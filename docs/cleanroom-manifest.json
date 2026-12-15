@@ -1326,7 +1326,9 @@
     {
       "path": "src/yanfield/lib/ai/archive-extract.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3b-contracts.test.mjs",
+      "replacedAt": "2026-12-15T08:59:50.738Z"
     },
     {
       "path": "src/yanfield/lib/ai/assist-brief.ts",
@@ -1352,12 +1354,16 @@
     {
       "path": "src/yanfield/lib/ai/codex.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3b-contracts.test.mjs",
+      "replacedAt": "2026-12-15T08:59:50.738Z"
     },
     {
       "path": "src/yanfield/lib/ai/context.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3b-contracts.test.mjs",
+      "replacedAt": "2026-12-15T08:59:50.738Z"
     },
     {
       "path": "src/yanfield/lib/ai/cost.ts",
@@ -1376,7 +1382,9 @@
     {
       "path": "src/yanfield/lib/ai/engine.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3b-contracts.test.mjs",
+      "replacedAt": "2026-12-15T08:59:50.738Z"
     },
     {
       "path": "src/yanfield/lib/ai/harness-bridge.ts",
@@ -1388,7 +1396,9 @@
     {
       "path": "src/yanfield/lib/ai/history.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3b-contracts.test.mjs",
+      "replacedAt": "2026-12-15T08:59:50.738Z"
     },
     {
       "path": "src/yanfield/lib/ai/model-capabilities.ts",
@@ -1435,7 +1445,9 @@
     {
       "path": "src/yanfield/lib/ai/provider.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3b-contracts.test.mjs",
+      "replacedAt": "2026-12-15T08:59:50.738Z"
     },
     {
       "path": "src/yanfield/lib/ai/thinking.ts",
