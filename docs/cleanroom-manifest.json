@@ -1273,7 +1273,9 @@
     {
       "path": "src/yanfield/lib/ai/agent/loop.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3c2-contracts.test.mjs",
+      "replacedAt": "2026-12-15T12:57:47.701Z"
     },
     {
       "path": "src/yanfield/lib/ai/agent/materials.ts",
@@ -1327,7 +1329,9 @@
     {
       "path": "src/yanfield/lib/ai/agent/run.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3c2-contracts.test.mjs",
+      "replacedAt": "2026-12-15T12:57:47.701Z"
     },
     {
       "path": "src/yanfield/lib/ai/agent/schema.ts",
@@ -1339,7 +1343,9 @@
     {
       "path": "src/yanfield/lib/ai/agent/store.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3c2-contracts.test.mjs",
+      "replacedAt": "2026-12-15T12:57:47.701Z"
     },
     {
       "path": "src/yanfield/lib/ai/agent/thoughts.ts",
@@ -1365,7 +1371,9 @@
     {
       "path": "src/yanfield/lib/ai/agent/workspace.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3c2-contracts.test.mjs",
+      "replacedAt": "2026-12-15T12:57:47.701Z"
     },
     {
       "path": "src/yanfield/lib/ai/archive-extract.ts",
