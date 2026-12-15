@@ -1,10 +1,61 @@
-import type { ContextConfig } from "@/lib/types";
-import { ApiError, handle, readJson, searchParams } from "@/lib/api-utils";
 import { assembleContext } from "@/lib/ai/context";
 import { mergeContextConfig } from "@/lib/ai/engine";
+import type { ContextConfig } from "@/lib/types";
+import { ApiError, handle, readJson, searchParams } from "@/lib/api-utils";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+async function readPreview(request: Request): Promise<Response> {
+  const params = searchParams(request);
+  const novelId = params.get("novelId")?.trim() ?? "";
+  if (!novelId) {
+    throw new ApiError("缺少 novelId", 400);
+  }
+  const chapterId = params.get("chapterId")?.trim() || null;
+  const rawWindow = params.get("contextWindow");
+  const rawAbsCap = params.get("budgetAbsCap");
+  const selection = params.get("selection")?.trim() || undefined;
+  const explicitScene = params.get("sceneInputText")?.trim() || undefined;
+
+  const assembled = assembleContext({
+    mode: params.get("mode") === "local_rewrite" ? "local_rewrite" : "chapter_write",
+    budgetAbsCap: positiveNumber(rawAbsCap ? Number(rawAbsCap) : undefined),
+    contextWindow: positiveNumber(rawWindow ? Number(rawWindow) : undefined),
+    castEntityIds: listFromQuery(params, "castEntityIds"),
+    excludedTagIds: listFromQuery(params, "excludedTagIds"),
+    sceneInputText: explicitScene ?? selection,
+    selection,
+    config: mergeContextConfig(),
+    chapterId,
+    novelId,
+  });
+  return Response.json(assembled);
+}
+
+async function postPreview(request: Request): Promise<Response> {
+  const body = await readJson<ContextPreviewBody>(request);
+  if (!body.novelId) {
+    throw new ApiError("缺少 novelId", 400);
+  }
+  const assembled = assembleContext({
+    mode: body.mode === "local_rewrite" ? "local_rewrite" : "chapter_write",
+    budgetAbsCap: positiveNumber(body.budgetAbsCap),
+    contextWindow: positiveNumber(body.contextWindow),
+    castEntityIds: stringListFrom(body.castEntityIds),
+    excludedTagIds: stringListFrom(body.excludedTagIds),
+    mentions: body.mentions,
+    sceneInputText: body.sceneInputText ?? body.selection,
+    selection: body.selection,
+    config: mergeContextConfig(body.context),
+    chapterId: body.chapterId ?? null,
+    novelId: body.novelId,
+  });
+  return Response.json(assembled);
+}
+
+export const GET = handle(readPreview);
+export const POST = handle(postPreview);
 
 interface ContextPreviewBody {
   novelId?: string;
@@ -12,7 +63,11 @@ interface ContextPreviewBody {
   context?: Partial<ContextConfig>;
   selection?: string;
   sceneInputText?: string;
-  mentions?: { type: "character" | "world" | "location" | "chapter" | "archive" | "foreshadow"; id: string; label: string }[];
+  mentions?: {
+    type: "character" | "world" | "location" | "chapter" | "archive" | "foreshadow";
+    id: string;
+    label: string;
+  }[];
   excludedTagIds?: string[];
   castEntityIds?: string[];
   contextWindow?: number;
@@ -20,69 +75,25 @@ interface ContextPreviewBody {
   mode?: "chapter_write" | "local_rewrite";
 }
 
-function parseStringList(raw: unknown): string[] | undefined {
+function stringListFrom(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined;
-  return raw.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((s) => s.trim());
+  return raw
+    .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    .map((item) => item.trim());
 }
 
-function parseQueryList(params: URLSearchParams, key: string): string[] | undefined {
-  const all = params.getAll(key).flatMap((v) => v.split(",")).map((s) => s.trim()).filter(Boolean);
-  return all.length > 0 ? all : undefined;
+function listFromQuery(params: URLSearchParams, key: string): string[] | undefined {
+  const collected = params
+    .getAll(key)
+    .flatMap((value) => value.split(","))
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (collected.length === 0) return undefined;
+  return collected;
 }
 
-/** 上下文装配预览（GET：支持轻量查询与记忆胶囊预览） */
-export const GET = handle(async (req) => {
-  const params = searchParams(req);
-  const novelId = params.get("novelId")?.trim() ?? "";
-  if (!novelId) throw new ApiError("缺少 novelId", 400);
-  const chapterId = params.get("chapterId")?.trim() || null;
-  const rawWindow = params.get("contextWindow");
-  const contextWindow = rawWindow ? Number(rawWindow) : undefined;
-  const rawAbsCap = params.get("budgetAbsCap");
-  const budgetAbsCap = rawAbsCap ? Number(rawAbsCap) : undefined;
-  const rawMode = params.get("mode");
-  const mode = rawMode === "local_rewrite" ? "local_rewrite" : "chapter_write";
-  const selection = params.get("selection")?.trim() || undefined;
-  const sceneInputText = params.get("sceneInputText")?.trim() || undefined;
-  const assembled = assembleContext({
-    novelId,
-    chapterId,
-    config: mergeContextConfig(),
-    selection,
-    sceneInputText: sceneInputText ?? selection,
-    excludedTagIds: parseQueryList(params, "excludedTagIds"),
-    castEntityIds: parseQueryList(params, "castEntityIds"),
-    contextWindow: typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : undefined,
-    budgetAbsCap: typeof budgetAbsCap === "number" && Number.isFinite(budgetAbsCap) && budgetAbsCap > 0 ? budgetAbsCap : undefined,
-    mode,
-  });
-  return Response.json(assembled);
-});
-
-/** 上下文装配预览：展示常规对话资料估算；已启用记忆引擎的作品附带 L1–L4 确定性记忆胶囊。 */
-export const POST = handle(async (req) => {
-  const body = await readJson<ContextPreviewBody>(req);
-  if (!body.novelId) throw new ApiError("缺少 novelId", 400);
-  const contextWindow =
-    typeof body.contextWindow === "number" && Number.isFinite(body.contextWindow) && body.contextWindow > 0
-      ? body.contextWindow
-      : undefined;
-  const budgetAbsCap =
-    typeof body.budgetAbsCap === "number" && Number.isFinite(body.budgetAbsCap) && body.budgetAbsCap > 0
-      ? body.budgetAbsCap
-      : undefined;
-  const assembled = assembleContext({
-    novelId: body.novelId,
-    chapterId: body.chapterId ?? null,
-    config: mergeContextConfig(body.context),
-    selection: body.selection,
-    sceneInputText: body.sceneInputText ?? body.selection,
-    mentions: body.mentions,
-    excludedTagIds: parseStringList(body.excludedTagIds),
-    castEntityIds: parseStringList(body.castEntityIds),
-    contextWindow,
-    budgetAbsCap,
-    mode: body.mode === "local_rewrite" ? "local_rewrite" : "chapter_write",
-  });
-  return Response.json(assembled);
-});
+function positiveNumber(value: unknown): number | undefined {
+  if (typeof value !== "number") return undefined;
+  if (!Number.isFinite(value) || value <= 0) return undefined;
+  return value;
+}

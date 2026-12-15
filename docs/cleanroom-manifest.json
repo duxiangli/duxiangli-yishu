@@ -233,52 +233,72 @@
     {
       "path": "src/yanfield/app/api/ai/agent/[id]/apply/route.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:02:35.760Z"
     },
     {
       "path": "src/yanfield/app/api/ai/agent/[id]/route.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:02:35.760Z"
     },
     {
       "path": "src/yanfield/app/api/ai/agent/route.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:02:35.760Z"
     },
     {
       "path": "src/yanfield/app/api/ai/archives/extract/route.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:02:35.760Z"
     },
     {
       "path": "src/yanfield/app/api/ai/chat/route.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:02:35.760Z"
     },
     {
       "path": "src/yanfield/app/api/ai/codex/route.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:02:35.760Z"
     },
     {
       "path": "src/yanfield/app/api/ai/context/route.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:02:35.760Z"
     },
     {
       "path": "src/yanfield/app/api/ai/pricing/route.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:02:35.760Z"
     },
     {
       "path": "src/yanfield/app/api/ai/sse.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:02:35.760Z"
     },
     {
       "path": "src/yanfield/app/api/ai/task/route.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:02:35.760Z"
     },
     {
       "path": "src/yanfield/app/api/archives/[id]/route.ts",
@@ -374,22 +394,30 @@
     {
       "path": "src/yanfield/app/api/chat/sessions/[id]/messages/[messageId]/route.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:02:35.760Z"
     },
     {
       "path": "src/yanfield/app/api/chat/sessions/[id]/messages/route.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:02:35.760Z"
     },
     {
       "path": "src/yanfield/app/api/chat/sessions/[id]/route.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:02:35.760Z"
     },
     {
       "path": "src/yanfield/app/api/chat/sessions/route.ts",
       "phase": "CR-3",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr3d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:02:35.760Z"
     },
     {
       "path": "src/yanfield/app/api/codex-order/route.ts",
