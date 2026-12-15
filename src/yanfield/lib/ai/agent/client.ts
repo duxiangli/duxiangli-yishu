@@ -1,47 +1,89 @@
 "use client";
-import { apiPost, notifyDataChanged } from "@/lib/client/api";
-import type { EditorBridge } from "@/lib/editor/bridge";
-import type { Chapter } from "@/lib/types";
-import type { AgentRun } from "./types";
-import { t } from "@/lib/i18n/core";
+import {t} from "@/lib/i18n/core";
+import type {AgentRun} from "./types";
+import type {EditorBridge} from "@/lib/editor/bridge";
+import type {Chapter} from "@/lib/types";
+import {apiPost, notifyDataChanged} from "@/lib/client/api";
 
-export const AGENT_UPDATED="yanfield:agent-updated";
-export const AGENT_REVIEW_READY = "yanfield:agent-review-ready";
-export const AGENT_COMMIT_CHANGED="yanfield:agent-commit-changed";
-const committing = new Set<string>();
-export function isAgentCommitting(id: string): boolean { return committing.has(id); }
-export function broadcastRun(run:AgentRun):void {window.dispatchEvent(new CustomEvent(AGENT_UPDATED,{detail:run}));}
-export function requestAutoReview(run: AgentRun): void {
-  window.dispatchEvent(new CustomEvent(AGENT_REVIEW_READY, { detail: run }));
+const EVENT_NAMESPACE = "yanfield:agent";
+export const AGENT_UPDATED = `${EVENT_NAMESPACE}-updated`;
+export const AGENT_REVIEW_READY = `${EVENT_NAMESPACE}-review-ready`;
+export const AGENT_COMMIT_CHANGED = `${EVENT_NAMESPACE}-commit-changed`;
+const inFlight = new Set<string>();
+
+function emit(name: string, detail: unknown): void {
+  window.dispatchEvent(new CustomEvent(name, { detail }));
 }
+
+export function isAgentCommitting(id: string): boolean {
+  return inFlight.has(id);
+}
+
+export function broadcastRun(run: AgentRun): void {
+  emit(AGENT_UPDATED, run);
+}
+
+export const requestAutoReview = (run: AgentRun): void => emit(AGENT_REVIEW_READY, run);
+
 /** 打开审阅时的定位信息：patchIndex 指向 run.textPatches 的下标，用于滚动到该补丁对应的改动块 */
-export interface AgentReviewFocus { patchIndex?: number }
-export function openAgentReview(run:AgentRun,changeId:string,focus?:AgentReviewFocus):void {
-  window.dispatchEvent(new CustomEvent("yanfield:agent-review",{detail:{run,changeId,focus}}));
+export interface AgentReviewFocus {
+  patchIndex?: number;
 }
-export async function commitAgent(run:Pick<AgentRun,"id"|"novelId">,body:Record<string,unknown>,bridge:EditorBridge|null):Promise<AgentRun> {
-  if (committing.has(run.id)) throw new Error(t("正在保存本轮改动"));
-  committing.add(run.id);
-  window.dispatchEvent(new CustomEvent(AGENT_COMMIT_CHANGED,{detail:run.id}));
-  // Stop editor input before flushing so no keystroke can be overwritten by a concurrent commit.
+
+export function openAgentReview(run: AgentRun, changeId: string, focus?: AgentReviewFocus): void {
+  emit("yanfield:agent-review", { run, changeId, focus });
+}
+
+function touchedCurrentChapter(run: AgentRun, chapterId: string | null | undefined): boolean {
+  if (chapterId === undefined || chapterId === null) return false;
+  return run.changes.some((change) => {
+    if (change.kind !== "chapter") return false;
+    if (change.state !== "applied" && change.state !== "reverted") return false;
+    if (change.state === "reverted" && !change.before) return false;
+    return (
+      change.appliedId === chapterId ||
+      change.chapterPair?.second.id === chapterId ||
+      Boolean(change.chapterBatch?.entries.some((entry) => entry.before.id === chapterId))
+    );
+  });
+}
+
+async function refreshSavedChapter(bridge: EditorBridge | null, chapterId: string | null | undefined): Promise<void> {
+  if (chapterId === undefined || chapterId === null) return;
+  const { apiGet } = await import("@/lib/client/api");
+  const chapter = await apiGet<Chapter>(`/api/chapters/${chapterId}`).catch(() => undefined);
+  if (!chapter) return;
+  bridge?.syncSaved?.(chapter);
+}
+
+function setInputLocked(bridge: EditorBridge | null, locked: boolean): void {
+  bridge?.setReadOnly?.(locked);
+}
+
+export async function commitAgent(
+  run: Pick<AgentRun, "id" | "novelId">,
+  body: Record<string, unknown>,
+  bridge: EditorBridge | null,
+): Promise<AgentRun> {
+  if (inFlight.has(run.id)) throw new Error(t("正在保存本轮改动"));
+  inFlight.add(run.id);
+  emit(AGENT_COMMIT_CHANGED, run.id);
+  const release = (): void => {
+    inFlight.delete(run.id);
+    emit(AGENT_COMMIT_CHANGED, run.id);
+    setInputLocked(bridge, false);
+  };
   try {
-    bridge?.setReadOnly?.(true);
+    // 提交前先冻结输入，避免键盘输入与保存并发把内容覆盖。
+    setInputLocked(bridge, true);
     await bridge?.flush?.();
-    const saved=await apiPost<AgentRun>(`/api/ai/agent/${run.id}/apply`,{...body,novelId:run.novelId});
-    broadcastRun(saved);notifyDataChanged("agent");
-    const current=bridge?.getChapterId?.();
-    const changed = saved.changes.find(c => c.kind === "chapter" && (c.state === "applied" || c.state === "reverted") &&
-      (c.appliedId === current || c.chapterPair?.second.id === current || c.chapterBatch?.entries.some(entry => entry.before.id === current)));
-    if(changed && !(changed.state==="reverted"&&!changed.before)) {
-      // Undo returns the old snapshot; fetch it because IDs/wordCount remain server-owned.
-      const {apiGet}=await import("@/lib/client/api");
-      const chapter=await apiGet<Chapter>(`/api/chapters/${current}`).catch(()=>undefined);
-      if(chapter) bridge?.syncSaved?.(chapter);
-    }
-    return saved;
+    const result = await apiPost<AgentRun>(`/api/ai/agent/${run.id}/apply`, { ...body, novelId: run.novelId });
+    broadcastRun(result);
+    notifyDataChanged("agent");
+    const current = bridge?.getChapterId?.();
+    if (touchedCurrentChapter(result, current)) await refreshSavedChapter(bridge, current);
+    return result;
   } finally {
-    committing.delete(run.id);
-    window.dispatchEvent(new CustomEvent(AGENT_COMMIT_CHANGED,{detail:run.id}));
-    bridge?.setReadOnly?.(false);
+    release();
   }
 }

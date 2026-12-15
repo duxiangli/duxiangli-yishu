@@ -1,6 +1,13 @@
 import type { AgentChange } from "./types";
 
-export function proposalsNeedRecap(changes: AgentChange[], reply: string): boolean {
-  return changes.some(change => change.state === "pending") &&
-    (!reply.trim() || /^(?:已完成|完成|done|completed)[。.!！\s]*$/i.test(reply.trim()));
+const ACK_ONLY = /^(?:已完成|完成|done|completed)[。.!！\s]*$/i;
+
+function isBareAcknowledgement(reply: string): boolean {
+  const trimmed = reply.trim();
+  return trimmed.length === 0 || ACK_ONLY.test(trimmed);
+}
+
+export function proposalsNeedRecap(items: AgentChange[], answer: string): boolean {
+  const hasPending = items.some((entry) => entry.state === "pending");
+  return hasPending && isBareAcknowledgement(answer);
 }

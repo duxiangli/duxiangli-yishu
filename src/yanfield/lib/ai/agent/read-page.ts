@@ -2,30 +2,43 @@ import type { Fields } from "./types";
 
 export const TOOL_RECEIPT_LIMIT = 4000;
 
+const PAGE_KEYS = [
+  "id", "title", "wordCount", "field", "fields", "source", "materialKind", "chapterId", "pendingDelete",
+] as const;
+
 /** Fit the serialized receipt, including JSON escapes and pagination metadata. */
 export function chapterReadPage(row: Fields, offset: number, limit: number): Fields {
-  const text = String(row.content ?? "");
-  const start = Math.min(offset, text.length);
-  const pagination = (length: number) => ({
-    content: text.slice(start, start + length),
-    contentOffset: start,
-    contentEnd: start + length,
-    contentTotal: text.length,
-    nextOffset: start + length < text.length ? start + length : null,
-    truncated: start + length < text.length,
-  });
-  const maxLength = Math.min(limit, text.length - start);
-  const fullPage = { ...row, ...pagination(maxLength) };
-  if (JSON.stringify(fullPage).length <= TOOL_RECEIPT_LIMIT) return fullPage;
+  const body = String(row.content ?? "");
+  const begin = Math.min(offset, body.length);
+  const available = Math.min(limit, body.length - begin);
 
-  const { id, title, wordCount, field, fields, source, materialKind, chapterId, pendingDelete } = row;
-  const page = (length: number) => ({ id, title, wordCount, field, fields, source, materialKind, chapterId, pendingDelete, ...pagination(length) });
-  let low = 0;
-  let high = maxLength;
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2);
-    if (JSON.stringify(page(middle)).length <= TOOL_RECEIPT_LIMIT) low = middle;
-    else high = middle - 1;
+  const slice = (length: number) => {
+    const end = begin + length;
+    return {
+      content: body.slice(begin, end),
+      contentOffset: begin,
+      contentEnd: end,
+      contentTotal: body.length,
+      nextOffset: end < body.length ? end : null,
+      truncated: end < body.length,
+    };
+  };
+
+  const complete = { ...row, ...slice(available) };
+  if (JSON.stringify(complete).length <= TOOL_RECEIPT_LIMIT) return complete;
+
+  const compact = (length: number) => {
+    const base: Fields = {};
+    for (const key of PAGE_KEYS) base[key] = row[key];
+    return { ...base, ...slice(length) };
+  };
+
+  let fit = 0;
+  let remaining = available;
+  while (fit < remaining) {
+    const probe = fit + Math.ceil((remaining - fit) / 2);
+    if (JSON.stringify(compact(probe)).length <= TOOL_RECEIPT_LIMIT) fit = probe;
+    else remaining = probe - 1;
   }
-  return page(low);
+  return compact(fit);
 }
