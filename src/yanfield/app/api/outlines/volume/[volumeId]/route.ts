@@ -1,26 +1,17 @@
-import { handle, notFound, ok } from "@/lib/api-utils";
-import * as repo from "@/lib/repo";
 import type { VolumeOutline } from "@/lib/types";
-import { pickFields, readBody, type FieldSpec } from "@/app/api/_lib/http";
+import { saveVolumeOutline } from "@/lib/repo";
+import { FIELDS, VOLUME_OUTLINE_READ, defineEntityItem } from "@/app/api/_lib/crud";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const VOLUME_OUTLINE_FIELDS: FieldSpec = {
-  summary: "str",
-  arcGoal: "str",
-  keyEvents: "str[]",
-  foreshadowPlan: "str[]",
-};
-
-export const GET = handle<{ volumeId: string }>(async (_request, { params }) => {
-  if (!repo.getVolume(params.volumeId)) return notFound("卷不存在");
-  return ok(repo.getVolumeOutline(params.volumeId, false));
+const routes = defineEntityItem<VolumeOutline, { volumeId: string }>({
+  fields: FIELDS.volumeOutline,
+  read: VOLUME_OUTLINE_READ,
+  update: (current, patch) => saveVolumeOutline(current.volumeId, patch as Partial<VolumeOutline>),
+  notFound: "卷不存在",
+  allowEmptyPatch: true,
 });
 
-export const PATCH = handle<{ volumeId: string }>(async (request, { params }) => {
-  if (!repo.getVolume(params.volumeId)) return notFound("卷不存在");
-  const body = await readBody(request);
-  const patch = pickFields<VolumeOutline>(body, VOLUME_OUTLINE_FIELDS);
-  return ok(repo.saveVolumeOutline(params.volumeId, patch));
-});
+export const GET = routes.GET;
+export const PATCH = routes.PATCH;

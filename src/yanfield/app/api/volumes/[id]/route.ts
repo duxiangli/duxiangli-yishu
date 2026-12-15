@@ -1,41 +1,22 @@
-import { bad, handle, notFound, ok } from "@/lib/api-utils";
-import { tx } from "@/lib/db";
-import * as repo from "@/lib/repo";
 import type { Volume } from "@/lib/types";
-import { pickFields, readBody, type FieldSpec } from "@/app/api/_lib/http";
+import { deleteVolume, getVolume, updateVolume } from "@/lib/repo";
+import { FIELDS, defineEntityItem } from "@/app/api/_lib/crud";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const VOLUME_FIELDS: FieldSpec = { title: "str", summary: "str", orderIndex: "num" };
-
-export const GET = handle<{ id: string }>(async (_request, { params }) => {
-  const volume = repo.getVolume(params.id);
-  if (!volume) return notFound("卷不存在");
-  return ok(volume);
+const routes = defineEntityItem<Volume>({
+  fields: FIELDS.volume,
+  read: ({ id }) => getVolume(id),
+  update: (current, patch) => updateVolume(current.id, patch as Partial<Volume>),
+  remove: (current) => deleteVolume(current.id),
+  notFound: "卷不存在",
+  trim: [{ key: "title", message: "卷标题不能为空" }],
+  optimisticMessage: "卷已有新修改。请刷新后再试。",
+  optimisticTiming: "after",
+  transactional: true,
 });
 
-export const PATCH = handle<{ id: string }>(async (request, { params }) => {
-  if (!repo.getVolume(params.id)) return notFound("卷不存在");
-  const body = await readBody(request);
-  const patch = pickFields<Volume>(body, VOLUME_FIELDS);
-  if (typeof patch.title === "string") {
-    patch.title = patch.title.trim();
-    if (!patch.title) return bad("卷标题不能为空");
-  }
-  if (Object.keys(patch).length === 0) return bad("没有可更新的字段");
-  return tx(() => {
-    const current = repo.getVolume(params.id);
-    if (!current) return notFound("卷不存在");
-    if (body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== current.updatedAt) {
-      return bad("卷已有新修改。请刷新后再试。", 409);
-    }
-    return ok(repo.updateVolume(params.id, patch));
-  });
-});
-
-export const DELETE = handle<{ id: string }>(async (_request, { params }) => {
-  if (!repo.getVolume(params.id)) return notFound("卷不存在");
-  repo.deleteVolume(params.id);
-  return ok({ ok: true });
-});
+export const GET = routes.GET;
+export const PATCH = routes.PATCH;
+export const DELETE = routes.DELETE;

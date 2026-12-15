@@ -1,17 +1,14 @@
-import { handle, notFound, ok } from "@/lib/api-utils";
-import * as repo from "@/lib/repo";
+import { deleteArchive, getArchive } from "@/lib/repo";
+import { defineReadDeleteItem } from "@/app/api/_lib/crud";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export const GET = handle<{ id: string }>(async (_request, { params }) => {
-  const archive = repo.getArchive(params.id);
-  if (!archive) return notFound("档案不存在");
-  return ok(archive);
+const routes = defineReadDeleteItem({
+  read: ({ id }) => getArchive(id),
+  remove: (current) => deleteArchive(current.id),
+  notFound: "档案不存在",
 });
 
-export const DELETE = handle<{ id: string }>(async (_request, { params }) => {
-  if (!repo.getArchive(params.id)) return notFound("档案不存在");
-  repo.deleteArchive(params.id);
-  return ok({ ok: true });
-});
+export const GET = routes.GET;
+export const DELETE = routes.DELETE;

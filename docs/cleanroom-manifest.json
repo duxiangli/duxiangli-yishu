@@ -283,12 +283,16 @@
     {
       "path": "src/yanfield/app/api/archives/[id]/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/archives/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/backup/export/route.ts",
@@ -307,47 +311,65 @@
     {
       "path": "src/yanfield/app/api/blueprints/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/chapters/[id]/blueprint/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/chapters/[id]/move/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/chapters/[id]/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/chapters/[id]/versions/[versionId]/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/chapters/[id]/versions/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/chapters/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/characters/[id]/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/characters/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/chat/sessions/[id]/messages/[messageId]/route.ts",
@@ -372,7 +394,9 @@
     {
       "path": "src/yanfield/app/api/codex-order/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/demo/route.ts",
@@ -391,12 +415,16 @@
     {
       "path": "src/yanfield/app/api/foreshadows/[id]/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/foreshadows/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/import/apply/route.ts",
@@ -415,47 +443,65 @@
     {
       "path": "src/yanfield/app/api/locations/[id]/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/locations/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/novels/[id]/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/novels/[id]/tree/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/novels/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/outlines/novel/[novelId]/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/outlines/volume/[volumeId]/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/presets/[id]/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/presets/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/providers/[id]/balance/route.ts",
@@ -502,7 +548,9 @@
     {
       "path": "src/yanfield/app/api/search/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/settings/route.ts",
@@ -514,7 +562,9 @@
     {
       "path": "src/yanfield/app/api/stats/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/system/route.ts",
@@ -526,22 +576,30 @@
     {
       "path": "src/yanfield/app/api/volumes/[id]/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/volumes/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/world/[id]/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/api/world/route.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2d-contracts.test.mjs",
+      "replacedAt": "2026-12-15T04:18:31.731Z"
     },
     {
       "path": "src/yanfield/app/editor/[novelId]/layout.tsx",
