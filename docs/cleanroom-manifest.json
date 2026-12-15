@@ -1372,17 +1372,23 @@
     {
       "path": "src/yanfield/lib/db/backup-file.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2b-contracts.test.mjs",
+      "replacedAt": "2026-12-14T16:07:21.681Z"
     },
     {
       "path": "src/yanfield/lib/db/backup-references.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2b-contracts.test.mjs",
+      "replacedAt": "2026-12-14T16:07:21.681Z"
     },
     {
       "path": "src/yanfield/lib/db/backup.ts",
       "phase": "CR-2",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr2b-contracts.test.mjs",
+      "replacedAt": "2026-12-14T16:07:21.681Z"
     },
     {
       "path": "src/yanfield/lib/db/chapter-versions.ts",
