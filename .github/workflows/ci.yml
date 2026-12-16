@@ -25,6 +25,8 @@ jobs:
         run: npm ci
       - name: 安装移动端依赖
         run: npm ci --prefix mobile
+      - name: 构建独立版产物与路由表
+        run: npm run build:standalone
       - name: 洁净室台账核对
         run: npm run check:cleanroom
       - name: 洁净室契约测试
