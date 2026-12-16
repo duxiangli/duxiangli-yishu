@@ -1,38 +1,28 @@
-"use client"
+"use client";
 
 /**
- * React bindings for the workbench localization core.
- *
- * `standalone/main.tsx` installs the app locale bridge once; `useT()` re-renders
- * components when the language changes. Server code should import
- * `@/lib/i18n/core` instead so the React runtime stays out of the host bundle.
+ * React 绑定层：把多语言内核接到组件生命周期上。
+ * 应用入口安装一次语言桥；组件用下方三个 Hook 订阅切换与取值。
+ * 服务端代码请直接导入 `@/lib/i18n/core`，不要带入 React 运行时。
  */
-import { useCallback, useSyncExternalStore } from "react"
-import {
-  getYanfieldLocale,
-  subscribeLocale,
-  translateFor,
-  type Translate,
-  type YanfieldLocale,
-} from "./core"
+import * as React from "react";
+import * as core from "./core";
 
-export * from "./core"
+export * from "./core";
 
-/** React hook: re-render when the active language changes. */
-export function useLocale(): YanfieldLocale {
-  return useSyncExternalStore(subscribeLocale, getYanfieldLocale, getYanfieldLocale)
-}
+/** 订阅当前语言，语言变化时触发重渲染。 */
+export const useLocale = (): core.YanfieldLocale =>
+  React.useSyncExternalStore(core.subscribeLocale, core.getYanfieldLocale, core.getYanfieldLocale);
 
-/** React hook: translate function that updates with the active language. */
-export function useT(): Translate {
-  const locale = useLocale()
-  return useCallback(
-    (key: string, params?: Parameters<Translate>[1]) => translateFor(locale, key, params),
+/** 返回随语言切换自动更新的翻译函数。 */
+export const useT = (): core.Translate => {
+  const locale = useLocale();
+  return React.useCallback(
+    (key: string, params?: core.TranslateParams) => core.translateFor(locale, key, params),
     [locale],
-  )
-}
+  );
+};
 
-/** React hook: pick the active language from a Chinese/English pair. */
-export function useLocalized(pair: { zh: string; en: string }): string {
-  return useLocale() === "en" ? pair.en : pair.zh
-}
+/** 从一对中英文文案中按当前语言选取。 */
+export const useLocalized = (pair: { zh: string; en: string }): string =>
+  useLocale() === "en" ? pair.en : pair.zh;
