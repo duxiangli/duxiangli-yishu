@@ -82,7 +82,7 @@ npm run test:desktop
 - **SQLite（`node:sqlite`，WAL + SAVEPOINT）** 存作品、资料、对话、AI 运行记录与设置。
 - **双数据目录**：
   - 书稿库与密钥在用户数据目录的 `Yanfield/`（`设置 → 数据` 会显示实际路径，可一键打开所在文件夹）；
-  - 桌面端的偏好设置与 DPAPI 密钥落在 `%APPDATA%\dsh-yanfield`——这个目录由桌面壳钉死，改名或迁移会打断本机书稿库与密钥，**不要手动移动**。
+  - 桌面端的偏好设置与 DPAPI 密钥落在桌面壳固定的用户数据目录（`desktop/main.ts` 通过 `app.setName` + `app.setPath("userData", …)` 钉住）——改名或迁移会打断本机书稿库与密钥，**不要手动移动**。
 - **`.yanfield` 整库备份**：可选择作品或整库导出；整库导出默认省略模型服务 API Key，勾选「加密备份并包含模型服务 API Key」才会带走密钥。
 - **三阶段原子回滚**：整库恢复走 Recovery Journal + 工作区变更锁，恢复前自动保存 `yanfield-before-restore-*.db` 快照；导入失败会整体回滚，不留半截数据。
 - 用环境变量 `YANFIELD_DB_PATH` 可指定数据库文件。
@@ -129,10 +129,4 @@ English docs: [README.en.md](README.en.md) · [docs/en/](docs/en/features.md)
 
 ## 许可
 
-[PolyForm Noncommercial 1.0.0](LICENSE)：可以自用、学习、修改和分享，**不得商用**。用它写出来的小说，版权归作者。
-
-本项目基于 [砚田 Yanfield](https://github.com/ZzimaR/Yanfield) 改造为易书（Yishu）多端版本，许可文件完整保留上游要求的声明：
-
-> Required Notice: Copyright ZzimaR (https://github.com/ZzimaR/Yanfield)
-
-感谢上游 [ZzimaR/Yanfield](https://github.com/ZzimaR/Yanfield) 打下的界面与领域逻辑基础。
+当前许可条款见根目录 [LICENSE](LICENSE)；使用、修改与分发请遵循该文件中的条款。用它写出来的小说，版权归作者。

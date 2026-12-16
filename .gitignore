@@ -1,25 +1,32 @@
+# 依赖与包管理
 node_modules/
-.scratch-*
-*.log
-.DS_Store
-client/styles.generated.css
-src/generated/
-.tmp-test/
+/*.tgz
+
+# 构建与打包产物
 /dist/
 /release/
 /site-dist/
-/*.tgz
+/client/styles.generated.css
+/src/generated/
+
+# 测试与临时工作目录
+.tmp-test/
+.scratch-*
+*.log
+/data/
+
+# 本机数据库与文档工作文件
 *.db
 *.db-wal
 *.db-shm
 *.yanfield
-/data/
 
-# ACL recovery backups from the Windows sandbox fix
-.acl-recovery/
-
-# 本机部署配置与临时备份：不入库（保留本地文件）
+# 本机环境与部署配置
 .env
 .env.*
 *.bak-*
 mobile/cleartext-hosts.json
+.acl-recovery/
+
+# 系统与编辑器杂项
+.DS_Store

@@ -1,96 +1,97 @@
-# AI and cost
+# AI setup and cost
 
-## 1. Where the model comes from
+## Connecting a provider
 
-Yishu ships a **multi-platform protocol gateway**; you configure the services and credentials yourself under Settings → Model services. The gateway speaks five protocols:
+The browser never talks to model services directly. All requests pass through the server-side **multi-protocol gateway**, configured under Settings → Model services. Five protocol families are supported:
 
-| Protocol | Notes |
-| --- | --- |
-| `openai_chat` | OpenAI Chat Completions and every compatible endpoint |
-| `openai_responses` | OpenAI Responses API |
-| `anthropic` | Anthropic Messages and compatible endpoints |
-| `gemini` | Google Gemini |
-| `ollama` | Local Ollama (no key; loopback is allowed) |
+- `openai_chat` — OpenAI Chat Completions and compatible servers;
+- `openai_responses` — the OpenAI Responses API;
+- `anthropic` — Anthropic Messages and compatible endpoints;
+- `gemini` — Google Gemini;
+- `ollama` — a local Ollama daemon (no key needed, loopback allowed).
 
-The settings page offers a set of built-in preset templates (DeepSeek, Qwen, Zhipu GLM, Volcengine Ark, Moonshot Kimi, MiniMax, SiliconFlow, OpenAI Chat, OpenAI Responses, Anthropic Claude, Google Gemini, OpenRouter, local Ollama, and a custom compatible endpoint). Most presets also expose several endpoints (standard pay-as-you-go / coding plans / regional variants). Pick a preset, paste an API key, and you are done; you can also set `baseUrl`, model ID, and context window entirely by hand.
+The settings page ships templates for DeepSeek, Qwen (Tongyi), Zhipu GLM, Volcengine Ark, Moonshot Kimi, MiniMax, SiliconFlow, OpenAI Chat, OpenAI Responses, Anthropic Claude, Google Gemini, OpenRouter, local Ollama, and a custom OpenAI-compatible endpoint. Many templates include several endpoint variants (pay-as-you-go, coding plans, regional hosts). Pick a template and paste a key, or fill in `baseUrl`, model ID, and context window yourself.
 
-- Credentials live in an **independent encrypted vault** (`secrets.enc.json`, OS keychain or a local AES-256-GCM master key). They never enter the manuscript database and never reach the browser bundle.
-- Timeouts and the error contract are unified: 15 s for non-streaming model lists; AI runs get a total deadline plus connect/first-frame and stream-idle watchdogs; timeouts are wrapped as `AI_RUN_DEADLINE_EXCEEDED` (504, retryable).
-- Addresses go through SSRF guards: private, loopback, link-local, and cloud-metadata addresses are rejected by default. Only the `ollama` protocol or an explicit `allowLocalhost` allows loopback.
+Reliability and safety rules:
 
-Model profiles are assigned per task role (writing / extraction / rewrite / utility / audit). With no usable profile, Yishu falls back to the offline demo (template text only).
+- API keys are stored only in the encrypted vault `secrets.enc.json` (OS keychain or a local AES-256-GCM master key). They never enter the manuscript database and never reach browser code.
+- Timeouts are normalized by the gateway: 15 seconds for non-streaming model-list calls; AI runs have a total deadline plus connect/first-token and streaming-idle watchdogs; timeouts surface as `AI_RUN_DEADLINE_EXCEEDED` (504, retryable).
+- SSRF protection rejects private, loopback, link-local, and cloud-metadata addresses unless the protocol is `ollama` or `allowLocalhost` is explicitly enabled.
+- Models are assigned per task role (writing, extraction, rewrite, general, audit). If no usable route exists, Yishu falls back to offline demo mode, which only produces template text.
 
-## 2. Model catalog
+## Models and thinking levels
 
-Built-in presets carry recommended model lists (for example DeepSeek's `deepseek-chat` / `deepseek-reasoner`). Opening the model services page fetches the model list from that service once and caches it; if the service does not implement a list endpoint, type the model ID manually.
+Templates bundle recommended model IDs (for example `deepseek-chat` and `deepseek-reasoner`). Opening the model services page triggers one fetch of the provider's model list and caches it; if the endpoint lacks a list API, type the model ID manually.
 
-- A service can hold several selectable models sharing one base URL and key, with one-click switching of the active model.
-- Reasoning levels: default / off / low / medium / high; thinking text is never written into the manuscript.
+- A service can expose several selectable models sharing the same URL and key, so switching costs no extra setup.
+- Thinking levels are Default / Off / Light / Deep (`off`, `low`, `medium`, `high`). Reasoning text is never written into the manuscript.
 
-## 3. Balance
+## Account balance
 
-Balance lookup is available **only for the official DeepSeek base URL** (`https://api.deepseek.com`): it calls the official `/user/balance` endpoint with that service's API key.
+Balance lookup works only for the **official DeepSeek endpoint** (`https://api.deepseek.com`), using that service's key against `/user/balance`.
 
-- readable: shows an amount such as `Balance ¥68.87` (with granted / topped-up breakdown);
-- no key, or a non-official base URL: reports that this service has no official balance lookup;
-- service error: asks you to retry — it never pretends the balance is zero.
+- On success it shows an amount like `Balance ¥68.87`, split into granted and paid balance.
+- With no key or a non-official URL, it reports that this service does not support the official balance endpoint.
+- On upstream failure it asks you to try later rather than showing zero.
 
 Credentials stay on the server; the browser bundle never sees them.
 
-## 4. Prices and peak hours
+## Built-in price table
 
-Built-in DeepSeek price table (CNY per million tokens), used only for local cost estimation:
+Local cost estimates use official DeepSeek prices (CNY per million tokens):
 
 | Model | Period | Cached input | Uncached input | Output |
 | --- | --- | --- | --- | --- |
-| `deepseek-flash` | peak | 0.04 | 2 | 8 |
-| `deepseek-flash` | off-peak | 0.02 | 1 | 4 |
-| `deepseek-v4-pro` | peak | 0.30 | 9 | 27 |
-| `deepseek-v4-pro` | off-peak | 0.15 | 4.5 | 13.5 |
+| `deepseek-flash` | Peak | 0.04 | 2 | 8 |
+| `deepseek-flash` | Off-peak | 0.02 | 1 | 4 |
+| `deepseek-v4-pro` | Peak | 0.30 | 9 | 27 |
+| `deepseek-v4-pro` | Off-peak | 0.15 | 4.5 | 13.5 |
 
-- **Peak**: Beijing time, Monday–Friday 09:00–12:00 and 14:00–18:00, excluding Chinese public holidays.
-- **Off-peak**: everything else (weekends and holidays all day); half the peak price.
-- Legacy names `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp` are billed as Flash.
-- When DeepSeek changes prices, updating the app updates the table; you can also override the three unit prices in Settings.
-- The built-in table only covers official DeepSeek models. For other services, enter that service's three unit prices under Settings → AI & context, otherwise cost shows as "cost unknown".
+Period rules:
 
-## 5. How cost is estimated
+- **Peak**: Monday–Friday 09:00–12:00 and 14:00–18:00 Beijing time, excluding statutory holidays.
+- **Off-peak**: every other hour (all weekend and holiday hours), at half the peak price.
+- Legacy names `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp` still bill at the Flash rate.
 
-- Per call: `(input − cached) × input price + cached × cache price + output × output price`.
-- The footer's "today N tok · est. ¥X" is **today's cumulative** figure; open it for per-message details.
-- If the API reports real billing, that value is shown; otherwise "estimated"; with neither, "cost unknown".
-- Balance and cost are independent: balance is the real account balance, cost is a local estimate.
+When official prices change, upgrade Yishu or override the three unit prices in settings. The built-in table covers DeepSeek official models only; for any other provider, enter your own input, cached-input, and output prices under Settings → AI & context, otherwise cost reads "cost unknown".
 
-## 6. Context budget (unlimited by default)
+## How estimates are computed
 
-Unlimited by default: Yishu carries as much outline, material and previous prose as fits, bounded by the context window declared on the selected model profile. To cap cost, pick 96k / 128k / 256k / 512k or choose Custom and enter up to 2,000,000 tokens under Settings → AI & context.
+- Per call: `(input − cachedInput) × inputPrice + cachedInput × cachedPrice + output × outputPrice`.
+- The footer line "Today N tok · est. ¥X" is a **daily cumulative** figure; click it for per-message breakdowns.
+- When the API returns billed usage fields, those values are shown; otherwise the number is labeled as an estimate; with neither, it shows "cost unknown".
+- Balance and cost are independent: balance is the provider's figure, cost is a local estimate.
 
-`0 = unlimited` still has a guard: each request reserves roughly 10% of the model window plus the output allowance (`max output`, 8k when set to auto) and trims the oldest observations first. If a request still exceeds the window it fails with an explicit context-overflow message (required vs. available tokens) instead of being silently truncated.
+## Context budget
 
-## 7. Built-in thrift
+By default there is **no cap**: the window is whatever the selected model route declares, so outlines, notes, and prior prose are included as far as possible. To constrain spending, choose 96k / 128k / 256k / 512k under Settings → AI & context, or a custom value up to 2,000,000 tokens.
 
-| Behavior | Why |
+`0 = unlimited` does not mean flooding the model: each request reserves roughly 10% of the window plus the output allowance (`Max output per call`, 8k when automatic) and trims the oldest observations. If the request still exceeds the window, Yishu reports "estimated X tokens needed, window is Y" instead of truncating silently.
+
+## Saving tokens by default
+
+| Behavior | Detail |
 | --- | --- |
-| Decision rounds skip thinking | Tool selection and argument writing are structured output |
-| Short tasks drop a tier | Selections, ≤800 words, or instructions like "only this paragraph / polish / one sentence" use low reasoning |
-| Note extraction is on request | Runs when the author asks for both prose and notes derived from the new draft |
-| Tool result size | Long chapters and world cards are read in pages to reduce the amount of text sent again in later rounds |
+| No deep thinking on decision rounds | Tool selection and argument filling are structured output; no deep reasoning is spent |
+| Downgrade for small tasks | Selection rewrites, texts under 800 characters, or instructions like "fix only this paragraph / polish / rewrite one sentence" use light thinking |
+| Extract notes on demand | Notes are extracted from the new draft only when the round asks for both prose and note updates |
+| Paged tool responses | Long prose and notes are paged to avoid resending the same content on later rounds |
+| Parallel batching | The model is prompted to issue independent reads and edits in the same round |
+| Prefix-cache friendly | Stable reference material comes first, prose and temporary task last, keeping repeated prefixes small and cache hit rates usually above 80% |
 
-When checking world details or continuity, open **Activity log** below the assistant’s reply to see search results, the portions of each source that were read, chapters without archives, and tool errors. The assistant can search titles for a specific card or search summaries for cards that share a topic.
-| Batched steps | The prompt asks the model to merge parallel reads and edits into one round |
-| Cache-friendly ordering | Stable notes first, current prose and task last; cache hit rate is usually above 80% |
+To inspect what happened, expand "Execution log" under an assistant reply: it lists lookup results, paged read ranges, chapters not yet archived, and tool errors. The assistant can find cards by title or search a group of cards whose summaries mention the same topic.
 
-Reference magnitudes (peak price, real calls): one-paragraph polish ≈ ¥0.03; a chapter blueprint ≈ ¥0.03–0.17 depending on existing notes; pure chat ≈ ¥0.004.
+Typical magnitudes at peak prices from real calls: a single paragraph polish costs around ¥0.03; a chapter outline around ¥0.03–0.17 depending on existing notes; plain chat about ¥0.004.
 
-## 8. FAQ
+## Common questions
 
-**Why does a task show hundreds of thousands of tokens?**
-That is the conversation's cumulative input (context is re-sent each round), not one request. Most of it hits the cache, billed at 1/50 of the input price.
+**Why does one task report hundreds of thousands of tokens?**
+That is cumulative session input — every round resends the context. Most of it hits the cache in actual billing, where cached input costs roughly 1/50 of the normal rate.
 
-**Why do tasks differ so much in price?**
-Number of rounds, how much was read, and how much was written. Blueprint work reads a lot of context and tends to cost more.
+**Why do different tasks cost so differently?**
+Round count, how many notes are read, and output length all matter. Outline work that repeatedly reads context tends to be more expensive.
 
-**Can it be cheaper?**
+**How can I spend less?**
 - Write during off-peak hours (half price);
-- Use explicit scoped instructions ("only the first paragraph") instead of letting the model choose;
-- Split long tasks into a few smaller ones to keep each context shorter.
+- Give narrow instructions such as "change only paragraph N" so the model does not widen the scope;
+- Split long jobs into a few smaller tasks to shorten each context.

@@ -1,4 +1,4 @@
-name: 检查
+name: 持续集成
 
 on:
   push:
@@ -10,30 +10,42 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  verify-linux:
+    name: 静态检查与回归（Linux）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          # 洁净室门禁需要上游基线提交（082a52c）才能对账继承文件，浅克隆会退化。
           fetch-depth: 0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - run: npm ci --prefix mobile
-      - run: npm test
-      - run: npm run check
-      - run: npm run test:p0
-      - run: npm run test:audit
-      - run: npm run test:cleanroom
-      - run: npm run check:cleanroom
-      - run: npm run test:memory
-      - run: npm run test:sync
-      - run: npm run test:extended
-      - run: npm run eval:ai
-      - name: Run standalone API and recovery smoke suite
+      - name: 安装主仓依赖
+        run: npm ci
+      - name: 安装移动端依赖
+        run: npm ci --prefix mobile
+      - name: 洁净室台账核对
+        run: npm run check:cleanroom
+      - name: 洁净室契约测试
+        run: npm run test:cleanroom
+      - name: 清单、i18n、架构与类型检查
+        run: npm run check
+      - name: 安全审计回归
+        run: npm run test:audit
+      - name: 记忆引擎回归
+        run: npm run test:memory
+      - name: 同步合并回归
+        run: npm run test:sync
+      - name: 扩展回归
+        run: npm run test:extended
+      - name: AI 检索评测
+        run: npm run eval:ai
+      - name: P0 锁与恢复回归
+        run: npm run test:p0
+      - name: 主测试套件
+        run: npm test
+      - name: 独立版接口与恢复冒烟
         run: |
           npm run build:standalone
           node scripts/smoke-standalone.mjs
@@ -50,7 +62,8 @@ jobs:
           node scripts/import-smoke.mjs
           node scripts/p0-recovery-roundtrip.mjs
 
-  desktop-windows:
+  verify-windows:
+    name: 桌面端与浏览器端到端（Windows）
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -59,6 +72,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run test:desktop
-      - run: node scripts/p1-offline-smoke.mjs
-      - run: npm run test:e2e:ui
+      - name: 桌面端构建与冒烟
+        run: npm run test:desktop
+      - name: 离线资源检查
+        run: node scripts/p1-offline-smoke.mjs
+      - name: 设置与梗库真实浏览器 E2E
+        run: npm run test:e2e:ui

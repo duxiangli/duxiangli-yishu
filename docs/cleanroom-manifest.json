@@ -5,42 +5,50 @@
     {
       "path": ".github/ISSUE_TEMPLATE/bug_report.yml",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": ".github/ISSUE_TEMPLATE/config.yml",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": ".github/ISSUE_TEMPLATE/feature_request.yml",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": ".github/pull_request_template.md",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": ".github/workflows/ci.yml",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": ".github/workflows/release.yml",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": ".gitignore",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": "AGENTS.md",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": "LICENSE",
@@ -50,12 +58,14 @@
     {
       "path": "README.en.md",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": "README.md",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": "client/app.css",
@@ -88,52 +98,62 @@
     {
       "path": "docs/ai-and-cost.md",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": "docs/architecture.md",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": "docs/development.md",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": "docs/en/ai-and-cost.md",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": "docs/en/architecture.md",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": "docs/en/development.md",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": "docs/en/faq.md",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": "docs/en/features.md",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": "docs/faq.md",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": "docs/features.md",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": "icon.svg",
@@ -145,12 +165,14 @@
     {
       "path": "package-lock.json",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": "package.json",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6a-contracts.test.mjs"
     },
     {
       "path": "scripts/agent-live.mjs",

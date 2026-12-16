@@ -1,73 +1,61 @@
-# Development
+# Development guide
 
-## 1. Requirements
+## Requirements
 
-- Node.js ≥ 22.19 (used for building, checks, and running the local service).
+Node.js 22.19 or newer is required for building, self-checks, the local server, and the test suites.
 
 ```bash
 npm ci
 ```
 
-Build dependencies only (esbuild, Tailwind CLI, React types). Installing never runs lifecycle scripts.
+Dev dependencies cover esbuild, Tailwind CLI, React, Tiptap, and TypeScript. For mobile builds, install the mobile dependencies as well:
 
-## 2. Commands
+```bash
+npm ci --prefix mobile
+```
 
-| Command | What it does |
+## Command reference
+
+| Command | Purpose |
 | --- | --- |
-| `npm run build` | generate routes → compile CSS → bundle `dist/standalone/` |
-| `npm run check` | manifest checks (package.json, LICENSE notice, brand assets, English dictionary, `dist/standalone` artefacts) + i18n + architecture boundaries + typecheck |
-| `npm test` | unit tests + build + `check.mjs` + standalone smoke |
-| `npm run build:standalone` / `npm run start:standalone` | build / start the local standalone service only |
-| `npm run build:desktop` / `npm run start:desktop` | build / start the Electron desktop shell |
-| `npm run test:p0` | locks, recovery journal / transaction, trial pack, vault, import |
-| `npm run test:audit` | three batches of security audit regressions |
-| `npm run test:memory` | memory engine, arc compaction, context eval, cold rebuild |
-| `npm run test:sync` | sync merge and desktop sync |
+| `npm run build` | Generate routes, compile CSS, bundle `dist/standalone/` |
+| `npm run build:standalone` / `npm run start:standalone` | Build or launch the standalone server |
+| `npm run build:desktop` / `npm run start:desktop` | Build or launch the Electron shell |
+| `npm run check` | `check.mjs` + i18n + architecture boundaries + `tsc --noEmit` |
+| `npm run check:cleanroom` | Reconcile the clean-room manifest with files actually in the repo |
+| `npm test` | Unit tests + build + `check.mjs` + standalone smoke |
+| `npm run test:cleanroom` | Phase contract tests (exports, browser boundaries, static guards, SSR) |
+| `npm run test:p0` | Locks, recovery transactions, trial packs, credential vault, imports |
+| `npm run test:audit` | Security audit regressions (three batches) |
+| `npm run test:memory` | Memory engine, arc compaction, context evaluation, cold rebuild |
+| `npm run test:sync` | Sync merge and desktop sync |
 | `npm run test:extended` | Agent V2, multi-provider, ZIP AI, meme library, mobile stages, PBT |
-| `npm run test:e2e:ui` | real-browser E2E for settings and meme library |
-| `npm run test:standalone` | full standalone regression (M3–M5.3, import, recovery, offline) |
-| `npm run test:desktop` | desktop build + Electron smoke |
+| `npm run test:e2e:ui` | Real-browser E2E for settings and the meme library |
+| `npm run test:standalone` | Full standalone regression (smoke suite + import + recovery + offline) |
+| `npm run test:desktop` | Desktop build plus Electron smoke |
+| `npm run eval:ai` | Retrieval and context evaluation |
 
-## 3. Build chain
+## Build pipeline
 
-`scripts/build.mjs` does three things:
+1. **Routes.** `scripts/build.mjs` scans `src/yanfield/app/api/**/route.ts` and writes `src/generated/routes.js`, mapping paths to handlers. `src/http.ts` loads it into its Trie matcher. This file is generated and ignored; never edit or commit it.
+2. **Styles.** `client/app.css` imports Tailwind, declares `@source` roots under `src/yanfield`, and pulls in `src/yanfield/app/globals.css`. `@tailwindcss/cli --minify` produces `client/styles.generated.css`, with module styles such as `EditorStatusBar.module.css` appended.
+3. **Bundles.** `scripts/build-standalone.mjs` uses esbuild to produce `dist/standalone/server.mjs` (Node) and `dist/standalone/app.js` (browser), and runs the offline-resource gate that rejects external assets or blocked CDN hosts. `scripts/build-desktop.mjs` additionally builds `dist/desktop/main.cjs` and `preload.cjs`.
+4. **Aliases.** `@/` resolves to `src/yanfield/`. During bundling `@/package.json` points at the root manifest so the API and the About dialog read the same version.
 
-1. **Routes**: scan `src/yanfield/app/api/**/route.ts` and emit `src/generated/routes.js` (`{ path: { GET, POST, … } }`). Generated, git-ignored.
-2. **Styles**: `client/app.css` imports Tailwind, `@source`s `src/yanfield`, then imports the writing desk's `globals.css`; `@tailwindcss/cli --minify` writes `client/styles.generated.css` and the module CSS is appended.
-3. **Alias**: `@/` points to `src/yanfield/`, for imports from the writing desk and every entry point.
+## Running a scratch instance
 
-`scripts/build-standalone.mjs` bundles `dist/standalone/server.mjs` (Node) and `dist/standalone/app.js` (browser) with esbuild and runs the offline resource gate (no external resources, no banned CDN domains in the artifacts). `scripts/build-desktop.mjs` adds `dist/desktop/main.cjs` and `preload.cjs`.
+Avoid pointing experiments at your real manuscript database. Start an isolated instance instead:
 
-The build resolves `@/package.json` to the root manifest, so the API and the About page share one version number.
+```bash
+npm run build:standalone
+YANFIELD_PORT=4761 YANFIELD_DB_PATH=.tmp-test/dataA/yanfield.db npm run start:standalone
+```
 
-## 4. Two traps
+The terminal prints an **authenticated URL** like `http://127.0.0.1:4761/?token=…`. The plain address lacks the session token and is rejected, so always copy the printed link. Rebuild with `npm run build:standalone` after changing runtime code and restart the process.
 
-**1. Do not drag server modules into the browser bundle.**
-When exporting helpers used by client components, check the module's imports. A helper living next to `repo` (`node:sqlite`) makes esbuild fail with `Could not resolve "node:sqlite"`. Keep pure helpers in dependency-free modules.
+## Checking the UI
 
-**2. Always write explicit encoding and LF from scripts.**
-When patching sources with Python, use `io.open(path, "w", encoding="utf-8", newline="\n")`; otherwise the whole file flips to CRLF and the diff explodes. **Never rewrite files through PowerShell `Get-Content -Raw` + `[IO.File]::WriteAllText`** — that pair decodes UTF-8 as the ANSI code page and silently corrupts every non-ASCII character.
-
-## 5. Local development instance
-
-Run a separate instance so you never touch the one you actually use.
-
-1. Build and start the service:
-
-   ```bash
-   npm run build:standalone
-   YANFIELD_PORT=4761 YANFIELD_DB_PATH=.tmp-test/dataA/yanfield.db npm run start:standalone
-   ```
-
-   Point `YANFIELD_DB_PATH` at an isolated database so your real manuscript is never touched.
-
-2. The log prints a **tokenized URL** (`http://127.0.0.1:4761/?token=…`). The bare address is rejected, so use that link.
-
-3. Run `npm run build:standalone` and restart the instance after changing runtime code.
-
-## 6. Visual verification (optional)
-
-The repo does not depend on browser automation, but a headless Chrome screenshot is handy:
+No browser automation is required for day-to-day work, but headless Chrome can grab quick screenshots:
 
 ```bash
 chrome --headless=new --no-sandbox --disable-gpu --disable-crash-reporter \
@@ -75,17 +63,25 @@ chrome --headless=new --no-sandbox --disable-gpu --disable-crash-reporter \
   --window-size=1400,950 --screenshot=out.png "http://127.0.0.1:4761/?token=<token>"
 ```
 
-For interaction (clicks, waiting on streaming output) drive CDP directly: connect to the `webSocketDebuggerUrl` from `/json/version` and send `Runtime.evaluate` / `Input.dispatchMouseEvent`.
+For interactions such as clicks or streaming output, connect to the `webSocketDebuggerUrl` from `/json/version` and drive CDP with `Runtime.evaluate` and `Input.dispatchMouseEvent`.
 
-## 7. Release checklist
+## Pitfalls to avoid
 
-Branch pushes and PRs run CI. Bump the version in the PR itself (never on `main` after the fact):
+**Server modules leaking into the browser bundle.** When exporting helpers from a client component, check what that module imports. If it reaches `repo` (`node:sqlite`), esbuild fails with `Could not resolve "node:sqlite"`. Keep pure helpers in dependency-free modules.
+
+**Encoding and line endings.** Batch edits with scripts must specify UTF-8 and LF explicitly: `io.open(path, "w", encoding="utf-8", newline="\n")`. Avoid Windows PowerShell `Get-Content -Raw` plus `WriteAllText`, which decodes as ANSI and silently corrupts non-ASCII characters.
+
+**Electron as Node.** Some host environments export `ELECTRON_RUN_AS_NODE=1`, turning Electron into plain Node. Clear that variable before `build:desktop`, `test:desktop`, or any Electron smoke test.
+
+## Release checklist
+
+Routine pushes and pull requests only run CI. Bump the version inside a PR:
 
 ```bash
 npm version patch --no-git-tag-version   # updates package.json and the lockfile only
 ```
 
-Merge the PR first, then tag the merged commit:
+After the PR is merged, tag the merge commit on `main`:
 
 ```bash
 git checkout main
@@ -94,29 +90,31 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-**Pushing the tag is what triggers the release**; a PR merge alone never publishes.
+Only pushing a `v*` tag triggers the [release workflow](../../.github/workflows/release.yml):
 
-Pushing a `v*` tag makes the [release workflow](../../.github/workflows/release.yml) verify the tag against the package version, then run `npm ci` / `npm test` / `npm run check` and generate the SBOM on Linux, run `test:desktop` and `dist:win` on Windows to produce the installer and checksums, and finally create the GitHub Release. Bump with `patch` / `minor` / `major` as needed.
+1. Verify the tag matches `package.json`.
+2. On Linux, install main and mobile dependencies, then run `npm test` and `npm run check`.
+3. Generate the SBOM and upload `yishu-sbom.cdx.json`.
+4. On Windows, run `test:desktop`, package the NSIS installer with `dist:win -- --publish never`, and write `SHA256SUMS-win.txt`.
+5. Publish a GitHub Release from the collected artifacts (tags containing a hyphen are marked prerelease).
 
-`dist/` is generated by the build and never committed.
+`dist/` and `release/` are build outputs and never committed.
 
-## 8. Layout
+## Repository map
 
 ```
-client/            shared web shell: app.tsx, app.css, shims/
-standalone/        standalone local server and web entry
-desktop/           Electron desktop shell
+client/            Shared web shell (app.tsx, app.css, shims)
+standalone/        Standalone local server and browser entry
+desktop/           Electron main process, preload, update policy
 mobile/            Capacitor Android shell and build scripts
-deploy/cloud-hub/  container and reverse-proxy templates for the Cloud Hub
-scripts/           build / check / smoke / tests
-src/http.ts        HTTP plumbing: auth, JSON, errors, SSE
+deploy/cloud-hub/  Container and reverse-proxy templates
+scripts/           Build, check, smoke, and test scripts
+src/http.ts        HTTP plumbing (Trie router, auth, JSON, SSE)
 src/yanfield/
-  app/             pages and API routes (Next-style)
-  components/      UI: editor / ai / library / settings / ui(kit)
-  lib/             domain types, SQLite, repo, AI provider / agent / diff / memory / sync
-docs/              features, AI and cost, architecture, development, FAQ, desktop, ADRs
+  app/             Pages and API routes
+  components/      UI components grouped by domain
+  lib/             Domain logic, SQLite, AI, memory, sync, import/export
+docs/              Chinese docs; docs/en/ English docs; docs/adr/ decision records
 ```
 
-## 9. Standalone and desktop builds
-
-See [Desktop development and distribution](desktop.md) for OS key encryption, the data directory split, `.yanfield` file association, updates, and distribution.
+Desktop encryption, the two data directories, `.yanfield` file association, and the updater are described in [Desktop development and distribution](desktop.md).

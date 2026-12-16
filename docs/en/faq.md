@@ -1,99 +1,99 @@
-# FAQ
+# Frequently asked questions
 
-## Install and start-up
+## Startup and installation
 
-**The page is rejected right after start-up.**
-Open the **tokenized link** printed in the terminal (`http://127.0.0.1:4780/?token=…`). The bare address carries no one-time session token and is rejected. A fresh token is generated on every start.
+**The page refuses to open / complains about a token.**
+Open the **tokenized URL** printed by the terminal (`http://127.0.0.1:4780/?token=…`). The bare address lacks the one-time session token and is rejected; the token changes on every start.
 
-**Port 4780 is already in use.**
-Another Yishu instance is probably running. Set `YANFIELD_PORT` and start again.
+**Port 4780 is already taken.**
+Another Yishu instance may be running. Set `YANFIELD_PORT` to a free port and start again.
 
-**The desktop window is blank or will not open.**
-Confirm `npm run build:desktop` produced `dist/desktop/main.cjs`. The desktop shell embeds the same local server and attaches the token to its window automatically — there is no link to paste.
+**The desktop app will not open, or the window is blank.**
+Check that `npm run build:desktop` produced `dist/desktop/main.cjs`. The shell embeds the same local server and injects the token automatically. If launched from a terminal that exports `ELECTRON_RUN_AS_NODE=1`, Electron degrades into plain Node; unset that variable first.
 
-**UI opens but the model does not work.**
-See "Models and balance" below.
+**The UI loads but models do not work.**
+See "Providers and balance" below.
 
 **How do I uninstall?**
-Delete the install directory (portable mode) or use the system uninstaller. **Your manuscript is not deleted** — the database stays in the user data directory.
+Delete the install folder (portable mode) or use the system uninstaller. **Manuscripts are not removed** — the database stays in the user data directory.
 
-## Models and balance
+## Providers and balance
 
-**"No usable model profile" or `no API key`.**
-No model profile is configured for that task role. Under `Settings → Model services`, make sure at least one service has an API key saved (or local Ollama enabled), and assign it to the matching role under task profiles (writing / extraction / rewrite / utility / audit).
+**"No usable model route" or `no API key`.**
+No route is configured for the current task role. Open Settings → Model services, confirm at least one service has a saved API key (or local Ollama enabled), and assign it to the writing / extraction / rewrite / general / audit role.
 
 **My model is missing from the picker.**
-Opening `Settings → Model services` fetches the model list from that service. If the service does not implement a list endpoint, type the model ID manually.
+Visiting Settings → Model services once fetches the provider's model list. If the provider has no list endpoint, add the model ID manually.
 
-**Balance shows a dash or "this service has no official balance lookup".**
-Balance lookup works **only for the official DeepSeek base URL** (`https://api.deepseek.com`), using that service's API key against the official `/user/balance` endpoint. Other services do not expose a balance.
+**Balance shows a dash or says the official balance query is unsupported.**
+Only the **official DeepSeek endpoint** (`https://api.deepseek.com`) exposes a balance API (`/user/balance`). Other providers do not report balance.
 
-**Balance differs from the DeepSeek website.**
-The official site is authoritative; Yishu reads whatever the balance endpoint returns (credit notes and vouchers can differ).
+**The balance differs from the DeepSeek website.**
+The website is authoritative. Yishu displays whatever the balance endpoint returned, which may lag or differ in composition (granted credit, vouchers).
 
-## Cost
+## Cost and context
 
-**Cost always says unknown.**
-Either the request returned no usage (interrupted, failed), or the model is not in the built-in price table and no unit price is configured. The built-in table only covers official DeepSeek models; for other services, fill the three prices in `Settings → AI & context → Usage and cost`.
+**Why does it always say "cost unknown"?**
+Either the response carried no usage (interrupted or failed calls), or the model is not in the built-in price table and has no custom prices. The built-in table covers DeepSeek official models only; enter three prices under Settings → AI & context → Usage and cost for anything else.
 
-**The numbers look huge.**
-The footer is **today's cumulative** tokens and cost, not one task. Open it for per-message details; a single task is usually a few cents.
+**The footer number looks huge.**
+It is **today's cumulative** tokens and cost, not a single task. Click it for per-message details; one task usually costs a few cents.
 
-**Estimate differs from the bill.**
-Estimates combine local unit prices with reported usage; cache hits, provider price changes and missing usage reports all cause differences. Your provider's bill wins.
+**Estimates differ a lot from the bill.**
+Estimates come from local unit prices and reported usage; cache hits, price changes, and missing usage all cause drift. Always trust the provider's invoice.
 
-**Q: What is the default context budget? Can a long novel overflow it?**
-Unlimited by default, bounded by the context window declared on the selected model profile — enough for the outline, notes and plenty of previous prose. To cap cost, choose 96k / 128k / 256k / 512k under Settings → AI & context. During a task, if context approaches the window, the oldest observations are dropped first; if it still overflows, you get an explicit context-overflow message with the required and available token counts instead of silent truncation.
+**What is the default context budget? Will a long novel overflow it?**
+The default is unlimited, bounded by the context window declared by the selected model route, which is enough for outlines, notes, and plenty of prior prose. To cap spending, pick 96k / 128k / 256k / 512k under Settings → AI & context. When a run approaches the window, the oldest observations are dropped first; if it still overflows, you get an explicit "estimated X tokens needed, window is Y" message rather than silent truncation.
 
-**Q: Is there automatic compaction near the limit?**
-Not semantic/summary-based compaction today. Over budget we keep the most recent chat turns up to a character cap, drop the rest and tell the model "earlier conversation omitted"; task observations are trimmed oldest-first. Hitting the window raises an explicit error instead of losing content quietly. Summary compaction could be added (it costs one extra model call per compaction), but it is off by default.
+**Does it compress history semantically near the limit?**
+There is no summary-based compaction today. Over budget, chat history keeps the most recent N turns up to a character cap, older turns are dropped with a system-prompt notice that earlier conversation was omitted, and run observations are trimmed oldest-first. Hitting the actual window limit raises an error instead of quietly losing text.
 
 ## Writing and notes
 
-**The AI cannot see a note.**
-Notes stay hidden before their reveal chapter, and each card has an "AI visibility" switch; when off, even an explicit `@` reference cannot read it.
+**The assistant cannot see a note.**
+Notes are hidden from the AI before their reveal chapter; in addition, each card has an AI visibility switch, and disabling it blocks access even through an explicit `@` mention.
 
-**The AI edited the prose but nothing changed.**
-Changes are candidates: keep paragraphs, then press **Confirm review**. Undecided paragraphs keep the original text.
+**The AI finished but the prose did not change.**
+Changes are candidates. Open the prose review and keep paragraphs one by one, then confirm; undecided paragraphs stay as they were. "Revert all" discards the whole proposal.
 
 **How do I undo an applied change?**
-Use **Undo this round** on the task card, or open **Change history** for earlier snapshots.
+Use "Undo this round" on the run card, or open "View change history" to restore an earlier snapshot.
 
-**Can I delete the sample novel?**
-Yes, from the card menu. `Settings → Data` can regenerate sample content (overwrites sample novels with the same titles).
+**Can I delete the sample books?**
+Yes — from the "…" menu on the shelf card. Settings → Data can regenerate samples (overwriting same-named sample books).
 
-**Chapters look wrong after import.**
-Import supports TXT, Markdown, ZIP, GZ, EPUB, and DOCX. TXT and Markdown split on "Chapter 12" / "Volume Two" headings or `#` / `##`; EPUB follows spine order, and DOCX follows Heading styles. A preview lets you select chapters before writing. Normalize the headings, or fix the chapter tree after import.
+**Imported chapters are split incorrectly.**
+Import accepts TXT / Markdown / ZIP / GZ / EPUB / DOCX. TXT and Markdown split on "Chapter N" / "Volume N" markers or `#` / `##` headings; EPUB follows the spine; DOCX uses Heading styles. A preview lets you pick chapters before importing. If heading formats vary, tidy the text first or reorder chapters in the contents tree afterwards.
 
-## Data
+## Data and backups
 
-**Where is my manuscript?**
-`Yanfield/yanfield.db` under the user data directory (plus `-wal` and `-shm`). `Settings → Data` shows the real path and opens the folder. `YANFIELD_DB_PATH` can point elsewhere.
+**Where is my manuscript stored?**
+`Yanfield/yanfield.db` (plus `-wal` and `-shm`) under the user data directory. Settings → Data shows the exact path and offers to open the folder; `YANFIELD_DB_PATH` overrides the location.
 
-**What is `%APPDATA%\dsh-yanfield`, and can I delete it?**
-That directory holds desktop preferences and DPAPI keys, and `desktop/main.ts` pins it. **Do not rename, move, or delete it** — it is also where the local manuscript database and encrypted keys land, so touching it breaks your data and credentials.
+**What is the desktop userData directory, and may I delete it?**
+It holds desktop preferences and the OS-encrypted (DPAPI) keys, pinned by `desktop/main.ts`. **Never rename, move, or delete it** — it anchors both the local manuscript database and encrypted credentials; touching it breaks data and keys.
 
-**Backup / moving machines.**
-Export a `.yanfield` file under `Settings → Data → Export backup` and import it on the target machine; a whole-database backup can also restore the entire workspace. Alternatively quit the service and copy the whole database directory, keeping the same path on the new machine or pointing `YANFIELD_DB_PATH` at the copy.
+**How do I back up or move to another machine?**
+Use Settings → Data → Export backup to produce a `.yanfield` file and import it on the target. Whole-database backups can restore everything. Alternatively stop the server, copy the entire database directory, and keep the same path on the new machine or point `YANFIELD_DB_PATH` at the copied file.
 
 **Is anything uploaded?**
-No. Context is sent only when you send an AI request, to the model service you selected; Yishu collects no telemetry.
+No. Context is sent only to the model provider you selected when you initiate an AI request. Yishu itself collects no telemetry.
 
-## UI
+## Interface
 
-**Dialogs are off-center, or the overlay covers the sidebar.**
-Fixed in the current version. If it still happens, check that you are running the latest build (Settings → About → Build).
+**Dialogs are misplaced or the backdrop covers the sidebar.**
+That bug affected older builds and is fixed in current versions. If you still see it, verify you are running the newest build (Settings → About → build time).
 
-**How do I switch the theme?**
-Choose rice paper / night sail / follow system manually in `Settings → Appearance`.
+**How do I switch themes?**
+Settings → Appearance lets you pick Light (Xuan paper), Dark (Night sailing), or Follow system.
 
-**Text feels too small or too faint.**
-`Settings → Editor` controls prose size, line height and margins. If it still feels faint, send a screenshot.
+**Text is too small or too faint.**
+Settings → Editor adjusts body font size, line height, and page margins. If contrast still feels low, a screenshot in an issue is welcome.
 
-## Multi-device
+## Multi-device use
 
-**The phone cannot reach the Cloud Hub.**
-Make sure the hub has `YANFIELD_ACCESS_TOKEN` set (≥ 16 chars) and is exposed through the reverse proxy; a non-loopback bind without a token fails closed and never starts. Pair with the QR code — see the [mobile notes](../../mobile/README.md).
+**The phone cannot reach Cloud Hub.**
+Confirm the hub sets `YANFIELD_ACCESS_TOKEN` (16+ characters) and is exposed through a reverse proxy; a non-loopback listener without a token fails closed at startup. Pairing uses a QR code — see the [mobile guide](../../mobile/README.md).
 
-**The phone gets "cleartext HTTP not permitted" against a LAN service.**
-Cleartext HTTP is disabled on mobile except for loopback. List the LAN / Tailscale host explicitly in `mobile/cleartext-hosts.json`, then re-run `node mobile/scripts/patch-android.mjs` to regenerate `network_security_config.xml`.
+**The phone rejects plain HTTP for a self-hosted LAN server.**
+Mobile builds enforce HTTPS and only allow loopback in cleartext. For a LAN or Tailscale host over HTTP, list it explicitly in `mobile/cleartext-hosts.json` and rerun `node mobile/scripts/patch-android.mjs` to regenerate `network_security_config.xml`.

@@ -1,25 +1,25 @@
-# Configuration for the issue template chooser
-# Docs: https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/configuring-issue-templates-for-your-repository
+# Issue 模板选择器配置
+# 参考 GitHub 文档：https://docs.github.com/communities/using-templates-to-encourage-useful-issues-and-pull-requests/configuring-issue-templates-for-your-repository
 
-# Disable blank issues: the forms collect environment and reproduction steps.
+# 关闭空白 issue：请用表单收集环境与复现信息
 blank_issues_enabled: false
 
 contact_links:
-  - name: "❓ Usage and troubleshooting"
-    url: "https://github.com/duxiangli/duxiangli-yishu/blob/main/docs/en/faq.md"
-    about: "Check the FAQ first; most install, interface, data, and writing questions are answered there. Then search existing issues."
-  - name: "🤖 Models / balance / cost"
-    url: "https://github.com/duxiangli/duxiangli-yishu/blob/main/docs/en/ai-and-cost.md"
-    about: "Both model routes (DSH sign-in / official API key), pro models, balance reading, peak pricing, and cost estimates."
-  - name: "🧩 Build or modify the code"
-    url: "https://github.com/duxiangli/duxiangli-yishu/blob/main/docs/en/development.md"
-    about: "Requirements, build pipeline, isolated dev profile (yanfield-dev + dataDir), headless screenshots, release checklist."
-  - name: "🗺 Is this feature planned?"
-    url: "https://github.com/duxiangli/duxiangli-yishu/blob/main/docs/en/features.md"
-    about: "Look at the feature overview before filing, to avoid duplicate discussions."
-  - name: "🔐 Security issue (do not file publicly)"
+  - name: "使用手册与常见问题"
+    url: "https://github.com/duxiangli/duxiangli-yishu/blob/main/docs/faq.md"
+    about: "安装、界面、数据、写作流程的常见疑问先看这里；再到 Issues 里搜索是否已有同类问题。"
+  - name: "模型配置、费用与上下文"
+    url: "https://github.com/duxiangli/duxiangli-yishu/blob/main/docs/ai-and-cost.md"
+    about: "多平台模型档位、API Key 保管、余额读取、单价与费用估算、上下文预算的说明都在这里。"
+  - name: "从源码构建与参与开发"
+    url: "https://github.com/duxiangli/duxiangli-yishu/blob/main/docs/development.md"
+    about: "Node 版本要求、构建流程、隔离测试数据库、发布清单与常用检查命令。"
+  - name: "功能总览"
+    url: "https://github.com/duxiangli/duxiangli-yishu/blob/main/docs/features.md"
+    about: "按模块了解已有能力，避免重复提议已实现的功能。"
+  - name: "安全漏洞（请勿公开提交）"
     url: "https://github.com/duxiangli/duxiangli-yishu/security/advisories/new"
-    about: "Leaked keys, unauthorized access, script injection — report privately, not in a public issue."
-  - name: "中文文档 (Chinese docs)"
-    url: "https://github.com/duxiangli/duxiangli-yishu/blob/main/README.md"
-    about: "Chinese README: usage, FAQ, and development docs."
+    about: "密钥泄露、越权访问、脚本注入等安全问题请走私密渠道，不要发公开 issue。"
+  - name: "English documentation"
+    url: "https://github.com/duxiangli/duxiangli-yishu/blob/main/README.en.md"
+    about: "English README: quick start, features, development commands, and documentation index."

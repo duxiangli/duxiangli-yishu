@@ -1,4 +1,4 @@
-name: 发布安装包
+name: 构建发布包
 
 on:
   push:
@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   pack:
+    name: 校验、测试与 SBOM
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -19,28 +20,29 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      - name: 核对标签与包版本
+      - name: 标签必须匹配 package.json 版本
         run: |
-          version="$(node -p 'require("./package.json").version')"
-          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "::error::Tag must match package.json version (expected v$version)"
+          expected="v$(node -p 'require("./package.json").version')"
+          if [[ "$GITHUB_REF_NAME" != "$expected" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package version $expected"
             exit 1
           fi
       - run: npm ci
       - run: npm ci --prefix mobile
-      - run: npm test
-      - run: npm run check
-      - name: 生成 SBOM
-        run: |
-          node scripts/generate-sbom.mjs --out "$RUNNER_TEMP/yishu-sbom.cdx.json"
+      - name: 运行主测试套件
+        run: npm test
+      - name: 运行静态检查
+        run: npm run check
+      - name: 生成软件物料清单（SBOM）
+        run: node scripts/generate-sbom.mjs --out "$RUNNER_TEMP/yishu-sbom.cdx.json"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: yishu-sbom
-          path: |
-            ${{ runner.temp }}/yishu-sbom.cdx.json
+          path: ${{ runner.temp }}/yishu-sbom.cdx.json
           if-no-files-found: error
 
   pack-desktop-windows:
+    name: Windows 安装包
     runs-on: windows-latest
     permissions:
       contents: read
@@ -52,26 +54,29 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - name: 核对标签与包版本（Windows）
+      - name: 核对版本标签（Windows）
         shell: pwsh
         run: |
-          $version = node -p 'require("./package.json").version'
-          if ($env:GITHUB_REF_NAME -ne "v$version") {
-            Write-Error "Tag must match package.json version (expected v$version)"
+          $expected = "v" + (node -p 'require("./package.json").version')
+          if ($env:GITHUB_REF_NAME -ne $expected) {
+            Write-Error "Tag $env:GITHUB_REF_NAME does not match $expected"
             exit 1
           }
       - run: npm ci
-      - run: npm run test:desktop
-      - run: npm run dist:win -- --publish never
-      - name: 生成 Windows 安装包校验和
+      - name: 桌面端构建与冒烟
+        run: npm run test:desktop
+      # electron-builder 打 NSIS 安装程序（dist:win 封装了 build:desktop + electron-builder --win）
+      - name: 打包 NSIS 安装程序
+        run: npm run dist:win -- --publish never
+      - name: 生成安装包 SHA-256 校验和
         shell: pwsh
         run: |
-          $files = Get-ChildItem release -File | Where-Object { $_.Name -like "*.exe" -or $_.Name -like "*.blockmap" -or $_.Name -eq "latest.yml" }
-          $lines = foreach ($f in $files | Sort-Object Name) {
-            $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($f.Name)"
+          $artifacts = Get-ChildItem release -File | Where-Object { $_.Extension -in ".exe", ".blockmap" -or $_.Name -eq "latest.yml" }
+          $rows = foreach ($file in $artifacts | Sort-Object Name) {
+            $digest = (Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$digest  $($file.Name)"
           }
-          $lines | Set-Content -Path "release/SHA256SUMS-win.txt" -Encoding utf8
+          $rows | Set-Content -Path "release/SHA256SUMS-win.txt" -Encoding utf8
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: yishu-desktop-win
@@ -83,6 +88,7 @@ jobs:
           if-no-files-found: error
 
   release:
+    name: 创建 GitHub Release
     needs: [pack, pack-desktop-windows]
     runs-on: ubuntu-latest
     permissions:
@@ -96,12 +102,12 @@ jobs:
         with:
           name: yishu-desktop-win
           path: win
-      - name: 发布 GitHub Release
+      - name: 发布产物到 GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes)
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
-            args+=(--prerelease)
-          fi
-          gh release create "$GITHUB_REF_NAME" pkg/yishu-sbom.cdx.json win/* "${args[@]}"
+          flags=(--repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes)
+          case "$GITHUB_REF_NAME" in
+            *-*) flags+=(--prerelease) ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" pkg/yishu-sbom.cdx.json win/* "${flags[@]}"

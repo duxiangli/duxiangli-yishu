@@ -1,100 +1,102 @@
 # Architecture
 
-## 1. Shape
+## Runtime shapes
 
-Yishu is a local-first long-form writing desk. One domain core, four runtime targets:
+Yishu mounts one domain core into four runtime targets: a standalone local web server, an Electron desktop shell, a containerized Cloud Hub, and an Android Capacitor shell.
 
-```
-src/yanfield/            the desk itself (React + domain logic + SQLite access)
-├── standalone/          standalone local web server: loopback + one-time session token per run
-├── desktop/             Electron shell embedding that same local server
-├── deploy/cloud-hub/    Cloud Hub: long-lived container behind a fail-closed token gate
-└── mobile/              Capacitor Android shell reusing the same frontend, QR-code pairing
-```
+| Target | Location | Launch | Access control |
+| --- | --- | --- | --- |
+| Standalone web | `standalone/` | `node dist/standalone/server.mjs` | Loopback listener plus a random per-run session token |
+| Desktop | `desktop/` | `electron dist/desktop/main.cjs` | Embeds the same local server; the window receives the token automatically |
+| Cloud Hub | `deploy/cloud-hub/` | Long-lived container behind a reverse proxy | Non-loopback binds require `YANFIELD_ACCESS_TOKEN` (16+ characters) or fail closed |
+| Android | `mobile/` | Capacitor shell | QR pairing against the same frontend |
 
-- **Standalone web**: `standalone/server.ts` serves the static shell and `/yanfield/api/*` on `127.0.0.1` (default `4780`). The `authUrl` printed at startup carries a one-time token; the bare address is rejected.
-- **Desktop shell**: `desktop/main.ts` starts the same server inside a sandboxed `BrowserWindow` and attaches the token automatically, plus tray, single-instance lock, `.yanfield` file association, keychain encryption, and opt-in update checks.
-- **Cloud Hub**: the same service on a non-loopback bind. It requires `YANFIELD_ACCESS_TOKEN` (≥ 16 chars) or it fails closed without ever opening the database.
-- **Mobile**: `mobile/` holds only the shell project and build scripts; UI and logic come from the main repository.
+- The standalone server binds `127.0.0.1:4780` by default and prints an `authUrl` carrying a one-time token; opening the bare address is rejected.
+- The desktop shell hosts the same service inside a sandboxed `BrowserWindow` and adds a tray icon, single-instance lock, `.yanfield` file association, OS-keychain encryption, and opt-in update checks.
+- Cloud Hub places the identical service on a non-loopback interface and enforces the token gate before anything else.
+- The mobile tree contains only the shell project, build scripts, and platform settings; UI and logic are shared with the main repository.
 
-## 2. Why Shadow DOM
+## Frontend shell and Shadow DOM
 
-The whole React tree lives in an open shadow root, which keeps the style world isolated from the host page and makes the theme one controllable layer:
+The whole React tree lives inside an **open shadow root** so styles stay isolated from the host page:
 
-1. every design token is defined on `:host, .yf-app, .yf-portal`;
-2. theming writes `data-theme` onto each root via `setThemeRoots([host, mount, portal])` + `applyTheme`;
-3. standalone and desktop read the theme from localStorage / system preference; the mobile shell follows the same setting.
+1. Compiled CSS defines design tokens on `:host`, `.yf-app`, and `.yf-portal`.
+2. Theme changes go through `setThemeRoots([host, mount, portal])` and `applyTheme`, which write `data-theme` on every root.
+3. The standalone and desktop builds read the initial theme from localStorage or the OS preference; the mobile shell uses the same settings.
 
-**Browser quirk worth knowing**: Chrome does not register `@property` rules declared inside a shadow root. Tailwind v4 utilities such as `border-*`, `shadow-*` and `ring-*` compile to `var(--tw-*)` with no fallback, so the entry copies every `@property` block from the CSS into `document.head` once (`registerAtProperties`). Without that, all borders and shadows disappear.
+Browser behaviors that shape the code:
 
-Menus, dialogs and toasts render into `.yf-portal` (a fixed container inside the shadow root). Because it is not a direct child of the document, positioning and overlay bounds are computed from the panel host element's `getBoundingClientRect()` (`yanfieldPanelBounds()`); otherwise fixed overlays would cover the whole window.
+- **`@property` registration.** Chrome ignores `@property` rules declared inside a shadow root, yet Tailwind v4 utilities such as `border-*`, `shadow-*`, and `ring-*` rely on `var(--tw-*)` without fallbacks. The entry copies the `@property` blocks into `document.head` once (`registerAtProperties`); without this, borders and shadows vanish.
+- **Overlay host.** Menus, dialogs, and toasts render into `.yf-portal`. Because that container sits below the document root, overlay placement and backdrops are computed from the panel host's `getBoundingClientRect()` (`yanfieldPanelBounds()`) instead of viewport-fixed assumptions.
+- **Retargeted events.** Document-level listeners see `event.target` retargeted to the shadow host, so "click outside to close" checks use `event.composedPath()` (`isInsideComposedPath`).
 
-Shadow DOM also retargets `event.target` for document-level listeners, so "click outside to close" would treat clicks inside an overlay as outside. Those components use `event.composedPath()` instead (`isInsideComposedPath`).
+## HTTP pipeline and build
 
-## 3. Routes and build
+`src/yanfield/app/api/**/route.ts` files follow the Next.js route convention (exporting `GET`, `POST`, `PATCH`, or `DELETE`). The build runs in stages:
 
-`src/yanfield/app/api/**/route.ts` are Next.js-style route files exporting `GET` / `POST` / `PATCH` / `DELETE`. `scripts/build.mjs`:
+1. `scripts/build.mjs` scans those files and writes the route table to `src/generated/routes.js`.
+2. The same script compiles `client/app.css` (Tailwind plus app styles) with `@tailwindcss/cli` into `client/styles.generated.css` and appends a few module-level styles.
+3. `scripts/build-standalone.mjs` uses esbuild to emit `dist/standalone/server.mjs` (Node) and `dist/standalone/app.js` (browser), then enforces an offline-resource gate.
+4. `scripts/build-desktop.mjs` adds `dist/desktop/main.cjs` and `preload.cjs`.
 
-1. scans them and generates `src/generated/routes.js` (a `path → handlers` table);
-2. compiles `client/app.css` (Tailwind + the writing desk's `globals.css`) with `@tailwindcss/cli` into `client/styles.generated.css` and appends a small module CSS file;
-3. aliases `@/` to `src/yanfield/`, for imports from the writing desk and every entry point.
+At runtime `src/http.ts` resolves `/yanfield/api/*` with a **Trie route tree** (`ROUTE_TREE` and `matchRoute`), preferring static segments over parameter branches, and then applies token auth, error wrapping, JSON serialization, and SSE streaming. The `@/` alias maps to `src/yanfield/`.
 
-`scripts/build-standalone.mjs` then bundles `dist/standalone/server.mjs` (Node) and `dist/standalone/app.js` (browser) with esbuild and runs the offline resource gate (no external resources, no banned CDN domains in the artifacts). `scripts/build-desktop.mjs` adds `dist/desktop/main.cjs` and `preload.cjs`.
+## Storage
 
-`src/http.ts` maps `/yanfield/api/*` onto that table, with auth, error wrapping and SSE streaming.
+SQLite via `node:sqlite`; connection logic is split under `src/yanfield/lib/db/`:
 
-## 4. Data
+- `connection.ts`: process-wide singleton, `busy_timeout = 5000`, WAL, re-entrant SAVEPOINT transactions, schema upgrades, query helpers.
+- `schema.ts`: base tables; `migrations.ts`: versioned upgrades (`SCHEMA_VERSION = 19`), snapshotting before migration.
+- `backup*.ts`: whole-database backup validation, table manifests, and reference remapping.
 
-SQLite (`node:sqlite`, WAL + SAVEPOINT), default `Yanfield/yanfield.db` under the user data directory; override with `YANFIELD_DB_PATH`. `SCHEMA_VERSION = 19`.
+The default database path is `Yanfield/yanfield.db` under the user data directory; override it with `YANFIELD_DB_PATH`.
 
-**Two data directories — do not conflate them:**
+**Do not confuse the two directories:**
 
-| Directory | Contents | Notes |
+| Path | Contents | Notes |
 | --- | --- | --- |
-| `Yanfield/` under the user data directory | Manuscript database and encrypted credential vault | `Settings → Data` shows the real path |
-| `%APPDATA%\dsh-yanfield` | Desktop preferences and DPAPI keys | Pinned by `desktop/main.ts` via `app.setName` + `app.setPath("userData", …)`; **never rename or relocate it** |
+| `Yanfield/` under the user data directory | Manuscript database and encrypted credential store | The Data settings page shows the real path; backups follow this directory |
+| The desktop shell's pinned `userData` directory | Desktop preferences and OS-encrypted keys | Pinned in `desktop/main.ts` via `app.setName` + `app.setPath("userData", …)`; **never rename, move, or delete** |
 
-| Table | Contents |
+Main tables:
+
+| Table | Role |
 | --- | --- |
-| `novels` / `volumes` / `chapters` | novels, volumes, chapters (prose as HTML) |
-| `novel_outlines` / `volume_outlines` / `chapter_blueprints` | three-level outline and blueprints |
-| `characters` / `world_settings` / `foreshadows` | notes |
-| `story_archives` | summaries, states, changes, timeline, conflicts |
-| `chat_sessions` / `chat_messages` | AI conversations |
-| `agent_runs` (with change payloads) | multi-step runs, candidate changes, state |
-| `providers` / `app_settings` / `prompt_presets` | model services, settings, presets |
-| `ai_logs` / `word_snapshots` | usage log, global word snapshots |
-| `writing_daily` | per-book daily net manuscript changes; UTC day boundaries, included in book backups |
-| `memes` / `meme_subscriptions` / `meme_usages` | meme library, category subscriptions, and occurrence trail; since v19 `memes` carries 4D coordinates and the fermentation stage, and `meme_usages` carries scene summary, linked characters, and physical anchor (all added columns are nullable, so older rows stay valid) |
+| `novels` / `volumes` / `chapters` | Books, volumes, chapters (HTML prose) |
+| `novel_outlines` / `volume_outlines` / `chapter_blueprints` | Three-level outlines and chapter briefs |
+| `characters` / `world_settings` / `foreshadows` | Character, world, and foreshadowing cards |
+| `story_archives` | Story archive summaries, states, changes, timelines, conflicts |
+| `chat_sessions` / `chat_messages` | Assistant conversations and messages |
+| `agent_runs` | Multi-step run records, pending changes, statuses |
+| `providers` / `app_settings` / `prompt_presets` | Model services, settings, prompt presets |
+| `ai_logs` / `word_snapshots` / `writing_daily` | Usage logs, word snapshots, daily net changes (UTC day boundary) |
+| `memes` / `meme_subscriptions` / `meme_usages` | Meme library, subscriptions, and usage traces (including the four-axis coordinates and fermentation stage) |
 
-**The memory engine** derives a separate SQLite database per work outside the main one: `books/<novelId>/memory.db`, holding extracted characters, relationships, and events. Extraction is replayable and can be cold-rebuilt after deletion.
+The memory engine derives a separate SQLite database per book at `books/<novelId>/memory.db`, holding character, relationship, and event extractions. Extraction is replayable and can be rebuilt cold. The database is the single source of truth; the UI keeps no draft copies, and pending AI review state is recovered from server run records.
 
-The database is the single source of truth; the UI keeps no draft copy (review state is restored from the run record on the server).
-
-## 5. One AI edit, end to end
+## An AI revision, end to end
 
 ```
-user message
-  → POST /yanfield/api/ai/agent (SSE)
-  → runAgent decision loop
-      ├─ read notes (read-only, on demand)
-      ├─ propose_changes (prose diff / note patches → pending candidates)
-      └─ round, budget and repeated-failure guards
-  → UI streams progress and candidates
-  → inline review: keep / revert per paragraph
-  → confirm → POST /yanfield/api/ai/agent/:id/apply (version check + transaction)
-  → optional undo (op:"undo")
+Author message
+  -> POST /yanfield/api/ai/agent (SSE)
+  -> runAgent tool loop
+       |- read-only lookups: outlines, notes, prior prose, archives
+       |- propose_*: prose patches or note patches become pending candidates
+       |- round, budget, and retry guards
+  -> UI streams reasoning, steps, and candidates
+  -> author reviews paragraph by paragraph: keep or revert
+  -> explicit apply -> server checks versions and writes in a transaction
+  -> undo is available (op:"undo")
 ```
 
-Prose requests are serialized with stable notes first, current prose and task last, deduplicating repeated prose to improve prefix-cache hits.
+Writing requests serialize stable reference material first and the current prose plus the immediate task last, with duplicated prose removed, to maximize prefix-cache hits. Agent V2 and the chief-editor mode layer multi-stage orchestration over the same loop and share a 300k token budget across stages; any stage that exceeds the budget is skipped and recorded truthfully.
 
-Agent V2 and Chief Editor mode layer multi-stage orchestration on top of that loop: a 300k token budget is shared across stages, and over-budget stages are skipped and recorded honestly.
+## Boundaries and guarantees
 
-## 6. Boundaries
+- **Five-protocol gateway.** `lib/ai/providers/` contains `openai-chat`, `openai-responses`, `anthropic`, `gemini`, and `ollama` adapters; `router.ts` selects routes, `gateway-timeouts.ts` normalizes timeouts, and `security.ts` guards against SSRF. The browser never holds credentials or calls model endpoints directly.
+- **Separate credential store.** API keys live in `secrets.enc.json` (OS keychain or AES-256-GCM master key), never in the manuscript database or ordinary backups.
+- **Safe merging.** `lib/sync/` implements a diff3 three-way merge; same-paragraph conflicts show a merge preview and keep both sides instead of overwriting silently.
+- **Privacy.** No telemetry and no manuscript uploads; context is sent only to the model service you choose when you start an AI request.
+- **Iteration.** Server changes need a process restart; browser-only changes reload normally because asset URLs carry content hashes.
 
-- **Five-protocol AI gateway**: `src/yanfield/lib/ai/providers/` holds OpenAI Chat, OpenAI Responses, Anthropic, Gemini, and Ollama adapters plus their compatible endpoints; `router.ts` unifies routing, `gateway-timeouts.ts` unifies timeouts and the error contract, and `security.ts` handles SSRF guards. The browser never sees credentials and never talks to a model service directly.
-- **Credentials**: API keys live in the independent encrypted vault `secrets.enc.json` (OS keychain or a local AES-256-GCM master key), never in the manuscript database or ordinary backups.
-- **Sync**: `src/yanfield/lib/sync/` is a diff3 three-way merge engine; same-paragraph conflicts produce a merge preview and keep both ends instead of overwriting silently.
-- No telemetry, no upload of manuscripts. Context is only sent when you actually send an AI request, to the model service you selected.
-- Server-side changes require restarting the service process; browser-side changes only need a refresh (asset URLs carry a content hash).
-- Key security and engineering decisions are documented in [Architecture Decision Records (ADRs)](../adr/README.md).
+See the [architecture decision records](../adr/README.md) for background and [the desktop guide](desktop.md) for shell details.

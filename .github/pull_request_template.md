@@ -1,46 +1,46 @@
-# Pull Request
+# 变更说明
 
-## What does this PR do?
+## 这个 PR 做了什么
 
-<!-- One paragraph on the purpose; link issues with `Closes #123`. 中文说明也可以。 -->
+<!-- 一段话说明目的；关联 issue 用 Closes #123。中英文皆可。 -->
 
 Closes #
 
-## Changes
+## 改动清单
 
-<!-- List the main changes by file/module to make review easier. -->
+<!-- 按模块或文件列出主要改动，方便审阅。 -->
 
 -
 -
 
-## Type
+## 变更类型
 
-- [ ] 🐛 Bug fix
-- [ ] ✨ New feature
-- [ ] 🎨 UI / styling / copy
-- [ ] ♻️ Refactor (no behavior change)
-- [ ] 📝 Docs / screenshots
-- [ ] 🔧 Build / dependencies
-- [ ] 💥 Breaking data or API change (explain below)
+- [ ] 缺陷修复
+- [ ] 新功能
+- [ ] 界面 / 样式 / 文案
+- [ ] 重构（不改变外部行为）
+- [ ] 文档 / 截图
+- [ ] 构建 / 依赖
+- [ ] 破坏性数据或接口变更（请在下方说明）
 
-## Self-test
+## 本地自测
 
-- [ ] `node scripts/build.mjs` passes
-- [ ] `node scripts/check.mjs` passes
-- [ ] `node scripts/smoke.mjs` passes
-- [ ] Installed with the DSH CLI into a test profile and manually checked the affected pages
-- [ ] Changed host-side code (`src/host.ts`, `src/yanfield/lib`, API routes) → restarted DSH, not just refreshed
-- [ ] AI changes were tested in an isolated library (`yanfield-dev` + `config.dataDir`), not the real one
+- [ ] `npm run build:standalone` 构建通过
+- [ ] `npm run check` 通过（清单 / i18n / 架构边界 / 类型）
+- [ ] `npm test` 通过
+- [ ] 使用隔离数据库启动独立服务并手动检查受影响页面（`YANFIELD_DB_PATH`）
+- [ ] 改动涉及服务端或领域逻辑时已重启服务进程，而不只是刷新页面
+- [ ] AI 相关改动在隔离书稿库中验证，没有动真实书稿
 
-<!-- Paste key output (build log, probe JSON, screenshots). -->
+<!-- 贴出关键输出（构建日志、接口返回片段、截图）。 -->
 
-## Screenshots (required for UI changes)
+## 界面截图（UI 改动必填）
 
-<!-- Before/after is best; light and dark if possible. -->
+<!-- 最好附前后对比；亮色与暗色主题都尽量有。 -->
 
-## Checklist
+## 提交前检查
 
-- [ ] No `dist/`, package archives, `.tmp-test/`, `data/`, `client/styles.generated.css`, or `src/generated/`
-- [ ] No Node-only modules (`node:sqlite` / `node:fs` / `@/lib/db`) in the client bundle
-- [ ] New copy is translated in both Chinese and English (`src/yanfield/lib/i18n/en/`), and README / docs are updated (including `docs/en/`)
-- [ ] No private data (API keys, manuscript text, personal paths)
+- [ ] 没有把 `dist/`、`release/`、`.tmp-test/`、`data/`、`client/styles.generated.css` 或 `src/generated/` 带进提交
+- [ ] 浏览器包没有引入 Node 专用模块（`node:sqlite` / `node:fs` / `@/lib/db`）
+- [ ] 新增界面文案已补齐中文与英文词典（`src/yanfield/lib/i18n/en/`），相关文档（含 `docs/en/`）已同步
+- [ ] 没有包含 API Key、书稿正文或本机绝对路径

@@ -1,148 +1,85 @@
-name: 🐛 Bug report
-description: Report a reproducible problem so we can find it faster (中文提交也欢迎)
+name: "Bug 报告 / Bug report"
+description: 提交可复现的问题，帮助定位与修复（中英文皆可）
 title: "[Bug] "
-labels: ["bug"]
+labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        Please include environment, reproduction steps, and the full error text. "It broke" is hard to act on.
-        Remove API keys, manuscript text, and personal paths before submitting.
+        感谢反馈。请尽量写清环境、复现步骤与完整报错；只写「坏了」通常无法推进。
+        提交前请删掉 API Key、书稿正文与本机绝对路径。
+
+  - type: input
+    id: yishu-version
+    attributes: { label: "易书版本 / 构建时间", description: "在「设置 → 关于」查看版本号与 Build 行，或查看 package.json 的 version。", placeholder: "0.2.x / 2026-12-01T10:00:00Z" }
+    validations: { required: true }
+
+  - type: dropdown
+    id: channel
+    attributes:
+      label: 运行形态
+      default: 0
+      options:
+        - Windows 桌面端（Electron 安装包）
+        - 本地独立服务（npm run start:standalone）
+        - 云端中枢（deploy/cloud-hub 容器）
+        - Android 移动端
+        - 从源码运行
+    validations: { required: true }
+
+  - type: dropdown
+    id: system
+    attributes: { label: 操作系统, options: [Windows 11, Windows 10, Linux, Android, "其他 / 不确定"] }
+    validations: { required: true }
 
   - type: textarea
-    id: summary
-    attributes:
-      label: What happened
-      description: "One or two sentences: what went wrong, and what were you trying to do?"
-      placeholder: The title field in the New book dialog has no visible border, so it is unclear that it can be typed into.
-    validations:
-      required: true
+    id: what-happened
+    attributes: { label: 现象描述, description: "用两三句话说清：你在做什么、实际看到了什么、期望是什么。", placeholder: "在「新建作品」弹窗里，标题输入框看不到边框，不确定能不能输入。" }
+    validations: { required: true }
 
   - type: textarea
     id: steps
-    attributes:
-      label: Steps to reproduce
-      description: Start from opening DSH and go step by step. Note how often it happens if it is intermittent.
-      value: |
-        1.
-        2.
-        3.
-    validations:
-      required: true
+    attributes: { label: 复现步骤, description: "从启动应用开始逐步写出；若只是偶发，请说明大概频率。", value: "1.\n2.\n3." }
+    validations: { required: true }
 
   - type: textarea
     id: expected
-    attributes:
-      label: Expected behavior
-      placeholder: The field should have a 1px border that stays visible in dark mode.
-    validations:
-      required: true
+    attributes: { label: 期望结果, placeholder: "输入框在亮色与暗色主题下都应该有可见的 1px 边框。" }
+    validations: { required: true }
 
   - type: textarea
     id: actual
-    attributes:
-      label: Actual behavior
-      description: What actually happened. Paste the full error text rather than half a line from a screenshot.
-    validations:
-      required: true
+    attributes: { label: 实际结果, description: "发生了什么。请粘贴完整报错文字，而不是截图里截半行。" }
+    validations: { required: true }
 
   - type: textarea
-    id: error
-    attributes:
-      label: Error text / logs
-      description: Red error in the panel, DSH console output, or logs under `%USERPROFILE%\.dsh\profiles\<profile>\`.
-      render: text
-    validations:
-      required: false
+    id: logs
+    attributes: { label: "报错文本 / 日志", description: "面板里的红色错误、终端输出或独立服务的启动日志；注意先脱敏。", render: text }
+    validations: { required: false }
 
   - type: dropdown
-    id: platform
+    id: model-scope
     attributes:
-      label: Installation
-      options:
-        - DSH Desktop app (DeepSeek Harness)
-        - DSH Web (`dsh web`)
-        - yanfield-dev profile (local source link)
-        - Not sure
-    validations:
-      required: true
-
-  - type: dropdown
-    id: os
-    attributes:
-      label: Operating system
-      options:
-        - Windows 11
-        - Windows 10
-        - macOS
-        - Linux
-        - Other
-    validations:
-      required: true
+      label: 与模型调用是否相关
+      description: 在「设置 → 模型服务」里看当前启用的服务与档位。
+      options: ["与 AI / 模型无关", 使用自配的模型服务, 使用本机 Ollama, 处于离线演示模式, 不确定]
+    validations: { required: true }
 
   - type: input
-    id: dsh-version
-    attributes:
-      label: DSH version
-      description: Settings → About, or the version on the start page.
-      placeholder: 0.2.x
-    validations:
-      required: true
-
-  - type: input
-    id: plugin-version
-    attributes:
-      label: Yishu version / build time
-      description: Yishu → Settings → About → the "Build" line, or `version` in `package.json`.
-      placeholder: "2026-11-12T11:59:00Z"
-    validations:
-      required: true
-
-  - type: dropdown
-    id: model-route
-    attributes:
-      label: Model route (required for AI issues)
-      description: Settings → Model services, on the DeepSeek Harness card.
-      options:
-        - DeepSeek account sign-in (uses the account already signed in to DSH)
-        - Official DeepSeek API key
-        - Offline demo mode
-        - Not configured / not sure
-        - Not AI-related
-    validations:
-      required: true
-
-  - type: input
-    id: model
-    attributes:
-      label: Model
-      placeholder: deepseek-flash / deepseek-v4-pro
-    validations:
-      required: false
+    id: model-id
+    attributes: { label: 涉及的模型 ID, placeholder: "例如 deepseek-chat / deepseek-reasoner" }
+    validations: { required: false }
 
   - type: textarea
-    id: screenshots
-    attributes:
-      label: Screenshots / recording (optional)
-      description: Drag images in. Make sure the interface and the error are readable.
-    validations:
-      required: false
+    id: media
+    attributes: { label: "截图或录屏（可选）", description: "直接把图片拖进来即可，保证界面与报错文字清晰可读。" }
+    validations: { required: false }
 
   - type: checkboxes
-    id: tried
+    id: checks
     attributes:
-      label: What you already tried
+      label: 提交前确认
       options:
-        - label: Quit DSH completely and reopened it (not just a page refresh)
-        - label: Reinstalled the latest build (`node scripts/reinstall.mjs`)
-        - label: Checked docs/faq.md and searched existing issues
-        - label: Tried another model, or reproduced in a blank novel
-        - label: None of the above
-
-  - type: checkboxes
-    id: privacy
-    attributes:
-      label: Privacy check
-      options:
-        - label: I removed API keys, manuscript text, and personal paths
-          required: true
+        - { label: "我已搜索过现有 issue，没有找到重复问题", required: true }
+        - { label: "我已移除 API Key、书稿内容与路径等隐私信息", required: true }
+        - { label: "我已尝试重启应用或更换模型，确认问题仍可复现", required: false }

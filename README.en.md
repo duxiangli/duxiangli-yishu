@@ -82,7 +82,7 @@ npm run test:desktop
 - **SQLite (`node:sqlite`, WAL + SAVEPOINT)** stores works, reference, conversations, AI runs, and settings.
 - **Two data directories**:
   - The manuscript database and the key vault live under `Yanfield/` in the user data directory (`Settings → Data` shows the real path and can open the folder);
-  - Desktop preferences and DPAPI keys live in `%APPDATA%\dsh-yanfield`. The desktop shell pins this directory — renaming or moving it breaks the local manuscript database and keys, so **do not relocate it manually**.
+  - Desktop preferences and DPAPI keys live in the shell-pinned user data directory (fixed in `desktop/main.ts` via `app.setName` + `app.setPath("userData", …)`) — renaming or moving it breaks the local manuscript database and keys, so **do not relocate it manually**.
 - **`.yanfield` whole-workspace backup**: export selected works or the whole database. Whole-database exports omit model API keys unless you tick "Encrypt backup and include model API keys".
 - **Three-phase atomic rollback**: whole-database restore runs through the Recovery Journal and a workspace mutation lock, saves a `yanfield-before-restore-*.db` snapshot first, and rolls back entirely on failure — never leaving half-written data.
 - Set `YANFIELD_DB_PATH` to choose the database file.
@@ -129,10 +129,4 @@ Docs index: [Architecture](docs/en/architecture.md) · [Features](docs/en/featur
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](LICENSE): free for personal use, study, modification, and sharing — **not for commercial use**. Novels written with it belong to their authors.
-
-This project is a multi-runtime fork of [Yanfield](https://github.com/ZzimaR/Yanfield), and the license file keeps the upstream required notice intact:
-
-> Required Notice: Copyright ZzimaR (https://github.com/ZzimaR/Yanfield)
-
-Thanks to upstream [ZzimaR/Yanfield](https://github.com/ZzimaR/Yanfield) for the interface and domain logic it is built on.
+See the root [LICENSE](LICENSE) file for the current license terms; use, modification, and distribution must follow it. Novels you write with Yishu belong to their authors.
