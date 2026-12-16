@@ -1,8 +1,18 @@
 "use client";
 
-import * as React from "react";
+import {
+  Children,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import { Maximize2, Minimize2, Minus, X } from "lucide-react";
+
 import { IconButton, useOverlayEscape } from "@/components/ui/kit";
 import { cn } from "@/lib/ui/cn";
 import { yanfieldPanelBounds, yanfieldPortal } from "@/lib/ui/portal";
@@ -10,336 +20,381 @@ import { useYanfieldPanelBounds } from "@/lib/ui/hooks";
 import { useOverlayMotion } from "@/lib/ui/overlay-motion";
 import { useT } from "@/lib/i18n";
 
-/** 浮窗与视口边缘的最小间距 */
-const VIEWPORT_MARGIN = 8;
-/** 尺寸上限换算时的视口预留（左右 / 上下合计 24px） */
-const VIEWPORT_SIZE_GUTTER = 24;
-/** 默认宽度（与旧版固定宽度一致；高度默认随内容） */
-const DEFAULT_WIDTH = 560;
-/** 缩放的最小尺寸 */
-const MIN_WIDTH = 360;
-const MIN_HEIGHT = 260;
-/** 缩放的最大宽度（另一半上限是视口宽） */
-const MAX_WIDTH = 920;
-/** 尺寸记忆：同一会话内所有浮窗共用，并持久化到 localStorage */
+type Point = { x: number; y: number };
+type BoxSize = { width: number; height: number };
+
+const GEOMETRY = {
+  edgeGap: 8,
+  viewportGutter: 24,
+  baseWidth: 560,
+  minWidth: 360,
+  minHeight: 260,
+  maxWidth: 920,
+  defaultTop: 76,
+  defaultLeft: 292,
+} as const;
+
 const SIZE_STORAGE_KEY = "yanfield:float-window:size";
 
-type FloatWindowSize = { width: number; height: number };
-
 /** 会话内共享的“最后一次调整过的尺寸”，避免每个浮窗实例各读各的 localStorage */
-let lastFloatSize: FloatWindowSize | null = null;
+let rememberedBox: BoxSize | null = null;
 
-export function resetFloatWindowSize(): void {
-  lastFloatSize = null;
-}
+export const resetFloatWindowSize = (): void => {
+  rememberedBox = null;
+};
 
-function readStoredFloatSize(): FloatWindowSize | null {
-  if (lastFloatSize) return lastFloatSize;
+function readRememberedBox(): BoxSize | null {
+  if (rememberedBox) return rememberedBox;
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(SIZE_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<FloatWindowSize> | null;
+    const stored = window.localStorage.getItem(SIZE_STORAGE_KEY);
+    if (!stored) return null;
+    const parsed = JSON.parse(stored) as Partial<BoxSize> | null;
     if (!parsed || typeof parsed.width !== "number" || typeof parsed.height !== "number") return null;
     if (!Number.isFinite(parsed.width) || !Number.isFinite(parsed.height)) return null;
-    lastFloatSize = { width: parsed.width, height: parsed.height };
-    return lastFloatSize;
+    rememberedBox = { width: parsed.width, height: parsed.height };
+    return rememberedBox;
   } catch {
-    // 隐私模式 / 配额不足 / 数据损坏：静默回退默认尺寸
     return null;
   }
 }
 
-function persistFloatSize(size: FloatWindowSize) {
-  lastFloatSize = size;
+function writeRememberedBox(box: BoxSize): void {
+  rememberedBox = box;
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(SIZE_STORAGE_KEY, JSON.stringify(size));
+    window.localStorage.setItem(SIZE_STORAGE_KEY, JSON.stringify(box));
   } catch {
-    // localStorage 不可用时静默忽略，只保留会话内的共享尺寸
+    /* 配额 / 隐私模式静默忽略，仅保留会话内记忆 */
   }
 }
 
-/** 尺寸夹取：不小于最小尺寸，也不超出视口与最大宽度 */
-function clampSize(size: FloatWindowSize): FloatWindowSize {
-  if (typeof window === "undefined") return size;
+function fitBoxToPanel(candidate: BoxSize): BoxSize {
+  if (typeof window === "undefined") return candidate;
   const panel = yanfieldPanelBounds();
-  const maxWidth = Math.min(MAX_WIDTH, Math.max(0, (panel?.width ?? window.innerWidth) - VIEWPORT_SIZE_GUTTER));
-  const maxHeight = Math.max(0, (panel?.height ?? window.innerHeight) - VIEWPORT_SIZE_GUTTER);
-  const minWidth = Math.min(MIN_WIDTH, maxWidth);
-  const minHeight = Math.min(MIN_HEIGHT, maxHeight);
+  const widest = Math.min(GEOMETRY.maxWidth, Math.max(0, (panel?.width ?? window.innerWidth) - GEOMETRY.viewportGutter));
+  const tallest = Math.max(0, (panel?.height ?? window.innerHeight) - GEOMETRY.viewportGutter);
+  const narrowest = Math.min(GEOMETRY.minWidth, widest);
+  const shortest = Math.min(GEOMETRY.minHeight, tallest);
   return {
-    width: Math.round(Math.min(Math.max(size.width, minWidth), maxWidth)),
-    height: Math.round(Math.min(Math.max(size.height, minHeight), maxHeight)),
+    width: Math.round(Math.min(Math.max(candidate.width, narrowest), widest)),
+    height: Math.round(Math.min(Math.max(candidate.height, shortest), tallest)),
   };
 }
 
-/** 按当前视口夹取浮窗位置，避免窄屏 / 缩放后窗口跑出屏幕（拖动越界也会在 resize 时被拉回） */
-function clampToViewport(
-  next: { x: number; y: number },
-  node: HTMLElement | null,
-  size?: FloatWindowSize | null,
-): { x: number; y: number } {
+function fitPointInPanel(next: Point, node: HTMLElement | null, box?: BoxSize | null): Point {
   if (typeof window === "undefined") return next;
   const panel = yanfieldPanelBounds() ?? { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
-  const width = size?.width ?? node?.offsetWidth ?? Math.min(DEFAULT_WIDTH, panel.width - VIEWPORT_SIZE_GUTTER);
-  const height = size?.height ?? node?.offsetHeight ?? 0;
-  const minX = panel.left + VIEWPORT_MARGIN;
-  const minY = panel.top + VIEWPORT_MARGIN;
-  const maxX = Math.max(minX, panel.left + panel.width - width - VIEWPORT_MARGIN);
-  const maxY = Math.max(minY, panel.top + panel.height - height - VIEWPORT_MARGIN);
+  const width = box ? box.width : node ? node.offsetWidth : Math.min(GEOMETRY.baseWidth, panel.width - GEOMETRY.viewportGutter);
+  const height = box ? box.height : node ? node.offsetHeight : 0;
+  const leftLimit = panel.left + GEOMETRY.edgeGap;
+  const topLimit = panel.top + GEOMETRY.edgeGap;
+  const rightLimit = Math.max(leftLimit, panel.left + panel.width - width - GEOMETRY.edgeGap);
+  const bottomLimit = Math.max(topLimit, panel.top + panel.height - height - GEOMETRY.edgeGap);
   return {
-    x: Math.min(Math.max(minX, next.x), maxX),
-    y: Math.min(Math.max(minY, next.y), maxY),
+    x: Math.min(Math.max(leftLimit, next.x), rightLimit),
+    y: Math.min(Math.max(topLimit, next.y), bottomLimit),
   };
 }
 
-/** SSR 安全的 layout effect：服务端没有布局阶段，退化为 useEffect */
-const useIsomorphicLayoutEffect = typeof window === "undefined" ? React.useEffect : React.useLayoutEffect;
+const useSafeLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
-export function FloatWindow({
-  open,
-  title,
-  minimized,
-  onMinimizedChange,
-  onClose,
-  children,
-  footer,
-  className,
-  initialOffset = 0,
-}: {
+interface ResizeGripProps {
+  readonly onPointerDown: (event: PointerEvent<HTMLButtonElement>) => void;
+  readonly onPointerMove: (event: PointerEvent<HTMLButtonElement>) => void;
+  readonly onPointerUp: () => void;
+}
+
+function ResizeGrip({ onPointerDown, onPointerMove, onPointerUp }: ResizeGripProps) {
+  const tr = useT();
+  const gripClass = "bottom-0 right-0 absolute flex size-4 cursor-nwse-resize touch-none items-end justify-end rounded-br-[7px] border-0 bg-transparent p-0.5 text-ink-4 outline-none transition-colors hover:bg-accent-soft hover:text-ink active:bg-accent-soft";
+  return (
+    <button
+      type="button"
+      aria-label={tr("调整窗口大小")}
+      title={tr("拖动调整窗口大小")}
+      className={gripClass}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onLostPointerCapture={onPointerUp}
+    >
+      <svg viewBox="0 0 10 10" className="size-2.5" aria-hidden="true">
+        <path
+          d="M9 2.5 2.5 9M9 6.5 6.5 9"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+        />
+      </svg>
+    </button>
+  );
+}
+
+/**
+ * 浮窗：几何矩形约束 + 指针会话状态机；经 yanfieldPortal 渲染。
+ * Shadow DOM 下以根节点作用域查找 [data-yf-reference-sidebar] 计算初始位置。
+ */
+export function FloatWindow(props: {
   open: boolean;
   title: string;
   minimized: boolean;
   onMinimizedChange: (minimized: boolean) => void;
   onClose: () => void;
-  children: React.ReactNode;
-  footer?: React.ReactNode;
-  /** 追加样式（字符串末尾合并，可覆盖默认层级等工具类） */
+  children: ReactNode;
+  footer?: ReactNode;
   className?: string;
-  /** 多窗口首次打开时的层叠偏移，避免完全重合。 */
   initialOffset?: number;
 }) {
+  const { open, title, minimized, onMinimizedChange, onClose, children, footer, className, initialOffset = 0 } = props;
   const bounds = useYanfieldPanelBounds(open);
   const tr = useT();
-  const [pos, setPos] = React.useState({ x: 292, y: 76 });
-  const placed = React.useRef(false);
-  /** null = 默认宽度随面板调整，高度随内容；非 null = 使用指定尺寸 */
-  const [size, setSize] = React.useState<FloatWindowSize | null>(null);
-  const [restore, setRestore] = React.useState<{ pos: typeof pos; size: FloatWindowSize | null } | null>(null);
-  const rootRef = React.useRef<HTMLDivElement | null>(null);
-  const { present, ...motion } = useOverlayMotion(open, rootRef);
-  const lastContent = React.useRef({ title, minimized, children, footer });
-  const content = open ? { title, minimized, children, footer } : {
-    ...lastContent.current,
-    children: React.Children.toArray(children).length ? children : lastContent.current.children,
-  };
-  useIsomorphicLayoutEffect(() => {
-    if (open) lastContent.current = { title, minimized, children, footer };
+  const [anchor, setAnchor] = useState<Point>({ x: GEOMETRY.defaultLeft, y: GEOMETRY.defaultTop });
+  const placed = useRef(false);
+  const [box, setBox] = useState<BoxSize | null>(null);
+  const [restorePoint, setRestorePoint] = useState<{ anchor: Point; box: BoxSize | null } | null>(null);
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const { present, ...motion } = useOverlayMotion(open, shellRef);
+  const cached = useRef({ title, minimized, children, footer });
+  const content = open
+    ? { title, minimized, children, footer }
+    : {
+        ...cached.current,
+        children: Children.toArray(children).length ? children : cached.current.children,
+      };
+
+  useSafeLayoutEffect(() => {
+    if (open) cached.current = { title, minimized, children, footer };
   }, [open, title, minimized, children, footer]);
-  useOverlayEscape(rootRef, open, onClose);
-  const dragRef = React.useRef<{ pointerX: number; pointerY: number; originX: number; originY: number } | null>(null);
-  const resizeRef = React.useRef<{
+  useOverlayEscape(shellRef, open, onClose);
+
+  const dragSession = useRef<{ pointerX: number; pointerY: number; originX: number; originY: number } | null>(null);
+  const resizeSession = useRef<{
     pointerX: number;
     pointerY: number;
     originWidth: number;
     originHeight: number;
     moved: boolean;
   } | null>(null);
-  /** 缩放过程中的最新尺寸，pointerup 时写回记忆 */
-  const resizedSizeRef = React.useRef<FloatWindowSize | null>(null);
+  const pendingBox = useRef<BoxSize | null>(null);
 
-  // 首次挂载时沿用上次的尺寸（本会话共享 / localStorage），避免每个浮窗各弹各的
-  useIsomorphicLayoutEffect(() => {
-    const stored = readStoredFloatSize();
+  // 首次挂载时沿用上次尺寸（本会话共享 / localStorage）
+  useSafeLayoutEffect(() => {
+    const stored = readRememberedBox();
     if (!stored) return;
-    const next = clampSize(stored);
-    setSize((prev) => prev ?? next);
-    setPos((prev) => {
-      const clamped = clampToViewport(prev, rootRef.current, next);
-      return clamped.x === prev.x && clamped.y === prev.y ? prev : clamped;
+    const fitted = fitBoxToPanel(stored);
+    setBox((current) => current ?? fitted);
+    setAnchor((current) => {
+      const bounded = fitPointInPanel(current, shellRef.current, fitted);
+      return bounded.x === current.x && bounded.y === current.y ? current : bounded;
     });
   }, []);
 
-  React.useEffect(() => {
+  // 打开时套用“最后一次调整过的尺寸”，让后开的浮窗与已有浮窗保持一致
+  useEffect(() => {
     if (!open) return;
-    // 打开时套用“最后一次调整过的尺寸”，让后开的浮窗与已有浮窗保持一致
-    const shared = readStoredFloatSize();
+    const shared = readRememberedBox();
     if (!shared) return;
-    const next = clampSize(shared);
-    setSize((prev) => (prev && prev.width === next.width && prev.height === next.height ? prev : next));
-    setPos((prev) => {
-      const clamped = clampToViewport(prev, rootRef.current, next);
-      return clamped.x === prev.x && clamped.y === prev.y ? prev : clamped;
+    const fitted = fitBoxToPanel(shared);
+    setBox((current) => (current && current.width === fitted.width && current.height === fitted.height ? current : fitted));
+    setAnchor((current) => {
+      const bounded = fitPointInPanel(current, shellRef.current, fitted);
+      return bounded.x === current.x && bounded.y === current.y ? current : bounded;
     });
   }, [open]);
 
-  const clampNow = React.useCallback(() => {
-    setPos((prev) => {
-      const next = clampToViewport(prev, rootRef.current);
-      // 位置没变时返回原对象，避免多余渲染
-      return next.x === prev.x && next.y === prev.y ? prev : next;
+  const clampAnchor = useCallback(() => {
+    setAnchor((current) => {
+      const bounded = fitPointInPanel(current, shellRef.current);
+      return bounded.x === current.x && bounded.y === current.y ? current : bounded;
     });
   }, []);
 
-  const bringToFront = React.useCallback(() => {
-    const active = yanfieldPortal().querySelector("[data-yf-front-float]");
-    if (!rootRef.current || active === rootRef.current) return;
-    active?.removeAttribute("data-yf-front-float");
-    rootRef.current.setAttribute("data-yf-front-float", "");
+  const raiseWindow = useCallback(() => {
+    const topWindow = yanfieldPortal().querySelector("[data-yf-front-float]");
+    if (!shellRef.current || topWindow === shellRef.current) return;
+    topWindow?.removeAttribute("data-yf-front-float");
+    shellRef.current.setAttribute("data-yf-front-float", "");
   }, []);
 
-  useIsomorphicLayoutEffect(() => {
-    if (open) bringToFront();
-  }, [open, bringToFront]);
+  useSafeLayoutEffect(() => {
+    if (open) raiseWindow();
+  }, [open, raiseWindow]);
 
   // 挂载 / 展开 / 最小化变化后夹回视口（layout 阶段执行，不会闪到屏幕外）
-  useIsomorphicLayoutEffect(() => {
+  useSafeLayoutEffect(() => {
     if (!open || !bounds) return;
-    if (!placed.current && rootRef.current) {
-      placed.current = true;
-      const scope = rootRef.current.getRootNode() as ShadowRoot | Document;
-      const sidebar = Array.from(scope.querySelectorAll("[data-yf-reference-sidebar]"))
-        .find((node) => node.getClientRects().length > 0);
-      const x = (sidebar?.getBoundingClientRect().right ?? bounds.left) + VIEWPORT_MARGIN + initialOffset * 28;
-      setPos(clampToViewport({ x, y: bounds.top + 64 + initialOffset * 24 }, rootRef.current));
-    } else clampNow();
-  }, [bounds, open, minimized, clampNow]);
+    if (placed.current || !shellRef.current) {
+      clampAnchor();
+      return;
+    }
+    placed.current = true;
+    const scope = shellRef.current.getRootNode() as ShadowRoot | Document;
+    const sidebar = Array.from(scope.querySelectorAll("[data-yf-reference-sidebar]"))
+      .find((element) => element.getClientRects().length > 0);
+    const leftEdge = (sidebar?.getBoundingClientRect().right ?? bounds.left) + GEOMETRY.edgeGap + initialOffset * 28;
+    const topEdge = bounds.top + 64 + initialOffset * 24;
+    setAnchor(fitPointInPanel({ x: leftEdge, y: topEdge }, shellRef.current));
+  }, [bounds, open, minimized, clampAnchor]);
 
-  // 内容异步加载导致尺寸变化时同步夹取
-  React.useEffect(() => {
-    const node = rootRef.current;
-    if (!open || !node || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(clampNow);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [open, clampNow]);
+  useEffect(() => {
+    const host = shellRef.current;
+    if (!open || !host || typeof ResizeObserver === "undefined") return;
+    const watcher = new ResizeObserver(clampAnchor);
+    watcher.observe(host);
+    return () => watcher.disconnect();
+  }, [open, clampAnchor]);
 
   if (!present || typeof document === "undefined") return null;
 
-  const toggleSize = () => {
-    if (restore) {
-      const previousSize = restore.size && clampSize(restore.size);
-      setSize(previousSize);
-      setPos(restore.pos);
-      setRestore(null);
+  const toggleMaximize = () => {
+    if (restorePoint) {
+      setBox(restorePoint.box ? fitBoxToPanel(restorePoint.box) : null);
+      setAnchor(restorePoint.anchor);
+      setRestorePoint(null);
       return;
     }
     const panel = yanfieldPanelBounds() ?? { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
-    const next = clampSize({ width: Math.min(MAX_WIDTH, Math.max(rootRef.current?.offsetWidth ?? DEFAULT_WIDTH, panel.width * 0.72)), height: panel.height - VIEWPORT_SIZE_GUTTER });
-    setRestore({ pos, size });
-    setSize(next);
-    setPos(clampToViewport({ x: panel.left + panel.width - next.width - VIEWPORT_MARGIN, y: panel.top + VIEWPORT_MARGIN }, rootRef.current, next));
+    const expanded = fitBoxToPanel({
+      width: Math.min(GEOMETRY.maxWidth, Math.max(shellRef.current?.offsetWidth ?? GEOMETRY.baseWidth, panel.width * 0.72)),
+      height: panel.height - GEOMETRY.viewportGutter,
+    });
+    setRestorePoint({ anchor, box });
+    setBox(expanded);
+    setAnchor(fitPointInPanel(
+      { x: panel.left + panel.width - expanded.width - GEOMETRY.edgeGap, y: panel.top + GEOMETRY.edgeGap },
+      shellRef.current,
+      expanded,
+    ));
   };
 
-  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+  const startMove = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
-    // 标题栏里的按钮 / 链接自己处理点击，不能被拖动逻辑吞掉
     const target = event.target as HTMLElement | null;
     if (target?.closest('button, [role="button"], a')) return;
-    dragRef.current = { pointerX: event.clientX, pointerY: event.clientY, originX: pos.x, originY: pos.y };
+    dragSession.current = {
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      originX: anchor.x,
+      originY: anchor.y,
+    };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
-  const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag) return;
-    setPos(clampToViewport({
-      x: drag.originX + event.clientX - drag.pointerX,
-      y: drag.originY + event.clientY - drag.pointerY,
-    }, rootRef.current));
+  const applyMove = (event: PointerEvent<HTMLDivElement>) => {
+    const session = dragSession.current;
+    if (!session) return;
+    setAnchor(fitPointInPanel({
+      x: session.originX + event.clientX - session.pointerX,
+      y: session.originY + event.clientY - session.pointerY,
+    }, shellRef.current));
   };
 
-  const onPointerUp = () => {
-    dragRef.current = null;
+  const endMove = () => {
+    dragSession.current = null;
   };
 
-  /* ---------------- 右下角缩放 ---------------- */
-
-  const onResizePointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
-    if (event.button !== 0) return;
-    const node = rootRef.current;
-    if (!node) return;
+  const startResize = (event: PointerEvent<HTMLButtonElement>) => {
+    const host = shellRef.current;
+    if (event.button !== 0 || !host) return;
     event.preventDefault();
     event.stopPropagation();
-    resizeRef.current = {
+    resizeSession.current = {
       pointerX: event.clientX,
       pointerY: event.clientY,
-      originWidth: node.offsetWidth,
-      originHeight: node.offsetHeight,
+      originWidth: host.offsetWidth,
+      originHeight: host.offsetHeight,
       moved: false,
     };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
-  const onResizePointerMove = (event: React.PointerEvent<HTMLButtonElement>) => {
-    const resize = resizeRef.current;
-    if (!resize) return;
-    setRestore(null);
-    resize.moved = true;
-    const next = clampSize({
-      width: resize.originWidth + (event.clientX - resize.pointerX),
-      height: resize.originHeight + (event.clientY - resize.pointerY),
+  const applyResize = (event: PointerEvent<HTMLButtonElement>) => {
+    const session = resizeSession.current;
+    if (!session) return;
+    setRestorePoint(null);
+    session.moved = true;
+    const resized = fitBoxToPanel({
+      width: session.originWidth + event.clientX - session.pointerX,
+      height: session.originHeight + event.clientY - session.pointerY,
     });
-    resizedSizeRef.current = next;
-    setSize((prev) => (prev && prev.width === next.width && prev.height === next.height ? prev : next));
-    setPos((prev) => {
-      const clamped = clampToViewport(prev, rootRef.current, next);
-      return clamped.x === prev.x && clamped.y === prev.y ? prev : clamped;
+    pendingBox.current = resized;
+    setBox((current) => (current && current.width === resized.width && current.height === resized.height ? current : resized));
+    setAnchor((current) => {
+      const bounded = fitPointInPanel(current, shellRef.current, resized);
+      return bounded.x === current.x && bounded.y === current.y ? current : bounded;
     });
   };
 
-  const finishResize = () => {
-    const resize = resizeRef.current;
-    if (!resize) return;
-    resizeRef.current = null;
-    if (resize.moved) {
-      // 只有真正拖动过才记忆尺寸，避免误点把手把默认尺寸也写死成固定高度
-      const finalSize = resizedSizeRef.current;
-      if (finalSize) persistFloatSize(finalSize);
-    }
-    setPos((prev) => {
-      const clamped = clampToViewport(prev, rootRef.current);
-      return clamped.x === prev.x && clamped.y === prev.y ? prev : clamped;
+  const endResize = () => {
+    const session = resizeSession.current;
+    if (!session) return;
+    resizeSession.current = null;
+    // 只有真正拖动过才记忆尺寸，避免误点把手把默认尺寸也写死成固定高度
+    if (session.moved && pendingBox.current) writeRememberedBox(pendingBox.current);
+    pendingBox.current = null;
+    setAnchor((current) => {
+      const bounded = fitPointInPanel(current, shellRef.current);
+      return bounded.x === current.x && bounded.y === current.y ? current : bounded;
     });
   };
+
+  const viewportWidth = bounds ? bounds.width - GEOMETRY.viewportGutter : "calc(100vw - 24px)";
+  const viewportHeight = bounds
+    ? Math.min(box ? bounds.height : 760, bounds.height - GEOMETRY.viewportGutter)
+    : "calc(100vh - 24px)";
+  const shellStyle = {
+    left: anchor.x,
+    top: anchor.y,
+    width: box?.width ?? (bounds ? Math.max(GEOMETRY.minWidth, Math.min(GEOMETRY.baseWidth, bounds.width / 2)) : GEOMETRY.baseWidth),
+    height: content.minimized ? undefined : box?.height,
+    maxWidth: viewportWidth,
+    maxHeight: viewportHeight,
+  };
+  const windowClass = cn(
+    "yf-window-motion fixed z-50 flex flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-float data-yf-front-float:z-[51]",
+    className,
+  );
+  const dragClass = "flex cursor-grab touch-none select-none items-center gap-2 border-b border-line px-3 py-2 active:cursor-grabbing";
+  const bodyClass = cn("flex min-h-0 flex-1 flex-col", content.minimized && "hidden");
+  const titlebarText = content.minimized ? tr("已最小化") : tr("拖动");
+  const maximizeLabel = restorePoint ? tr("还原窗口大小") : tr("放大窗口");
+  const minimizeLabel = content.minimized ? tr("展开") : tr("最小化");
+  const portalHost = yanfieldPortal();
+  const maximizeGlyph = restorePoint
+    ? <Minimize2 className="size-3.5" />
+    : <Maximize2 className="size-3.5" />;
 
   return createPortal(
     <div
-      ref={rootRef}
+      ref={shellRef}
       {...motion}
       role="dialog"
       data-yf-overlay
       aria-label={content.title}
-      onPointerDownCapture={bringToFront}
-      onFocusCapture={bringToFront}
-      className={cn(
-        "yf-window-motion fixed z-50 flex flex-col overflow-hidden rounded-lg border border-line bg-surface shadow-float data-yf-front-float:z-[51]",
-        className,
-      )}
-      style={{
-        left: pos.x,
-        top: pos.y,
-        width: size?.width ?? (bounds ? Math.max(MIN_WIDTH, Math.min(DEFAULT_WIDTH, bounds.width / 2)) : DEFAULT_WIDTH),
-        height: content.minimized ? undefined : size?.height,
-        maxWidth: bounds ? bounds.width - VIEWPORT_SIZE_GUTTER : "calc(100vw - 24px)",
-        maxHeight: bounds ? Math.min(size ? bounds.height : 760, bounds.height - VIEWPORT_SIZE_GUTTER) : "calc(100vh - 24px)",
-      }}
+      onPointerDownCapture={raiseWindow}
+      onFocusCapture={raiseWindow}
+      className={windowClass}
+      style={shellStyle}
     >
       <div
-        className="flex cursor-grab touch-none select-none items-center gap-2 border-b border-line px-3 py-2 active:cursor-grabbing"
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-        onLostPointerCapture={onPointerUp}
+        className={dragClass}
+        onPointerDown={startMove}
+        onPointerMove={applyMove}
+        onPointerUp={endMove}
+        onPointerCancel={endMove}
+        onLostPointerCapture={endMove}
       >
         <p className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{content.title}</p>
-        <span className="shrink-0 text-[11px] text-ink-4">{content.minimized ? tr("已最小化") : tr("拖动")}</span>
-        {!content.minimized ? <IconButton label={restore ? tr("还原窗口大小") : tr("放大窗口")} size="sm" onClick={toggleSize}>
-          {restore ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
-        </IconButton> : null}
-        <IconButton label={content.minimized ? tr("展开") : tr("最小化")} size="sm" onClick={() => onMinimizedChange(!minimized)}>
+        <span className="shrink-0 text-[11px] text-ink-4">{titlebarText}</span>
+        {!content.minimized && (
+          <IconButton label={maximizeLabel} size="sm" onClick={toggleMaximize}>
+            {maximizeGlyph}
+          </IconButton>
+        )}
+        <IconButton label={minimizeLabel} size="sm" onClick={() => onMinimizedChange(!minimized)}>
           <Minus className="size-3.5" />
         </IconButton>
         <IconButton label={tr("关闭")} size="sm" onClick={onClose}>
@@ -347,35 +402,19 @@ export function FloatWindow({
         </IconButton>
       </div>
       {/* 最小化时只隐藏内容，保持子组件挂载，展开后未保存的草稿仍在 */}
-      <div className={cn("flex min-h-0 flex-1 flex-col", content.minimized && "hidden")}>
-        <div className="yf-reference-document scroll-thin min-h-0 flex-1 overflow-y-auto">{content.children}</div>
-        {content.footer ? <div className="border-t border-line py-3 pl-5 pr-7">{content.footer}</div> : null}
+      <div className={bodyClass}>
+        <div className="yf-reference-document scroll-thin min-h-0 flex-1 overflow-y-auto">
+          {content.children}
+        </div>
+        {content.footer ? (
+          <div className="border-t border-line py-3 pl-5 pr-7">{content.footer}</div>
+        ) : null}
       </div>
       {/* 右下角缩放把手：同时调整宽高；最小化时隐藏（内容已收起，无高度可调） */}
-      {content.minimized ? null : (
-        <button
-          type="button"
-          aria-label={tr("调整窗口大小")}
-          title={tr("拖动调整窗口大小")}
-          className="absolute bottom-0 right-0 flex size-4 cursor-nwse-resize touch-none items-end justify-end rounded-br-[7px] border-0 bg-transparent p-0.5 text-ink-4 outline-none transition-colors hover:bg-accent-soft hover:text-ink active:bg-accent-soft"
-          onPointerDown={onResizePointerDown}
-          onPointerMove={onResizePointerMove}
-          onPointerUp={finishResize}
-          onPointerCancel={finishResize}
-          onLostPointerCapture={finishResize}
-        >
-          <svg viewBox="0 0 10 10" className="size-2.5" aria-hidden="true">
-            <path
-              d="M9 2.5 2.5 9M9 6.5 6.5 9"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.2"
-              strokeLinecap="round"
-            />
-          </svg>
-        </button>
+      {!content.minimized && (
+        <ResizeGrip onPointerDown={startResize} onPointerMove={applyResize} onPointerUp={endResize} />
       )}
     </div>,
-    yanfieldPortal(),
+    portalHost,
   );
 }

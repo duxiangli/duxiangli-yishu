@@ -1,9 +1,10 @@
 "use client";
 
-import * as React from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import type { Editor } from "@tiptap/react";
 import { closeHistory } from "@tiptap/pm/history";
 import { ChevronDown, ChevronUp, Replace, Search, X } from "lucide-react";
+
 import { Button, IconButton, Tooltip } from "@/components/ui/kit";
 import { cn } from "@/lib/ui/cn";
 import {
@@ -14,59 +15,91 @@ import {
   stepMatchIndex,
   type FindMatch,
 } from "@/lib/editor/find";
-import { useT } from "@/lib/i18n";
 import { findHighlightKey, revealProsePosition } from "@/lib/editor/find-highlight";
+import { useT } from "@/lib/i18n";
 
 interface FindReplaceBarProps {
-  editor: Editor | null;
-  open: boolean;
+  readonly editor: Editor | null;
+  readonly open: boolean;
   /** 每次递增表示请求重新聚焦查找输入框（Ctrl/⌘+F 反复按下时） */
-  focusRequest?: number;
-  onClose: () => void;
-  className?: string;
+  readonly focusRequest?: number;
+  readonly onClose: () => void;
+  readonly className?: string;
 }
 
-const DISABLED_CLASS = "disabled:pointer-events-none disabled:opacity-35";
+const FIELD_SKIN = "h-7 min-w-0 flex-1 rounded-sm border border-line bg-paper px-2 text-[12.5px] text-ink outline-none placeholder:text-ink-4 focus:border-accent/60 focus:ring-2 focus:ring-accent/10";
+const GHOST_BUTTON = "h-7 shrink-0 px-2 text-[12px]";
+const DISABLED_SKIN = "disabled:pointer-events-none disabled:opacity-35";
+const ROW_SKIN = "flex items-center gap-1.5";
 
-const INPUT_CLASS =
-  "h-7 min-w-0 flex-1 rounded-sm border border-line bg-paper px-2 text-[12.5px] text-ink outline-none placeholder:text-ink-4 focus:border-accent/60 focus:ring-2 focus:ring-accent/10";
+function collectMatches(editor: Editor | null, needle: string): FindMatch[] {
+  if (!editor) return [];
+  return findMatches(collectTextSegments(editor.state.doc), needle);
+}
+
+function dispatchHighlight(editor: Editor, hits: FindMatch[], position: number): void {
+  const index = clampMatchIndex(position, hits.length);
+  editor.view.dispatch(editor.state.tr.setMeta(findHighlightKey, { matches: hits, activeIndex: index }));
+}
+
+function isUndoShortcut(event: KeyboardEvent<HTMLInputElement>): boolean {
+  const modifier = event.ctrlKey || event.metaKey;
+  return modifier && !event.altKey && event.key.toLowerCase() === "z";
+}
+
+function haltEvent(event: KeyboardEvent<HTMLInputElement>, alsoStopBubble = false): void {
+  event.preventDefault();
+  if (alsoStopBubble) event.stopPropagation();
+}
+
+function ReplaceActionButton({
+  label,
+  tip,
+  disabled,
+  onPress,
+}: {
+  label: string;
+  tip: string;
+  disabled: boolean;
+  onPress: () => void;
+}) {
+  const buttonProps = {
+    variant: "ghost" as const,
+    size: "sm" as const,
+    disabled,
+    onClick: onPress,
+    title: tip,
+    className: GHOST_BUTTON,
+  };
+  return <Button {...buttonProps}>{label}</Button>;
+}
 
 /**
  * 查找 / 替换浮条（Ctrl/⌘+F 打开，Esc 关闭）。
- *
- * 只做「单段内纯文本」匹配（见 lib/editor/find.ts）：跨段查询会被忽略而不是报错。
- * 命中通过编辑器装饰高亮，查找不会改变光标或正文选区。
- * 「全部替换」按文档位置从后往前，避免前面替换导致后面位置偏移。
- * 替换后查找条保持打开，方便继续替换下一处。
+ * 只做单段内纯文本匹配；命中由编辑器装饰高亮，不改变光标或正文选区。
  */
 export function FindReplaceBar({ editor, open, focusRequest = 0, onClose, className }: FindReplaceBarProps) {
   const tr = useT();
-  const [query, setQuery] = React.useState("");
-  const [replacement, setReplacement] = React.useState("");
-  const [matches, setMatches] = React.useState<FindMatch[]>([]);
-  const [activeIndex, setActiveIndex] = React.useState(0);
-  const [scrollRequest, requestScroll] = React.useReducer((value: number) => value + 1, 0);
-  const handledScroll = React.useRef(0);
+  const [needle, setNeedle] = useState("");
+  const [replacementText, setReplacementText] = useState("");
+  const [hits, setHits] = useState<FindMatch[]>([]);
+  const [position, setPosition] = useState(0);
+  const [scrollSignal, setScrollSignal] = useState(0);
+  const appliedSignal = useRef(0);
+  const needleRef = useRef<HTMLInputElement | null>(null);
+  const replacementRef = useRef<HTMLInputElement | null>(null);
+  const focusedField = useRef<"needle" | "replacement">("needle");
+  const hasReplaced = useRef(false);
 
-  const findInputRef = React.useRef<HTMLInputElement | null>(null);
-  const replaceInputRef = React.useRef<HTMLInputElement | null>(null);
-  /** 记住最后聚焦的是查找还是替换框，替换后把焦点还回去 */
-  const lastFocusRef = React.useRef<"find" | "replace">("find");
-  const replacedRef = React.useRef(false);
-
-  const recompute = React.useCallback(() => {
-    if (!editor) {
-      setMatches([]);
-      return;
-    }
-    setMatches(findMatches(collectTextSegments(editor.state.doc), query));
-  }, [editor, query]);
+  const refreshMatches = useCallback(() => {
+    setHits(collectMatches(editor, needle));
+  }, [editor, needle]);
 
   // 打开（或反复按 Ctrl/⌘+F）时聚焦查找框并全选，直接输入即可换关键词
-  React.useEffect(() => {
+  useEffect(() => {
     if (!open) return;
     const frame = window.requestAnimationFrame(() => {
-      const input = findInputRef.current;
+      const input = needleRef.current;
       if (!input) return;
       input.focus({ preventScroll: true });
       input.select();
@@ -75,136 +108,193 @@ export function FindReplaceBar({ editor, open, focusRequest = 0, onClose, classN
   }, [open, focusRequest]);
 
   // 查询词变化后重新计算命中，并回到第一处
-  React.useEffect(() => {
+  useEffect(() => {
     if (!open) {
-      setMatches([]);
-      setActiveIndex(0);
+      setHits([]);
+      setPosition(0);
       return;
     }
-    recompute();
-    setActiveIndex(0);
-  }, [open, recompute]);
+    refreshMatches();
+    setPosition(0);
+  }, [open, refreshMatches]);
 
   // 正文被外部修改（自动保存、AI 应用、撤销…）时刷新命中数，保持序号合法
-  React.useEffect(() => {
+  useEffect(() => {
     if (!open || !editor) return;
-    const onTransaction = ({ transaction }: { transaction: { docChanged: boolean } }) => {
-      if (!transaction.docChanged) return;
-      const next = findMatches(collectTextSegments(editor.state.doc), query);
-      setMatches(next);
-      setActiveIndex((prev) => clampMatchIndex(prev, next.length));
+    const handleTransaction = (payload: { transaction: { docChanged: boolean } }) => {
+      if (!payload.transaction.docChanged) return;
+      const latest = collectMatches(editor, needle);
+      setHits(latest);
+      setPosition((index) => clampMatchIndex(index, latest.length));
     };
-    editor.on("transaction", onTransaction);
+    editor.on("transaction", handleTransaction);
     return () => {
-      editor.off("transaction", onTransaction);
+      editor.off("transaction", handleTransaction);
     };
-  }, [open, editor, query]);
+  }, [open, editor, needle]);
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (!open || !editor || editor.isDestroyed) return;
-    editor.view.dispatch(editor.state.tr.setMeta(findHighlightKey, {
-      matches,
-      activeIndex: clampMatchIndex(activeIndex, matches.length),
-    }));
-  }, [open, editor, matches, activeIndex]);
+    dispatchHighlight(editor, hits, position);
+  }, [open, editor, hits, position]);
 
-  React.useEffect(() => {
-    if (!open || !editor || scrollRequest === handledScroll.current) return;
+  useEffect(() => {
+    if (!open || !editor || scrollSignal === appliedSignal.current) return;
     const frame = window.requestAnimationFrame(() => {
-      handledScroll.current = scrollRequest;
-      if (!editor.isDestroyed) editor.view.dom.querySelector(".yf-find-active")?.scrollIntoView({ block: "center" });
+      appliedSignal.current = scrollSignal;
+      if (editor.isDestroyed) return;
+      editor.view.dom.querySelector(".yf-find-active")?.scrollIntoView({ block: "center" });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [open, editor, scrollRequest]);
+  }, [open, editor, scrollSignal]);
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (!open || !editor) return;
     return () => {
-      if (!editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(findHighlightKey, { matches: [], activeIndex: 0 }));
+      if (!editor.isDestroyed) dispatchHighlight(editor, [], 0);
     };
   }, [open, editor]);
 
-  const close = () => {
+  const dismiss = () => {
     onClose();
     editor?.commands.focus();
   };
 
-  const move = (step: 1 | -1) => {
-    if (matches.length === 0) return;
-    setActiveIndex((prev) => stepMatchIndex(prev, matches.length, step));
-    requestScroll();
+  const step = (direction: 1 | -1) => {
+    if (hits.length === 0) return;
+    setPosition((index) => stepMatchIndex(index, hits.length, direction));
+    setScrollSignal((value) => value + 1);
   };
 
-  const refocusLastInput = () => {
-    const target = lastFocusRef.current === "replace" ? replaceInputRef : findInputRef;
+  const refocusField = () => {
+    const target = focusedField.current === "replacement" ? replacementRef : needleRef;
     target.current?.focus();
   };
 
-  const replaceCurrent = () => {
-    if (!editor?.isEditable || matches.length === 0) return;
-    const index = clampMatchIndex(activeIndex, matches.length);
-    const match = matches[index];
-    editor.view.dispatch(closeHistory(editor.state.tr.insertText(replacement, match.from, match.to)));
+  const replaceCurrentMatch = () => {
+    if (!editor?.isEditable || hits.length === 0) return;
+    const match = hits[clampMatchIndex(position, hits.length)];
+    const change = closeHistory(editor.state.tr.insertText(replacementText, match.from, match.to));
+    editor.view.dispatch(change);
     revealProsePosition(editor.view, match.from);
-    replacedRef.current = true;
-    refocusLastInput();
+    hasReplaced.current = true;
+    refocusField();
   };
 
-  const replaceAll = () => {
-    if (!editor?.isEditable || matches.length === 0) return;
+  const replaceAllMatches = () => {
+    if (!editor?.isEditable || hits.length === 0) return;
     const transaction = editor.state.tr;
-    for (const match of sortMatchesForReplacement(matches)) {
-      transaction.insertText(replacement, match.from, match.to);
+    for (const match of sortMatchesForReplacement(hits)) {
+      transaction.insertText(replacementText, match.from, match.to);
     }
     editor.view.dispatch(closeHistory(transaction));
-    setActiveIndex(0);
-    replacedRef.current = true;
-    refocusLastInput();
+    setPosition(0);
+    hasReplaced.current = true;
+    refocusField();
   };
 
-  const undoReplacement = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (!editor?.isEditable || !replacedRef.current || !(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== "z") return false;
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.shiftKey) editor.commands.redo();
-    else editor.commands.undo();
+  const handleHistoryKey = (event: KeyboardEvent<HTMLInputElement>): boolean => {
+    if (!editor?.isEditable || !hasReplaced.current || !isUndoShortcut(event)) return false;
+    haltEvent(event, true);
+    if (event.shiftKey) {
+      editor.commands.redo();
+    } else {
+      editor.commands.undo();
+    }
     return true;
   };
 
-  const onFindKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleNeedleKey = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return;
-    if (undoReplacement(event)) return;
-    if (event.key === "Enter") {
-      event.preventDefault();
-      move(event.shiftKey ? -1 : 1);
-      return;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      close();
+    if (handleHistoryKey(event)) return;
+    switch (event.key) {
+      case "Enter":
+        haltEvent(event);
+        step(event.shiftKey ? -1 : 1);
+        break;
+      case "Escape":
+        haltEvent(event, true);
+        dismiss();
+        break;
+      default:
+        break;
     }
   };
 
-  const onReplaceKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleReplacementKey = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return;
-    if (undoReplacement(event)) return;
-    if (event.key === "Enter") {
-      event.preventDefault();
-      replaceCurrent();
-      return;
+    if (handleHistoryKey(event)) return;
+    switch (event.key) {
+      case "Enter":
+        haltEvent(event);
+        replaceCurrentMatch();
+        break;
+      case "Escape":
+        haltEvent(event, true);
+        dismiss();
+        break;
+      default:
+        break;
     }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-    }
+  };
+
+  const changeNeedle = (event: ChangeEvent<HTMLInputElement>) => {
+    hasReplaced.current = false;
+    setNeedle(event.target.value);
+  };
+
+  const changeReplacement = (event: ChangeEvent<HTMLInputElement>) => {
+    hasReplaced.current = false;
+    setReplacementText(event.target.value);
   };
 
   if (!open || !editor) return null;
-
-  const currentIndex = clampMatchIndex(activeIndex, matches.length);
-  const counter = matches.length === 0 ? "0 / 0" : `${currentIndex + 1} / ${matches.length}`;
+  const resolvedIndex = clampMatchIndex(position, hits.length);
+  const positionLabel = hits.length === 0 ? "0 / 0" : `${resolvedIndex + 1} / ${hits.length}`;
+  const noMatches = hits.length === 0;
+  const replaceDisabled = !editor.isEditable || noMatches;
+  const inputAttrs = {
+    autoComplete: "off",
+    spellCheck: false,
+    className: FIELD_SKIN,
+  };
+  const needleAttrs = {
+    ...inputAttrs,
+    ref: needleRef,
+    value: needle,
+    placeholder: tr("查找"),
+    "aria-label": tr("查找内容"),
+  };
+  const replacementAttrs = {
+    ...inputAttrs,
+    ref: replacementRef,
+    value: replacementText,
+    placeholder: tr("替换为"),
+    "aria-label": tr("替换内容"),
+  };
+  const navigationButtons = [
+    {
+      key: "previous",
+      tip: tr("上一个 (Shift+Enter)"),
+      label: tr("上一个"),
+      glyph: <ChevronUp className="size-3.5" />,
+      run: () => step(-1),
+    },
+    {
+      key: "next",
+      tip: tr("下一个 (Enter)"),
+      label: tr("下一个"),
+      glyph: <ChevronDown className="size-3.5" />,
+      run: () => step(1),
+    },
+    {
+      key: "close",
+      tip: tr("关闭查找替换 (Esc)"),
+      label: tr("关闭查找替换"),
+      glyph: <X className="size-3.5" />,
+      run: dismiss,
+    },
+  ];
 
   return (
     <div
@@ -215,96 +305,57 @@ export function FindReplaceBar({ editor, open, focusRequest = 0, onClose, classN
         className,
       )}
     >
-      <div className="flex items-center gap-1.5">
-        <Search className="size-3.5 shrink-0 text-ink-4" aria-hidden />
+      <div className={ROW_SKIN}>
+        <Search aria-hidden className="size-3.5 shrink-0 text-ink-4" />
         <input
-          ref={findInputRef}
-          value={query}
-          onChange={(event) => {
-            replacedRef.current = false;
-            setQuery(event.target.value);
-          }}
-          onKeyDown={onFindKeyDown}
+          {...needleAttrs}
+          onChange={changeNeedle}
+          onKeyDown={handleNeedleKey}
           onFocus={() => {
-            lastFocusRef.current = "find";
+            focusedField.current = "needle";
           }}
-          placeholder={tr("查找")}
-          aria-label={tr("查找内容")}
-          autoComplete="off"
-          spellCheck={false}
-          className={INPUT_CLASS}
         />
-        <span className="shrink-0 tabular-nums text-[11px] text-ink-4" aria-live="polite">
-          {counter}
+        <span aria-live="polite" className="shrink-0 tabular-nums text-[11px] text-ink-4">
+          {positionLabel}
         </span>
-        <Tooltip label={tr("上一个 (Shift+Enter)")}>
-          <IconButton
-            label={tr("上一个")}
-            size="sm"
-            disabled={matches.length === 0}
-            onClick={() => move(-1)}
-            className={DISABLED_CLASS}
-          >
-            <ChevronUp className="size-3.5" />
-          </IconButton>
-        </Tooltip>
-        <Tooltip label={tr("下一个 (Enter)")}>
-          <IconButton
-            label={tr("下一个")}
-            size="sm"
-            disabled={matches.length === 0}
-            onClick={() => move(1)}
-            className={DISABLED_CLASS}
-          >
-            <ChevronDown className="size-3.5" />
-          </IconButton>
-        </Tooltip>
-        <Tooltip label={tr("关闭查找替换 (Esc)")}>
-          <IconButton label={tr("关闭查找替换")} size="sm" onClick={close}>
-            <X className="size-3.5" />
-          </IconButton>
-        </Tooltip>
+        {navigationButtons.map((button) => {
+          const iconProps = {
+            size: "sm" as const,
+            disabled: button.key !== "close" && noMatches,
+            onClick: button.run,
+            className: DISABLED_SKIN,
+          };
+          return (
+            <Tooltip key={button.key} label={button.tip}>
+              <IconButton {...iconProps} label={button.label}>
+                {button.glyph}
+              </IconButton>
+            </Tooltip>
+          );
+        })}
       </div>
-
-      <div className="flex items-center gap-1.5">
-        <Replace className="size-3.5 shrink-0 text-ink-4" aria-hidden />
+      <div className={ROW_SKIN}>
+        <Replace aria-hidden className="size-3.5 shrink-0 text-ink-4" />
         <input
-          ref={replaceInputRef}
-          value={replacement}
-          onChange={(event) => {
-            replacedRef.current = false;
-            setReplacement(event.target.value);
-          }}
-          onKeyDown={onReplaceKeyDown}
+          {...replacementAttrs}
+          onChange={changeReplacement}
+          onKeyDown={handleReplacementKey}
           onFocus={() => {
-            lastFocusRef.current = "replace";
+            focusedField.current = "replacement";
           }}
-          placeholder={tr("替换为")}
-          aria-label={tr("替换内容")}
-          autoComplete="off"
-          spellCheck={false}
-          className={INPUT_CLASS}
         />
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={!editor.isEditable || matches.length === 0}
-          onClick={replaceCurrent}
-          title={tr("替换当前命中 (Enter)")}
-          className="h-7 shrink-0 px-2 text-[12px]"
-        >
-          {tr("替换")}
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={!editor.isEditable || matches.length === 0}
-          onClick={replaceAll}
-          title={tr("替换全部命中")}
-          className="h-7 shrink-0 px-2 text-[12px]"
-        >
-          {tr("全部替换")}
-        </Button>
+        <ReplaceActionButton
+          label={tr("替换")}
+          tip={tr("替换当前命中 (Enter)")}
+          disabled={replaceDisabled}
+          onPress={replaceCurrentMatch}
+        />
+        <ReplaceActionButton
+          label={tr("全部替换")}
+          tip={tr("替换全部命中")}
+          disabled={replaceDisabled}
+          onPress={replaceAllMatches}
+        />
       </div>
     </div>
   );

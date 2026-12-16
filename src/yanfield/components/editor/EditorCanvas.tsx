@@ -1,12 +1,23 @@
 "use client";
 
-import * as React from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
 import CharacterCount from "@tiptap/extension-character-count";
 import Highlight from "@tiptap/extension-highlight";
 import { MessagesSquare, Minimize2 } from "lucide-react";
+
 import { IconButton, Sheet, Skeleton, Tooltip } from "@/components/ui/kit";
 import { cn, countWords, formatDateTime, formatWords } from "@/lib/ui/cn";
 import { useT } from "@/lib/i18n";
@@ -28,217 +39,344 @@ import { InactiveSelection } from "@/lib/editor/inactive-selection";
 import { isHistoryTransaction } from "@tiptap/pm/history";
 import { FormatToolbar } from "./FormatToolbar";
 import { AgentReview } from "./AgentReview";
+import { EditorStatusBar } from "./EditorStatusBar";
 import type { AgentReviewFocus } from "@/lib/editor/agent-review";
 import type { AgentRun } from "@/lib/ai/agent/types";
-import { EditorStatusBar } from "./EditorStatusBar";
 
 export interface ChapterEditorPosition {
-  head: number;
-  scrollTop: number;
+  readonly head: number;
+  readonly scrollTop: number;
 }
 
-interface EditorCanvasProps {
-  novelId: string;
-  chapterId: string | null;
-  chapterPositions?: Map<string, ChapterEditorPosition>;
-  /** 初始正文 HTML（切章时同步进编辑器） */
-  initialContent: string;
-  title: string;
-  status: ChapterStatus;
-  wordCount: number;
-  saveState: SaveState;
-  lastSavedAt: string | null;
-  updatedAt: string | null;
-  immersive: boolean;
-  /** 正文字号 / 行高 / 首行缩进（来自 AppSettings） */
-  fontSize: number;
-  lineHeight: number;
-  firstLineIndent: boolean;
-  /** 排版：字重 / 字距(em) / 段间距(px) */
-  fontWeight: number;
-  letterSpacing: number;
-  paragraphSpacing: number;
-  /** 页面内边距（px）与最大阅读宽度（0 = 自适应） */
-  pagePaddingX: number;
-  pagePaddingY: number;
-  maxContentWidth: number;
-  /** 是否显示底部字数 / 保存状态条 */
-  showStatusBar: boolean;
-  /** 是否显示正文内的 AI 提示标注（预留） */
-  showInlineHints: boolean;
-  onTitleChange: (title: string) => void;
-  onContentChange: (html: string, wordCount: number) => void;
-  onStatusChange: (status: ChapterStatus) => void;
-  onEditorReady: (editor: Editor | null, chapterId: string | null) => void;
-  onSelectionChange: (selection: SelectionInfo) => void;
-  onAskAi: () => void;
-  onExitImmersive: () => void;
-  onSave: () => void;
-  /** 正文顶部的 AI 快捷任务条插槽（由上层注入，保持本组件与 AI 解耦） */
-  aiBar?: React.ReactNode;
-  review?: {run:AgentRun;changeId:string;focus?:AgentReviewFocus}|null;
-  onCloseReview?:()=>void;
-  /** 窄屏抽屉/弹层打开时隐藏选区工具条 */
-  selectionToolbarHidden?: boolean;
-  /** 热梗模块开启时才响应 `/梗`。 */
-  memeEnabled?: boolean;
-  /** 记忆引擎实体 Hover 字典（受 showInlineHints 开关控制） */
-  entityHoverMap?: Record<string, EntityHoverEntry>;
+type MemeTriggerState = (MemeTriggerMatch & {
+  from: number;
+  to: number;
+  anchor: { left: number; top: number; right: number; bottom: number };
+}) | null;
+
+interface CanvasProps {
+  readonly novelId: string;
+  readonly chapterId: string | null;
+  readonly chapterPositions?: Map<string, ChapterEditorPosition>;
+  readonly initialContent: string;
+  readonly title: string;
+  readonly status: ChapterStatus;
+  readonly wordCount: number;
+  readonly saveState: SaveState;
+  readonly lastSavedAt: string | null;
+  readonly updatedAt: string | null;
+  readonly immersive: boolean;
+  readonly fontSize: number;
+  readonly lineHeight: number;
+  readonly firstLineIndent: boolean;
+  readonly fontWeight: number;
+  readonly letterSpacing: number;
+  readonly paragraphSpacing: number;
+  readonly pagePaddingX: number;
+  readonly pagePaddingY: number;
+  readonly maxContentWidth: number;
+  readonly showStatusBar: boolean;
+  readonly showInlineHints: boolean;
+  readonly onTitleChange: (title: string) => void;
+  readonly onContentChange: (html: string, wordCount: number) => void;
+  readonly onStatusChange: (status: ChapterStatus) => void;
+  readonly onEditorReady: (editor: Editor | null, chapterId: string | null) => void;
+  readonly onSelectionChange: (selection: SelectionInfo) => void;
+  readonly onAskAi: () => void;
+  readonly onExitImmersive: () => void;
+  readonly onSave: () => void;
+  readonly aiBar?: ReactNode;
+  readonly review?: { run: AgentRun; changeId: string; focus?: AgentReviewFocus } | null;
+  readonly onCloseReview?: () => void;
+  readonly selectionToolbarHidden?: boolean;
+  readonly memeEnabled?: boolean;
+  readonly entityHoverMap?: Record<string, EntityHoverEntry>;
 }
 
-const EMPTY_SELECTION: SelectionInfo = { text: "", from: 0, to: 0, empty: true };
-const EMPTY_HOVER_MAP: Record<string, EntityHoverEntry> = {};
+type TranslateFn = ReturnType<typeof useT>;
 
-/** 读取编辑器当前选区（纯文本） */
-function readSelection(editor: Editor): SelectionInfo {
-  const { from, to, empty } = editor.state.selection;
-  const text = empty ? "" : editor.state.doc.textBetween(from, to, "\n");
-  return { text, from, to, empty };
-}
+const BLANK_INFO: SelectionInfo = { text: "", from: 0, to: 0, empty: true };
+const NO_ENTITIES: Record<string, EntityHoverEntry> = {};
+const TYPEWRITER_POSITION_RATIO = 0.38;
+const STORE_KEY_TYPEWRITER = "yanfield:editor:typewriter";
+const STORE_KEY_FOCUS_PARAGRAPH = "yanfield:editor:focus-paragraph";
 
-/** 打字机滚动：把光标放到滚动容器可见高度的约 38% 处 */
-const TYPEWRITER_TARGET_RATIO = 0.38;
-
-/**
- * 专注段落的样式：globals.css 不在本次改动范围，所以随组件内联注入。
- * 只作用在 .prose-paper 的直接子块上：当前块保留完整对比度，其余块整体淡化。
- */
-const FOCUS_PARAGRAPH_CSS = `
+const FOCUS_MODE_STYLE = `
 .prose-paper[data-focus-paragraph="on"] > :is(p, h1, h2, h3, blockquote, ul, ol, pre, hr) {
-  opacity: 0.4;
-  transition: opacity 180ms ease;
+  transition: opacity 180ms ease 0s;
+  opacity: .4;
 }
 .prose-paper[data-focus-paragraph="on"] > .is-focus-block {
-  opacity: 1;
+  opacity: 1.0;
 }
 .yf-entity-hint {
-  border-bottom: 1px dashed color-mix(in srgb, var(--color-accent) 45%, transparent);
-  background: color-mix(in srgb, var(--color-accent) 6%, transparent);
-  border-radius: 2px;
   cursor: help;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-accent) 6%, transparent);
+  border-bottom: 1px dashed color-mix(in srgb, var(--color-accent) 45%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
   .prose-paper[data-focus-paragraph="on"] > :is(p, h1, h2, h3, blockquote, ul, ol, pre, hr) {
-    transition: none;
+    transition-duration: 0s;
   }
 }
 `;
 
-/** 统计非空文本块（段落）数量 */
-function countParagraphs(doc: {
-  descendants(callback: (node: { isTextblock: boolean; textContent: string }) => void): void;
-}): number {
-  let count = 0;
-  doc.descendants((node) => {
-    if (node.isTextblock && node.textContent.trim().length > 0) count += 1;
-  });
-  return count;
+/** 扩展装配工厂：正文节点、占位提示、高亮与选区装饰一次性组装。 */
+export function createCanvasExtensions(tr: TranslateFn) {
+  return [
+    StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
+    Placeholder.configure({
+      placeholder: tr("在这里落笔……写成段落，别写成 PPT。"),
+    }),
+    Highlight.configure({ multicolor: false }),
+    FindHighlight,
+    EntityHoverHighlight,
+    InactiveSelection,
+    CharacterCount,
+  ];
 }
 
-/** 取光标所在「顶层块」的 DOM（段落 / 标题 / 引用 / 列表），供专注段落加 is-focus-block */
-function findFocusBlockDom(editor: Editor): HTMLElement | null {
-  const { $from } = editor.state.selection;
-  if ($from.depth < 1) return null;
-  const dom = editor.view.nodeDOM($from.before(1));
-  return dom instanceof HTMLElement ? dom : null;
+function readEditorSelection(editor: Editor): SelectionInfo {
+  const range = editor.state.selection;
+  const excerpt = range.empty ? "" : editor.state.doc.textBetween(range.from, range.to, "\n");
+  return { text: excerpt, from: range.from, to: range.to, empty: range.empty };
+}
+
+function countFilledBlocks(doc: {
+  descendants(visit: (node: { isTextblock: boolean; textContent: string }) => void): void;
+}): number {
+  let blocks = 0;
+  doc.descendants((node) => {
+    if (node.isTextblock && node.textContent.trim().length > 0) blocks += 1;
+  });
+  return blocks;
+}
+
+function locateFocusBlock(editor: Editor): HTMLElement | null {
+  const selectionStart = editor.state.selection.$from;
+  if (selectionStart.depth < 1) return null;
+  const node = editor.view.nodeDOM(selectionStart.before(1));
+  return node instanceof HTMLElement ? node : null;
+}
+
+function detectMemeTrigger(instance: Editor): MemeTriggerState {
+  const cursor = instance.state.selection.from;
+  const preceding = instance.state.doc.textBetween(Math.max(0, cursor - 40), cursor, "\n", " ");
+  const matched = shouldOpenMemePicker(preceding, instance.view.composing);
+  if (!matched) return null;
+  const triggerStart = cursor - (preceding.length - matched.start);
+  try {
+    const box = instance.view.coordsAtPos(triggerStart);
+    return {
+      ...matched,
+      from: triggerStart,
+      to: cursor,
+      anchor: { left: box.left, top: box.top, right: box.right, bottom: box.bottom },
+    };
+  } catch {
+    return null;
+  }
+}
+
+function blockKeyboardEvent(event: KeyboardEvent): void {
+  event.preventDefault();
+  event.stopPropagation();
+}
+
+function InlineDot() {
+  return <span aria-hidden className="size-1 rounded-full bg-line" />;
+}
+
+function FloatingIconAction({
+  caption,
+  tip,
+  onClick,
+  className,
+  children,
+}: {
+  caption: string;
+  tip: string;
+  onClick: () => void;
+  className: string;
+  children: ReactNode;
+}) {
+  return (
+    <Tooltip label={tip} side="left">
+      <IconButton label={caption} onClick={onClick} className={className}>
+        {children}
+      </IconButton>
+    </Tooltip>
+  );
+}
+
+function useChapterBookmark(
+  editor: Editor | null,
+  chapterId: string | null,
+  chapterPositions: Map<string, ChapterEditorPosition> | undefined,
+  scrollRef: RefObject<HTMLDivElement | null>,
+  latestProps: RefObject<CanvasProps>,
+  applySelection: (selection: SelectionInfo) => void,
+): void {
+  // EditorWorkbench mounts a fresh editor per chapter so history cannot cross chapters.
+  useLayoutEffect(() => {
+    if (!editor || !chapterId) return;
+    const scroller = scrollRef.current;
+    const stored = chapterPositions?.get(chapterId);
+    if (stored) {
+      editor.commands.setTextSelection(Math.min(stored.head, editor.state.doc.content.size));
+      if (scroller) scroller.scrollTop = stored.scrollTop;
+    }
+    applySelection(BLANK_INFO);
+    latestProps.current.onSelectionChange(BLANK_INFO);
+    emitSelection({ ...BLANK_INFO, chapterId });
+    return () => {
+      if (editor.isDestroyed || !scroller) return;
+      chapterPositions?.set(chapterId, {
+        head: editor.state.selection.head,
+        scrollTop: scroller.scrollTop,
+      });
+    };
+  }, [editor, chapterId, chapterPositions, scrollRef, latestProps, applySelection]);
+}
+
+function useParagraphCounter(editor: Editor | null, chapterId: string | null): number {
+  const [filledBlocks, setFilledBlocks] = useState(0);
+
+  // 段落数：随正文更新刷新；切章时 setContent 不派发 update，所以依赖 chapterId 兜底重算
+  useEffect(() => {
+    if (!editor) {
+      setFilledBlocks(0);
+      return;
+    }
+    const recount = () => setFilledBlocks(countFilledBlocks(editor.state.doc));
+    recount();
+    editor.on("update", recount);
+    return () => {
+      editor.off("update", recount);
+    };
+  }, [editor, chapterId]);
+
+  return filledBlocks;
+}
+
+function useFocusParagraphMode(
+  editor: Editor | null,
+  scrollRef: RefObject<HTMLDivElement | null>,
+  typewriter: boolean,
+  focusParagraph: boolean,
+): void {
+  // 专注段落 / 打字机滚动：关闭时不干预滚动，并在切换、卸载时清理干净
+  useEffect(() => {
+    if (!editor) return;
+    const root = editor.view.dom as HTMLElement;
+    const clearMarks = () => {
+      root.querySelectorAll(".is-focus-block").forEach((element) => {
+        element.classList.remove("is-focus-block");
+      });
+      root.removeAttribute("data-focus-paragraph");
+    };
+    const syncMarks = () => {
+      if (!focusParagraph) {
+        clearMarks();
+        return;
+      }
+      root.setAttribute("data-focus-paragraph", "on");
+      const currentBlock = locateFocusBlock(editor);
+      root.querySelectorAll(".is-focus-block").forEach((element) => {
+        if (element !== currentBlock) element.classList.remove("is-focus-block");
+      });
+      currentBlock?.classList.add("is-focus-block");
+    };
+    const trackCaret = () => {
+      const container = scrollRef.current;
+      if (!container) return;
+      try {
+        const caretBox = editor.view.coordsAtPos(editor.state.selection.head);
+        const viewportBox = container.getBoundingClientRect();
+        const offset = caretBox.top - viewportBox.top - viewportBox.height * TYPEWRITER_POSITION_RATIO;
+        if (Math.abs(offset) < 24) return;
+        const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        container.scrollTo({
+          top: container.scrollTop + offset,
+          behavior: reduceMotion ? "auto" : "smooth",
+        });
+      } catch {
+        /* coordsAtPos 极端位置忽略 */
+      }
+    };
+    const onSelectionUpdate = () => {
+      syncMarks();
+      if (typewriter) trackCaret();
+    };
+    syncMarks();
+    if (typewriter) trackCaret();
+    editor.on("selectionUpdate", onSelectionUpdate);
+    return () => {
+      editor.off("selectionUpdate", onSelectionUpdate);
+      clearMarks();
+    };
+  }, [editor, scrollRef, typewriter, focusParagraph]);
+}
+
+function useFindShortcut(
+  editor: Editor | null,
+  findOpen: boolean,
+  setFindOpen: (open: boolean) => void,
+  requestFocus: () => void,
+): void {
+  // Ctrl/⌘+F 打开查找替换、Esc 关闭（捕获阶段抢在沉浸 Esc 之前处理）
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const withModifier = (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey;
+      if (withModifier && event.key.toLowerCase() === "f") {
+        blockKeyboardEvent(event);
+        setFindOpen(true);
+        requestFocus();
+        return;
+      }
+      if (event.isComposing) return;
+      if (findOpen && event.key === "Escape") {
+        blockKeyboardEvent(event);
+        setFindOpen(false);
+        editor?.commands.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [editor, findOpen, setFindOpen, requestFocus]);
 }
 
 /**
- * 中栏正文：
- * - 章节标题输入框（衬线大号、无边框）
- * - Tiptap 3 正文，居中阅读宽度，自动保存由外部 hook 驱动
- * - 底部状态条（字数 / 保存状态 / 更新时间）
- * - 选区浮动工具条 + 选区广播给 AI 面板
+ * 中栏正文：章节标题输入框 + Tiptap 正文 + 底部状态条 + 选区工具条 / 实体悬停卡 / 梗选择器 / 查找替换。
  */
-export function EditorCanvas(props: EditorCanvasProps) {
-  const {
-    novelId,
-    chapterId,
-    chapterPositions,
-    initialContent,
-    title,
-    status,
-    wordCount,
-    saveState,
-    lastSavedAt,
-    updatedAt,
-    immersive,
-    fontSize,
-    lineHeight,
-    firstLineIndent,
-    fontWeight,
-    letterSpacing,
-    paragraphSpacing,
-    pagePaddingX,
-    pagePaddingY,
-    maxContentWidth,
-    showStatusBar,
-    showInlineHints,
-    onTitleChange,
-    onContentChange,
-    onStatusChange,
-    onEditorReady,
-    onSelectionChange,
-    onAskAi,
-    onExitImmersive,
-    onSave,
-    aiBar,
-    review,
-    onCloseReview,
-    selectionToolbarHidden,
-    memeEnabled,
-    entityHoverMap = EMPTY_HOVER_MAP,
-  } = props;
-
+export function EditorCanvas(props: CanvasProps) {
   const tr = useT();
-
-  const pendingReview = Boolean(review?.run.changes.some(c => c.id === review.changeId && c.state === "pending"));
-
-  // 最新 props 放 ref，供编辑器事件回调读取，避免 useEditor 闭包过期
-  const handlersRef = React.useRef(props);
-  React.useEffect(() => {
-    handlersRef.current = props;
+  const latestProps = useRef(props);
+  useEffect(() => {
+    latestProps.current = props;
   });
 
-  const [selection, setSelection] = React.useState<SelectionInfo>(EMPTY_SELECTION);
-  const selectionSetterRef = React.useRef(setSelection);
-  selectionSetterRef.current = setSelection;
-  const [memeTrigger, setMemeTriggerState] = React.useState<(MemeTriggerMatch & { from: number; to: number; anchor: { left: number; top: number; right: number; bottom: number } }) | null>(null);
-  const memeTriggerRef = React.useRef<typeof memeTrigger>(null);
-  const setMemeTrigger = React.useCallback((next: typeof memeTrigger) => {
+  const [selection, setSelection] = useState<SelectionInfo>(BLANK_INFO);
+  const [memeTrigger, setMemeTriggerState] = useState<MemeTriggerState>(null);
+  const memeTriggerRef = useRef<MemeTriggerState>(null);
+  const assignMemeTrigger = useCallback((next: MemeTriggerState) => {
     memeTriggerRef.current = next;
     setMemeTriggerState(next);
   }, []);
 
-  /** 正文滚动容器：打字机滚动需要它来算可视区 */
-  const scrollRef = React.useRef<HTMLDivElement | null>(null);
-  const [paragraphCount, setParagraphCount] = React.useState(0);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findRequest, setFindRequest] = useState(0);
+  const requestFindFocus = useCallback(() => setFindRequest((value) => value + 1), []);
+  const [typewriter, setTypewriter] = useLocalStorageState<boolean>(STORE_KEY_TYPEWRITER, false);
+  const [focusParagraph, setFocusParagraph] = useLocalStorageState<boolean>(STORE_KEY_FOCUS_PARAGRAPH, false);
 
-  /** 查找替换浮条 */
-  const [findOpen, setFindOpen] = React.useState(false);
-  const [findRequest, setFindRequest] = React.useState(0);
-
-  /** 写作辅助开关：默认关闭，localStorage 记忆（刷新后保持） */
-  const [typewriter, setTypewriter] = useLocalStorageState<boolean>("yanfield:editor:typewriter", false);
-  const [focusParagraph, setFocusParagraph] = useLocalStorageState<boolean>("yanfield:editor:focus-paragraph", false);
-
-  const extensions = React.useMemo(
-    () => [
-      StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
-      Placeholder.configure({ placeholder: tr("在这里落笔……写成段落，别写成 PPT。") }),
-      Highlight.configure({ multicolor: false }),
-      FindHighlight,
-      EntityHoverHighlight,
-      InactiveSelection,
-      CharacterCount,
-    ],
-    [tr],
-  );
-
+  const extensions = useMemo(() => createCanvasExtensions(tr), [tr]);
   const editor = useEditor({
     immediatelyRender: false,
     extensions,
-    content: initialContent || "<p></p>",
+    content: props.initialContent || "<p></p>",
     editorProps: {
       attributes: {
         class: "prose-paper min-h-[56vh] max-w-none outline-none",
@@ -248,52 +386,34 @@ export function EditorCanvas(props: EditorCanvasProps) {
     },
     onUpdate: ({ editor: instance }) => {
       const html = instance.getHTML();
-      handlersRef.current.onContentChange(html, countWords(html));
-      if (!handlersRef.current.memeEnabled) {
-        setMemeTrigger(null);
+      latestProps.current.onContentChange(html, countWords(html));
+      if (!latestProps.current.memeEnabled) {
+        assignMemeTrigger(null);
         return;
       }
-      const from = instance.state.selection.from;
-      const textBefore = instance.state.doc.textBetween(Math.max(0, from - 40), from, "\n", " ");
-      const match = shouldOpenMemePicker(textBefore, instance.view.composing);
-      if (!match) {
-        setMemeTrigger(null);
-        return;
-      }
-      const start = from - (textBefore.length - match.start);
-      try {
-        const coords = instance.view.coordsAtPos(start);
-        setMemeTrigger({
-          ...match,
-          from: start,
-          to: from,
-          anchor: { left: coords.left, top: coords.top, right: coords.right, bottom: coords.bottom },
-        });
-      } catch {
-        setMemeTrigger(null);
-      }
+      assignMemeTrigger(detectMemeTrigger(instance));
     },
     onTransaction: ({ editor: instance, transaction }) => {
       if (!isHistoryTransaction(transaction)) return;
-      const position = transaction.before.content.findDiffStart(transaction.doc.content);
-      if (position === null) return;
+      const diffPosition = transaction.before.content.findDiffStart(transaction.doc.content);
+      if (diffPosition === null) return;
       window.requestAnimationFrame(() => {
         if (!instance.isDestroyed && instance.state.doc === transaction.doc) {
-          revealProsePosition(instance.view, position);
+          revealProsePosition(instance.view, diffPosition);
         }
       });
     },
     onSelectionUpdate: ({ editor: instance }) => {
-      const info = readSelection(instance);
-      selectionSetterRef.current(info);
-      handlersRef.current.onSelectionChange(info);
-      emitSelection({ ...info, chapterId: handlersRef.current.chapterId });
-      const trigger = memeTriggerRef.current;
-      if (trigger && instance.state.selection.from !== trigger.to) {
+      const info = readEditorSelection(instance);
+      setSelection(info);
+      latestProps.current.onSelectionChange(info);
+      emitSelection({ ...info, chapterId: latestProps.current.chapterId });
+      const pendingTrigger = memeTriggerRef.current;
+      if (pendingTrigger && instance.state.selection.from !== pendingTrigger.to) {
         memeTriggerRef.current = null;
         setMemeTriggerState(null);
         try {
-          instance.chain().focus().deleteRange({ from: trigger.from, to: trigger.to }).run();
+          instance.chain().focus().deleteRange({ from: pendingTrigger.from, to: pendingTrigger.to }).run();
         } catch {
           /* 文档已变化 */
         }
@@ -302,252 +422,174 @@ export function EditorCanvas(props: EditorCanvasProps) {
   });
 
   // 把编辑器实例交给上层（用于构造 EditorBridge）
-  React.useEffect(() => {
-    handlersRef.current.onEditorReady(editor ?? null, chapterId);
+  useEffect(() => {
+    latestProps.current.onEditorReady(editor ?? null, props.chapterId);
     return () => {
-      handlersRef.current.onEditorReady(null, chapterId);
+      latestProps.current.onEditorReady(null, props.chapterId);
     };
-  }, [editor, chapterId]);
+  }, [editor, props.chapterId]);
 
-  // EditorWorkbench mounts a fresh editor per chapter so history cannot cross chapters.
-  React.useLayoutEffect(() => {
-    if (!editor || !chapterId) return;
-    const scroller = scrollRef.current;
-    const saved = chapterPositions?.get(chapterId);
-    if (saved) {
-      editor.commands.setTextSelection(Math.min(saved.head, editor.state.doc.content.size));
-      if (scroller) scroller.scrollTop = saved.scrollTop;
-    }
-    selectionSetterRef.current(EMPTY_SELECTION);
-    handlersRef.current.onSelectionChange(EMPTY_SELECTION);
-    emitSelection({ ...EMPTY_SELECTION, chapterId });
-    return () => {
-      if (editor.isDestroyed || !scroller) return;
-      chapterPositions?.set(chapterId, { head: editor.state.selection.head, scrollTop: scroller.scrollTop });
-    };
-  }, [editor, chapterId, chapterPositions]);
+  useChapterBookmark(editor, props.chapterId, props.chapterPositions, scrollRef, latestProps, setSelection);
+  const paragraphCount = useParagraphCounter(editor, props.chapterId);
+  useFocusParagraphMode(editor, scrollRef, typewriter, focusParagraph);
+  useFindShortcut(editor, findOpen, setFindOpen, requestFindFocus);
 
-  // 段落数：随正文更新刷新；切章时 setContent 不派发 update，所以依赖 chapterId 兜底重算
-  React.useEffect(() => {
-    if (!editor) {
-      setParagraphCount(0);
-      return;
-    }
-    const recount = () => setParagraphCount(countParagraphs(editor.state.doc));
-    recount();
-    editor.on("update", recount);
-    return () => {
-      editor.off("update", recount);
-    };
-  }, [editor, chapterId]);
-
-  // 专注段落 / 打字机滚动：关闭时不干预滚动，并在切换、卸载时清理干净
-  React.useEffect(() => {
-    if (!editor) return;
-    const root = editor.view.dom as HTMLElement;
-
-    const clearFocusBlock = () => {
-      root.querySelectorAll(".is-focus-block").forEach((node) => node.classList.remove("is-focus-block"));
-      root.removeAttribute("data-focus-paragraph");
-    };
-
-    const syncFocusBlock = () => {
-      if (!focusParagraph) {
-        clearFocusBlock();
-        return;
-      }
-      root.setAttribute("data-focus-paragraph", "on");
-      const block = findFocusBlockDom(editor);
-      root.querySelectorAll(".is-focus-block").forEach((node) => {
-        if (node !== block) node.classList.remove("is-focus-block");
-      });
-      block?.classList.add("is-focus-block");
-    };
-
-    const scrollCaretToViewport = () => {
-      const container = scrollRef.current;
-      if (!container) return;
-      try {
-        const caret = editor.view.coordsAtPos(editor.state.selection.head);
-        const rect = container.getBoundingClientRect();
-        const caretOffset = caret.top - rect.top;
-        const targetOffset = rect.height * TYPEWRITER_TARGET_RATIO;
-        const delta = caretOffset - targetOffset;
-        if (Math.abs(delta) < 24) return;
-        const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        container.scrollTo({ top: container.scrollTop + delta, behavior: reduceMotion ? "auto" : "smooth" });
-      } catch {
-        /* coordsAtPos 在极端光标位置可能抛错，忽略即可，不影响写作 */
-      }
-    };
-
-    const handleSelectionUpdate = () => {
-      syncFocusBlock();
-      if (typewriter) scrollCaretToViewport();
-    };
-
-    syncFocusBlock();
-    if (typewriter) scrollCaretToViewport();
-    editor.on("selectionUpdate", handleSelectionUpdate);
-    return () => {
-      editor.off("selectionUpdate", handleSelectionUpdate);
-      clearFocusBlock();
-    };
-  }, [editor, typewriter, focusParagraph]);
-
-  // Ctrl/⌘+F 打开查找替换、Esc 关闭。
-  // useHotkeys 会过滤输入控件内的按键，查找是全局能力，所以在捕获阶段单独监听，
-  // 并 stopPropagation 抢在 Workbench 的 Esc（退出沉浸）等快捷键之前处理。
-  React.useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "f") {
-        event.preventDefault();
-        event.stopPropagation();
-        setFindOpen(true);
-        setFindRequest((value) => value + 1);
-        return;
-      }
-      if (event.isComposing) return;
-      if (findOpen && event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setFindOpen(false);
-        editor?.commands.focus();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [findOpen, editor]);
-
-  // 排版设置全部走 CSS 变量 + 内联样式：设置页改动即时生效，无需重挂编辑器
+  const latestFontSize = props.fontSize;
   const styleVars = {
-    "--prose-size": `${fontSize}px`,
-    "--prose-leading": String(lineHeight),
-    "--prose-indent": firstLineIndent ? "2em" : "0",
-    "--prose-weight": String(fontWeight),
-    "--prose-tracking": `${letterSpacing}em`,
-    "--prose-para-gap": `${paragraphSpacing}px`,
-  } as React.CSSProperties;
-
-  // 阅读宽度 0 = 自适应：不写 maxWidth，让正文铺满可用宽度（仍保留内边距）
-  // 页边距来自设置，但以容器宽度的 10% 为上限：窄屏（如 1024 三栏展开）时
-  // 不会被 64px 的固定边距挤成一条缝，宽屏仍按设置值渲染
-  const horizontalPadding = `max(16px, min(${pagePaddingX}px, 10%))`;
-  const pageStyle: React.CSSProperties = {
-    maxWidth: maxContentWidth > 0 ? `${maxContentWidth}px` : undefined,
+    "--prose-size": `${latestFontSize}px`,
+    "--prose-leading": String(props.lineHeight),
+    "--prose-indent": props.firstLineIndent ? "2em" : "0",
+    "--prose-weight": String(props.fontWeight),
+    "--prose-tracking": `${props.letterSpacing}em`,
+    "--prose-para-gap": `${props.paragraphSpacing}px`,
+  } as CSSProperties;
+  const horizontalPadding = `max(16px, min(${props.pagePaddingX}px, 10%))`;
+  const pageStyle: CSSProperties = {
+    maxWidth: props.maxContentWidth > 0 ? `${props.maxContentWidth}px` : undefined,
     paddingLeft: horizontalPadding,
     paddingRight: horizontalPadding,
-    paddingTop: pagePaddingY,
+    paddingTop: props.pagePaddingY,
   };
 
-  const closeMemePicker = React.useCallback(() => {
-    const trigger = memeTriggerRef.current;
+  const closeMemePicker = useCallback(() => {
+    const pendingTrigger = memeTriggerRef.current;
     memeTriggerRef.current = null;
     setMemeTriggerState(null);
-    if (!trigger || !editor || editor.isDestroyed) return;
+    if (!pendingTrigger || !editor || editor.isDestroyed) return;
     try {
-      editor.chain().focus().deleteRange({ from: trigger.from, to: trigger.to }).run();
+      editor.chain().focus().deleteRange({ from: pendingTrigger.from, to: pendingTrigger.to }).run();
     } catch {
       /* 文档已变化 */
     }
   }, [editor]);
 
-  const entityDict = React.useMemo(
-    () =>
-      Object.values(entityHoverMap).map((e) => ({
-        id: e.id,
-        name: e.name,
-        aliases: e.aliases,
-      })),
+  const entityHoverMap = props.entityHoverMap ?? NO_ENTITIES;
+  const entityDict = useMemo(
+    () => Object.values(entityHoverMap).map((entry) => ({
+      id: entry.id,
+      name: entry.name,
+      aliases: entry.aliases,
+    })),
     [entityHoverMap],
   );
-
-  React.useEffect(() => {
+  useEffect(() => {
     if (!editor || editor.isDestroyed) return;
     editor.view.dispatch(
       editor.state.tr.setMeta(entityHoverKey, {
-        enabled: showInlineHints,
+        enabled: props.showInlineHints,
         entities: entityDict,
       } satisfies EntityHoverMeta),
     );
-  }, [editor, showInlineHints, entityDict]);
+  }, [editor, props.showInlineHints, entityDict]);
+
+  const { review, chapterId, novelId, immersive, saveState, lastSavedAt, updatedAt, title, status, wordCount } = props;
+  const pendingReview = Boolean(review?.run.changes.some((change) => change.id === review.changeId && change.state === "pending"));
+  const wordsLabel = tr("{words} 字", { words: formatWords(wordCount) });
+  const closeReview = props.onCloseReview || (() => {});
+  const reviewNode = review ? (
+    <AgentReview
+      key={`${review.run.id}:${review.changeId}`}
+      initial={review.run}
+      changeId={review.changeId}
+      focus={review.focus}
+      onClose={closeReview}
+    />
+  ) : null;
+  const findPlacement = immersive ? "bottom-14" : props.showStatusBar ? "bottom-12" : "bottom-3";
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col bg-paper" style={styleVars}>
-      {/* 专注段落样式内联注入：globals.css 不在本次改动范围 */}
-      <style>{FOCUS_PARAGRAPH_CSS}</style>
+    <div style={styleVars} className="bg-paper relative h-full min-h-0 flex-col flex">
+      {/* 专注段落样式：随组件内联注入 */}
+      <style>{FOCUS_MODE_STYLE}</style>
       {findOpen ? (
         <FindReplaceBar
           editor={editor}
           open
           focusRequest={findRequest}
           onClose={() => setFindOpen(false)}
-          className={immersive ? "bottom-14" : showStatusBar ? "bottom-12" : "bottom-3"}
+          className={findPlacement}
         />
       ) : null}
       {immersive ? (
-        <div className="absolute right-3 top-3 z-20 flex items-center gap-2">
-          <SaveButton onSave={onSave} saving={saveState === "saving"} />
-          <Tooltip label={tr("打开 AI 助手（Alt+J）")} side="left">
-            <IconButton label={tr("打开 AI 助手")} onClick={onAskAi} className="border-line bg-surface/90 text-accent shadow-xs backdrop-blur hover:bg-surface">
-              <MessagesSquare className="size-4" />
-            </IconButton>
-          </Tooltip>
-          <Tooltip label={tr("退出沉浸")} side="left">
-            <IconButton
-              label={tr("退出沉浸")}
-              onClick={onExitImmersive}
-              className="border-line bg-surface/90 text-ink shadow-xs backdrop-blur hover:bg-surface"
-            >
-              <Minimize2 className="size-4" />
-            </IconButton>
-          </Tooltip>
+        <div className="items-center gap-2 absolute right-3 top-3 z-20 flex">
+          <SaveButton saving={saveState === "saving"} onSave={props.onSave} />
+          <FloatingIconAction
+            caption={tr("打开 AI 助手")}
+            tip={tr("打开 AI 助手（Alt+J）")}
+            onClick={props.onAskAi}
+            className="border-line bg-surface/90 text-accent shadow-xs backdrop-blur hover:bg-surface"
+          >
+            <MessagesSquare className="size-4" />
+          </FloatingIconAction>
+          <FloatingIconAction
+            caption={tr("退出沉浸")}
+            tip={tr("退出沉浸")}
+            onClick={props.onExitImmersive}
+            className="border-line bg-surface/90 text-ink shadow-xs backdrop-blur hover:bg-surface"
+          >
+            <Minimize2 className="size-4" />
+          </FloatingIconAction>
         </div>
       ) : null}
-      <div ref={scrollRef} data-prose-scroll className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+      <div ref={scrollRef} data-prose-scroll className="overflow-y-auto scroll-thin min-h-0 flex-1">
         <div
           className="yf-editor-page mx-auto w-full pb-24 sm:pb-32"
           style={pageStyle}
-          data-inline-hints={showInlineHints ? "on" : "off"}
+          data-inline-hints={props.showInlineHints ? "on" : "off"}
         >
           <input
             value={title}
             disabled={pendingReview}
-            onChange={(event) => onTitleChange(event.target.value)}
+            onChange={(event) => props.onTitleChange(event.target.value)}
             placeholder={tr("未命名章节")}
             aria-label={tr("章节标题")}
             className={cn(
-              "w-full border-0 bg-transparent font-serif text-[26px] font-semibold leading-tight tracking-wide text-ink sm:text-[30px]",
-              "outline-none placeholder:text-ink-4",
+              "w-full border-0 bg-transparent font-serif text-[26px] font-semibold leading-tight tracking-wide text-ink sm:text-[30px] outline-none placeholder:text-ink-4",
               immersive && "text-center",
             )}
           />
-
           {immersive ? (
-            <div className="mb-8 mt-3 flex items-center justify-center gap-3 text-[11.5px] text-ink-4">
-              <span className="tabular-nums">{tr("{words} 字", { words: formatWords(wordCount) })}</span>
-              <span className="size-1 rounded-full bg-line" aria-hidden />
-              <SaveIndicator state={saveState} lastSavedAt={lastSavedAt} showIdle={false} />
+            <div className="text-[11.5px] text-ink-4 mb-8 mt-3 flex items-center justify-center gap-3">
+              <span className="tabular-nums">{wordsLabel}</span>
+              <InlineDot />
+              <SaveIndicator showIdle={false} lastSavedAt={lastSavedAt} state={saveState} />
             </div>
           ) : (
             <div className="mb-4 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-line/70 pb-2 sm:mb-7 sm:mt-3 sm:gap-y-2 sm:pb-3">
-              <StatusMenu status={status} onChange={onStatusChange} />
-              <span className="text-[11.5px] tabular-nums text-ink-4">{tr("{words} 字", { words: formatWords(wordCount) })}</span>
-              {updatedAt ? (
-                <span className="text-[11.5px] text-ink-4">{tr("更新于 {date}", { date: formatDateTime(updatedAt) })}</span>
-              ) : null}
+              <StatusMenu onChange={props.onStatusChange} status={status} />
+              <span className="text-[11.5px] tabular-nums text-ink-4">{wordsLabel}</span>
+              {updatedAt && (
+                <span className="text-[11.5px] text-ink-4">
+                  {tr("更新于 {date}", { date: formatDateTime(updatedAt) })}
+                </span>
+              )}
             </div>
           )}
-
-          {/* AI 任务收进格式工具栏的一个下拉入口。 */}
-          {!immersive ? <FormatToolbar editor={editor} className={cn("mb-4 border-b border-line/70 bg-paper py-1.5 sm:mb-6 sm:py-2", !pendingReview && "sticky top-0 z-20")}>{aiBar}</FormatToolbar> : null}
-
+          {/* AI 快捷任务收进格式工具栏下拉入口 */}
+          {!immersive && (
+            <FormatToolbar
+              editor={editor}
+              className={cn(
+                "border-b border-line/70 bg-paper mb-4 py-1.5 sm:mb-6 sm:py-2",
+                !pendingReview && "sticky top-0 z-20",
+              )}
+            >
+              {props.aiBar}
+            </FormatToolbar>
+          )}
           {editor ? (
             <>
-              {review && pendingReview?<AgentReview key={`${review.run.id}:${review.changeId}`} initial={review.run} changeId={review.changeId} focus={review.focus} onClose={onCloseReview||(()=>{})}/>:null}
-              <div className={pendingReview?"hidden":""}><EditorContent editor={editor} /></div>
-              <Sheet open={Boolean(review && !pendingReview)} onClose={onCloseReview || (()=>{})} title={tr("历史改动对比")} width={760}>
-                {review && !pendingReview?<div className="p-5"><AgentReview key={`${review.run.id}:${review.changeId}`} initial={review.run} changeId={review.changeId} focus={review.focus} onClose={onCloseReview||(()=>{})}/></div>:null}
+              {review && pendingReview && reviewNode}
+              <div className={pendingReview ? "hidden" : ""}>
+                <EditorContent editor={editor} />
+              </div>
+              <Sheet
+                open={Boolean(review && !pendingReview)}
+                onClose={closeReview}
+                title={tr("历史改动对比")}
+                width={760}
+              >
+                {review && !pendingReview ? <div className="p-5">{reviewNode}</div> : null}
               </Sheet>
             </>
           ) : (
@@ -559,18 +601,17 @@ export function EditorCanvas(props: EditorCanvasProps) {
           )}
         </div>
       </div>
-
-      {/* 底部状态条：非沉浸模式 */}
+      {/* 底部状态区 */}
       {immersive ? (
-        <div className="pointer-events-none absolute bottom-4 right-4 flex items-center gap-2">
-          <span className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-line bg-surface/85 px-3 py-1.5 text-[11px] text-ink-3 shadow-xs backdrop-blur">
-            <span className="tabular-nums">{tr("{words} 字", { words: formatWords(wordCount) })}</span>
-            <span className="size-1 rounded-full bg-line" aria-hidden />
+        <div className="items-center gap-2 pointer-events-none absolute bottom-4 right-4 flex">
+          <span className="items-center gap-2 rounded-full border border-line bg-surface/85 px-3 py-1.5 text-[11px] text-ink-3 shadow-xs backdrop-blur pointer-events-auto inline-flex">
+            <span className="tabular-nums">{wordsLabel}</span>
+            <InlineDot />
             <SaveIndicator state={saveState} lastSavedAt={lastSavedAt} showIdle={false} />
-            <span className="size-1 rounded-full bg-line" aria-hidden />
+            <InlineDot />
             <button
               type="button"
-              onClick={onExitImmersive}
+              onClick={props.onExitImmersive}
               className="inline-flex items-center gap-1 text-accent transition-opacity hover:opacity-80"
             >
               <Minimize2 className="size-3.5" />
@@ -578,7 +619,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
             </button>
           </span>
         </div>
-      ) : showStatusBar ? (
+      ) : props.showStatusBar && (
         <EditorStatusBar
           wordCount={wordCount}
           paragraphCount={paragraphCount}
@@ -590,24 +631,23 @@ export function EditorCanvas(props: EditorCanvasProps) {
           onToggleTypewriter={() => setTypewriter((prev) => !prev)}
           onToggleFocusParagraph={() => setFocusParagraph((prev) => !prev)}
         />
-      ) : null}
-
+      )}
       <SelectionToolbar
         editor={editor}
         selection={selection}
         chapterId={chapterId ?? ""}
         novelId={novelId}
-        onAskAi={onAskAi}
-        hidden={selectionToolbarHidden}
+        onAskAi={props.onAskAi}
+        hidden={props.selectionToolbarHidden}
         entityHoverMap={entityHoverMap}
       />
       <EntityHoverCard
         containerRef={scrollRef}
-        enabled={showInlineHints}
+        enabled={props.showInlineHints}
         entityHoverMap={entityHoverMap}
-        suppressed={!selection.empty || Boolean(review) || Boolean(selectionToolbarHidden)}
+        suppressed={!selection.empty || Boolean(review) || Boolean(props.selectionToolbarHidden)}
       />
-      {memeTrigger && memeEnabled && editor ? (
+      {memeTrigger && props.memeEnabled && editor ? (
         <MemePicker
           novelId={novelId}
           chapterId={chapterId}
@@ -617,7 +657,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
           anchor={memeTrigger.anchor}
           onPick={(meme) => {
             if (!editor || editor.isDestroyed) return;
-            setMemeTrigger(null);
+            assignMemeTrigger(null);
             editor.chain().focus().insertContentAt({ from: memeTrigger.from, to: memeTrigger.to }, meme.phrase).run();
           }}
           onClose={closeMemePicker}
