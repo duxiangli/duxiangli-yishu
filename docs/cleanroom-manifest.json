@@ -748,12 +748,14 @@
     {
       "path": "src/yanfield/components/ai/AgentRunCard.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5e2-contracts.test.mjs"
     },
     {
       "path": "src/yanfield/components/ai/AiPanel.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5e2-contracts.test.mjs"
     },
     {
       "path": "src/yanfield/components/ai/AiSpendLine.tsx",
@@ -779,7 +781,8 @@
     {
       "path": "src/yanfield/components/ai/ChatComposer.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5e2-contracts.test.mjs"
     },
     {
       "path": "src/yanfield/components/ai/ChatHistorySheet.tsx",
@@ -833,7 +836,8 @@
     {
       "path": "src/yanfield/components/ai/ModelPicker.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5e2-contracts.test.mjs"
     },
     {
       "path": "src/yanfield/components/ai/ThinkingPreview.tsx",
@@ -901,7 +905,8 @@
     {
       "path": "src/yanfield/components/ai/use-ai-chat.ts",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5e2-contracts.test.mjs"
     },
     {
       "path": "src/yanfield/components/ai/utils.ts",

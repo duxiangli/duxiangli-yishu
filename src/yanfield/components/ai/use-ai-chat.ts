@@ -1,16 +1,17 @@
 "use client";
 
 /**
- * AI 对话状态机（面板私有 hook）：
- * - 多会话 Tab（最多 3 个，各自维护消息与 sessionId）
- * - 首次发送时懒创建服务端会话（POST /api/chat/sessions），失败则整体降级为本地会话
- * - 流式订阅 /api/ai/chat（SSE），处理全部 AiStreamEvent 类型，支持 AbortController 停止
- * - done 后写库（POST /api/chat/sessions/[id]/messages）；失败后本次会话内不再尝试
+ * AI 对话状态机（面板私有 hook）。
+ *
+ * 状态集中放在一个快照对象里：会话标签、当前标签、流式标记与模型名。
+ * - 标签最多 3 个，各自维护消息列表与 sessionId；
+ * - 首次发送时才懒创建服务端会话，创建失败整轮降级为本地会话；
+ * - streamAiChat 订阅 SSE 并把事件合成为助手消息，支持显式中止；
+ * - 外部接流（资料助手 / 任务编排）走 beginExchange → patchExchange → endExchange。
  */
 import * as React from "react";
 import { chatTitleFromMessage, isDefaultChatTitle } from "@/lib/chat-title";
-import { apiDelete, apiGet, apiPost, streamAiChat } from "@/lib/client/api";
-import { ApiError } from "@/lib/client/api";
+import { ApiError, apiDelete, apiGet, apiPost, streamAiChat } from "@/lib/client/api";
 import { uid } from "@/lib/ui/cn";
 import { readSession, writeSession } from "@/lib/ui/session-cache";
 import type {
@@ -23,54 +24,31 @@ import type {
   ChatSession,
 } from "@/lib/types";
 import type { ChatExtras, ChatTab, SendChatInput, UIMessage } from "./types";
-import {
-  composeChatMessage,
-  isAbortError,
-  modeToRequestMode,
-  toRequestMentions,
-  toUiMessage,
-} from "./utils";
+import { composeChatMessage, isAbortError, modeToRequestMode, toRequestMentions, toUiMessage } from "./utils";
 import { humanizeAiError } from "./errors";
 
-/** 最多同时打开的会话数 */
 export const MAX_SESSION_TABS = 3;
-const MAX_LOADED_MESSAGES_PER_TAB = 120;
+const HISTORY_WINDOW = 120;
+const PAGE_LIMIT = 80;
 
 export interface UseAiChatOptions {
-  novelId: string;
-  chapterId?: string | null;
-  defaultAgentId: AgentId;
+  novelId: string; chapterId?: string | null; defaultAgentId: AgentId;
 }
 
-/** endExchange 选项 */
 export interface EndExchangeOptions {
-  /**
-   * 结束后是否把这一轮 user+assistant 写入服务端会话。
-   * 默认 false：普通 chat 由 runStream 自己落库，避免重复写。
-   */
   persist?: boolean;
 }
 
-/** 一轮“外部接流”问答的上下文快照：beginExchange 记录，endExchange 落库用。 */
-interface PendingExchange {
-  assistantId: string;
-  /** 发起轮次的 tab；流式期间用户可能切走，落库必须写回发起 tab */
-  tabKey: string;
-  agentId: AgentId;
-  userText: string;
-  reference?: AiAction;
+interface ExchangeTicket {
+  assistantId: string; tabKey: string; agentId: AgentId; userText: string; reference?: AiAction;
 }
 
-/** 落库用的一问一答内容（content 必需，其余字段可缺省）。 */
-interface ExchangeReply {
+interface TurnRecord {
   content: string;
   reasoning?: string;
   actions?: AiAction[];
   status?: ChatMessage["status"];
-  provider?: string;
-  model?: string;
-  usage?: AiUsage | null;
-  error?: string;
+  provider?: string; model?: string; usage?: AiUsage | null; error?: string;
 }
 
 export type OpenSessionResult =
@@ -83,7 +61,6 @@ export interface UseAiChatResult {
   activeTab: ChatTab;
   streaming: boolean;
   streamingTabKey: string | null;
-  /** 最近一次流式响应使用的模型（用于面板顶栏展示模型名） */
   modelLabel: string | null;
   send: (input: SendChatInput) => Promise<void>;
   stop: () => void;
@@ -96,764 +73,636 @@ export interface UseAiChatResult {
   setAgent: (agentId: AgentId) => void;
   openSession: (session: ChatSession) => Promise<OpenSessionResult>;
   loadOlderMessages: (tabKey: string) => Promise<boolean>;
-  /** 在当前会话里先放下一问一答，供设定任务自己接流。返回 assistant 消息 id。 */
   beginExchange: (userText: string, replaceId?: string, reference?: AiAction) => string;
-  prepareSession:()=>Promise<string|null>;
-  /** 按 assistantId 精确更新回复（流式期间切 tab 也不会写错）。 */
+  prepareSession: () => Promise<string | null>;
   patchExchange: (assistantId: string, patch: Partial<UIMessage>) => void;
-  /**
-   * 复位流式状态。codex 等外部接流轮次传 { persist: true } 把整轮写进服务端会话；
-   * 普通 chat 不要传，避免重复落库。
-   */
   endExchange: (options?: EndExchangeOptions) => Promise<void>;
 }
 
-function createMessage(role: UIMessage["role"], content = ""): UIMessage {
+/* ------------------------------ 快照与消息构造 ------------------------------ */
+
+interface ChatSnapshot {
+  tabs: ChatTab[];
+  activeKey: string;
+  streaming: boolean;
+  streamingTabKey: string | null;
+  modelLabel: string | null;
+}
+
+function blankTab(agentId: AgentId): ChatTab {
+  return { key: uid("tab"), sessionId: null, title: "", agentId, messages: [], createdAt: new Date().toISOString() };
+}
+
+function blankMessage(role: UIMessage["role"], content = ""): UIMessage {
   return {
-    id: uid("msg"),
-    role,
-    content,
-    actions: [],
-    status: "complete",
-    provider: "",
-    model: "",
-    usage: null,
-    error: "",
-    createdAt: new Date().toISOString(),
+    id: uid("msg"), role, content, actions: [], status: "complete",
+    provider: "", model: "", usage: null, error: "", createdAt: new Date().toISOString(),
   };
 }
 
-function createTab(agentId: AgentId): ChatTab {
-  return {
-    key: uid("tab"),
-    sessionId: null,
-    title: "",
-    agentId,
-    messages: [],
-    createdAt: new Date().toISOString(),
-  };
-}
-
-/**
- * 面板被宿主卸载后重新挂载：把上次的会话标签从进程内缓存里接回来。
- * 缓存命中失败（首次进入、或已被 LRU 淘汰）时退回一张空标签。
- */
-function restoreChatState(key: string, defaultAgentId: AgentId): { tabs: ChatTab[]; activeKey: string } {
-  const saved = readSession<{ tabs: ChatTab[]; activeKey: string }>(key);
-  const list = Array.isArray(saved?.tabs)
-    ? saved.tabs.filter((tab) => !!tab && typeof tab.key === "string" && Array.isArray(tab.messages))
+function seedSnapshot(cacheKey: string, defaultAgentId: AgentId): ChatSnapshot {
+  const cached = readSession<{ tabs: ChatTab[]; activeKey: string }>(cacheKey);
+  const listed = Array.isArray(cached?.tabs)
+    ? cached.tabs.filter((tab) => Boolean(tab) && typeof tab.key === "string" && Array.isArray(tab.messages))
     : [];
-  if (list.length === 0) {
-    const tab = createTab(defaultAgentId);
-    return { tabs: [tab], activeKey: tab.key };
+  if (listed.length === 0) {
+    const only = blankTab(defaultAgentId);
+    return { tabs: [only], activeKey: only.key, streaming: false, streamingTabKey: null, modelLabel: null };
   }
-  // 卸载时正在流式的回复不会接着跑，标成已完成：正文留在原地，但不让界面永远转圈。
-  const tabs = list.slice(0, MAX_SESSION_TABS).map((tab) => ({
+  // 卸载前尚未收尾的流式回复不会再继续：就地收尾，正文保留但不再转圈。
+  const tabs = listed.slice(0, MAX_SESSION_TABS).map((tab) => ({
     ...tab,
-    messages: tab.messages.map((message) =>
-      message.status === "streaming" ? { ...message, status: "complete" as const } : message),
+    messages: tab.messages.map((item) => (item.status === "streaming" ? { ...item, status: "complete" as const } : item)),
   }));
-  const activeKey = tabs.some((tab) => tab.key === saved?.activeKey) ? saved!.activeKey : tabs[0].key;
-  return { tabs, activeKey };
+  const activeKey = tabs.some((tab) => tab.key === cached?.activeKey) ? cached!.activeKey : tabs[0].key;
+  return { tabs, activeKey, streaming: false, streamingTabKey: null, modelLabel: null };
 }
 
-interface MessagePage {
-  items: UIMessage[];
-  hasMore: boolean;
-  beforeId: string | null;
+function frontOf(snapshot: { tabs: ChatTab[]; activeKey: string }): ChatTab {
+  return snapshot.tabs.find((tab) => tab.key === snapshot.activeKey) ?? snapshot.tabs[0];
 }
 
-function pickMessages(data: unknown): MessagePage {
-  const record = data && typeof data === "object" ? data as { items?: unknown; hasMore?: unknown; beforeId?: unknown } : null;
-  const list = Array.isArray(data) ? data : Array.isArray(record?.items) ? record.items : [];
+function rewriteTab(tabs: ChatTab[], key: string, fn: (tab: ChatTab) => ChatTab): ChatTab[] {
+  return tabs.map((tab) => (tab.key === key ? fn(tab) : tab));
+}
+
+function rewriteMessage(tabs: ChatTab[], tabKey: string, messageId: string, fn: (message: UIMessage) => UIMessage): ChatTab[] {
+  return rewriteTab(tabs, tabKey, (tab) => ({
+    ...tab,
+    messages: tab.messages.map((item) => (item.id === messageId ? fn(item) : item)),
+  }));
+}
+
+function pageOf(payload: unknown): { items: UIMessage[]; hasMore: boolean; beforeId: string | null } {
+  const body = payload && typeof payload === "object"
+    ? (payload as { items?: unknown; hasMore?: unknown; beforeId?: unknown })
+    : null;
+  const raw = Array.isArray(payload) ? payload : Array.isArray(body?.items) ? body.items : [];
+  const items = raw
+    .filter((row): row is ChatMessage => Boolean(row) && typeof row === "object" && "role" in (row as object))
+    .map(toUiMessage);
   return {
-    items: list
-    .filter((row): row is ChatMessage => !!row && typeof row === "object" && "role" in row)
-    .map(toUiMessage),
-    hasMore: record?.hasMore === true,
-    beforeId: typeof record?.beforeId === "string" ? record.beforeId : null,
+    items,
+    hasMore: body?.hasMore === true,
+    beforeId: typeof body?.beforeId === "string" ? body.beforeId : null,
   };
 }
 
-export function useAiChat({ novelId, chapterId, defaultAgentId }: UseAiChatOptions): UseAiChatResult {
-  /** 面板被切走再切回时，宿主卸载整棵树；用这份快照把对话标签原样接回来 */
-  const sessionKey = `ai:${novelId}:${defaultAgentId}`;
-  const initialChat = React.useMemo(() => restoreChatState(sessionKey, defaultAgentId), [sessionKey, defaultAgentId]);
-  const [tabs, setTabs] = React.useState<ChatTab[]>(initialChat.tabs);
-  const [activeKey, setActiveKey] = React.useState<string>(initialChat.activeKey);
-  const [streaming, setStreaming] = React.useState(false);
-  const [streamingTabKey, setStreamingTabKey] = React.useState<string | null>(null);
-  const [modelLabel, setModelLabel] = React.useState<string | null>(null);
+function messagesEndpoint(sessionId: string, novelId: string, cursor?: string): string {
+  const head = `/api/chat/sessions/${encodeURIComponent(sessionId)}/messages?novelId=${encodeURIComponent(novelId)}&limit=${PAGE_LIMIT}`;
+  return cursor ? `${head}&before=${encodeURIComponent(cursor)}` : head;
+}
 
-  const stateRef = React.useRef({ tabs, activeKey, streamingTabKey });
-  stateRef.current = { tabs, activeKey, streamingTabKey };
-  const abortRef = React.useRef<AbortController | null>(null);
-  const streamingRef = React.useRef(false);
-  const mountedRef = React.useRef(false);
-  /** null=未知；true=可用；false=不可用（本页面内不再尝试） */
-  const serverSessionRef = React.useRef<boolean | null>(null);
-  /** 外部接流（资料助手）的当前轮次；endExchange 用它复位 tab 并落库 */
-  const exchangeRef = React.useRef<PendingExchange | null>(null);
-  /** 当前轮次已应用的 patch；endExchange 落库时取最终正文/状态/用量 */
-  const exchangePatchesRef = React.useRef<Map<string, Partial<UIMessage>>>(new Map());
-  const contextRef = React.useRef({ novelId });
-  const previousNovelIdRef = React.useRef(novelId);
-  contextRef.current = { novelId };
+type SnapshotPatch = Partial<ChatSnapshot> | ((prev: ChatSnapshot) => Partial<ChatSnapshot>);
 
-  // 只写内存引用、不序列化、不落盘：卸载后仍能接上，DSH 退出即随进程消失。
+/* ------------------------------ Hook ------------------------------ */
+
+export function useAiChat(options: UseAiChatOptions): UseAiChatResult {
+  const { novelId, chapterId, defaultAgentId } = options;
+  const cacheKey = `ai:${novelId}:${defaultAgentId}`;
+  const [snapshot, setSnapshot] = React.useState<ChatSnapshot>(() => seedSnapshot(cacheKey, defaultAgentId));
+
+  const patch = React.useCallback((change: SnapshotPatch) => {
+    setSnapshot((prev) => ({ ...prev, ...(typeof change === "function" ? change(prev) : change) }));
+  }, []);
+
+  const latest = React.useRef(snapshot);
+  latest.current = snapshot;
+
+  const aborter = React.useRef<AbortController | null>(null);
+  const runningRef = React.useRef(false);
+  const aliveRef = React.useRef(false);
+  const serverRef = React.useRef<boolean | null>(null);
+  const ticketRef = React.useRef<ExchangeTicket | null>(null);
+  const ticketPatches = React.useRef<Map<string, Partial<UIMessage>>>(new Map());
+  const novelRef = React.useRef(novelId);
+  const previousNovel = React.useRef(novelId);
+  novelRef.current = novelId;
+
+  const { tabs, activeKey, streaming, streamingTabKey, modelLabel } = snapshot;
+  const activeTab = frontOf(snapshot);
+
   React.useEffect(() => {
-    writeSession(sessionKey, { tabs, activeKey });
-  }, [sessionKey, tabs, activeKey]);
+    writeSession(cacheKey, { tabs, activeKey });
+  }, [cacheKey, tabs, activeKey]);
 
   React.useEffect(() => {
-    if (previousNovelIdRef.current === novelId) return;
-    previousNovelIdRef.current = novelId;
-    abortRef.current?.abort();
-    abortRef.current = null;
-    streamingRef.current = false;
-    serverSessionRef.current = null;
-    exchangeRef.current = null;
-    exchangePatchesRef.current.clear();
-    setStreaming(false);
-    setStreamingTabKey(null);
-    const tab = createTab(defaultAgentId);
-    setTabs([tab]);
-    setActiveKey(tab.key);
+    if (previousNovel.current === novelId) return;
+    previousNovel.current = novelId;
+    aborter.current?.abort();
+    aborter.current = null;
+    runningRef.current = false;
+    serverRef.current = null;
+    ticketRef.current = null;
+    ticketPatches.current.clear();
+    const fresh = blankTab(defaultAgentId);
+    setSnapshot({ tabs: [fresh], activeKey: fresh.key, streaming: false, streamingTabKey: null, modelLabel: null });
   }, [novelId, defaultAgentId]);
 
-  React.useEffect(
-    () => {
-      mountedRef.current = true;
-      return () => {
-        mountedRef.current = false;
-        abortRef.current?.abort();
-        abortRef.current = null;
-        streamingRef.current = false;
-        exchangeRef.current = null;
-        exchangePatchesRef.current.clear();
-      };
-    },
-    [],
-  );
+  React.useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      aborter.current?.abort();
+      aborter.current = null;
+      runningRef.current = false;
+      ticketRef.current = null;
+      ticketPatches.current.clear();
+    };
+  }, []);
 
-  const activeTab = tabs.find((tab) => tab.key === activeKey) ?? tabs[0];
+  /* ---------------- 内部读写助手 ---------------- */
 
-  /* ---------------- 内部更新助手 ---------------- */
+  const patchMessage = React.useCallback((tabKey: string, messageId: string, fn: (message: UIMessage) => UIMessage) => {
+    patch((prev) => ({ tabs: rewriteMessage(prev.tabs, tabKey, messageId, fn) }));
+  }, [patch]);
 
-  const patchMessage = React.useCallback(
-    (tabKey: string, messageId: string, updater: (message: UIMessage) => UIMessage) => {
-      setTabs((prev) =>
-        prev.map((tab) =>
-          tab.key === tabKey
-            ? {
-                ...tab,
-                messages: tab.messages.map((message) =>
-                  message.id === messageId ? updater(message) : message,
-                ),
-              }
-            : tab,
-        ),
-      );
-    },
-    [],
-  );
-
-  const appendMessages = React.useCallback((tabKey: string, messages: UIMessage[]) => {
-    setTabs((prev) =>
-      prev.map((tab) => {
-        if (tab.key !== tabKey) return tab;
-        const firstUser = messages.find((message) => message.role === "user");
-        const title = isDefaultChatTitle(tab.title) && firstUser ? chatTitleFromMessage(firstUser.content) : tab.title;
-        const combined = [...tab.messages, ...messages];
-        if (combined.length <= MAX_LOADED_MESSAGES_PER_TAB) return { ...tab, title, messages: combined };
-        const retained = combined.slice(-MAX_LOADED_MESSAGES_PER_TAB);
+  const pushMessages = React.useCallback((tabKey: string, incoming: UIMessage[]) => {
+    patch((prev) => ({
+      tabs: rewriteTab(prev.tabs, tabKey, (tab) => {
+        const speaker = incoming.find((item) => item.role === "user");
+        const title = isDefaultChatTitle(tab.title) && speaker ? chatTitleFromMessage(speaker.content) : tab.title;
+        const combined = [...tab.messages, ...incoming];
+        if (combined.length <= HISTORY_WINDOW) return { ...tab, title, messages: combined };
+        const kept = combined.slice(-HISTORY_WINDOW);
         return {
           ...tab,
           title,
-          messages: retained,
-          olderMessagesCursor: retained[0]?.id ?? tab.olderMessagesCursor,
+          messages: kept,
+          olderMessagesCursor: kept[0]?.id ?? tab.olderMessagesCursor,
           hasOlderMessages: true,
         };
       }),
-    );
-  }, []);
+    }));
+  }, [patch]);
 
-  /** 在全部 tab 中按消息 id 反向定位；避免用实时 activeKey 把回复写到切走后的 tab。 */
-  const findTabByMessage = React.useCallback(
+  const lookupByMessage = React.useCallback(
     (messageId: string): ChatTab | null =>
-      stateRef.current.tabs.find((tab) => tab.messages.some((message) => message.id === messageId)) ?? null,
+      latest.current.tabs.find((tab) => tab.messages.some((item) => item.id === messageId)) ?? null,
     [],
   );
 
-  /** 懒创建服务端会话；失败返回 null（本轮降级为纯本地会话）。 */
   const ensureSession = React.useCallback(
     async (tabKey: string, agentId: AgentId, existingId: string | null): Promise<string | null> => {
       if (existingId) return existingId;
-      if (serverSessionRef.current === false) return null;
+      if (serverRef.current === false) return null;
       try {
         const created = await apiPost<ChatSession>("/api/chat/sessions", {
-          novelId: contextRef.current.novelId,
+          novelId: novelRef.current,
           chapterId: chapterId ?? null,
           agentId,
         });
         if (!created?.id) return null;
-        serverSessionRef.current = true;
-        setTabs((prev) => prev.map((tab) => (tab.key === tabKey ? { ...tab, sessionId: created.id } : tab)));
-        return created.id;
+        serverRef.current = true;
+        const id = created.id;
+        patch((prev) => ({ tabs: prev.tabs.map((tab) => (tab.key === tabKey ? { ...tab, sessionId: id } : tab)) }));
+        return id;
       } catch {
-        serverSessionRef.current = false;
+        serverRef.current = false;
         return null;
       }
     },
-    [novelId, chapterId],
+    [chapterId, patch],
   );
 
-  /** 把一问一答写入服务端会话；接口不可用时降级（本页面内不再尝试）。 */
-  const persistMessages = React.useCallback(
-    async (sessionId: string, userContent: string, reply: ExchangeReply, reference?: AiAction): Promise<boolean> => {
-      if (serverSessionRef.current === false) return false;
+  const persistTurn = React.useCallback(
+    async (sessionId: string, userText: string, reply: TurnRecord, reference?: AiAction): Promise<boolean> => {
+      if (serverRef.current === false) return false;
+      const endpoint = `/api/chat/sessions/${encodeURIComponent(sessionId)}/messages`;
+      const userRow = { novelId: novelRef.current, role: "user", content: userText, actions: reference ? [reference] : [] };
+      const replyRow = {
+        novelId, role: "assistant", content: reply.content, reasoning: reply.reasoning ?? "", actions: reply.actions ?? [],
+        status: reply.status ?? "complete", provider: reply.provider ?? "", model: reply.model ?? "",
+        usage: reply.usage ?? null, error: reply.error ?? "",
+      };
       try {
-        await Promise.all([
-          apiPost(`/api/chat/sessions/${encodeURIComponent(sessionId)}/messages`, {
-            novelId: contextRef.current.novelId,
-            role: "user",
-            content: userContent,
-            actions: reference ? [reference] : [],
-          }),
-          apiPost(`/api/chat/sessions/${encodeURIComponent(sessionId)}/messages`, {
-            novelId,
-            role: "assistant",
-            content: reply.content,
-            reasoning: reply.reasoning ?? "",
-            actions: reply.actions ?? [],
-            status: reply.status ?? "complete",
-            provider: reply.provider ?? "",
-            model: reply.model ?? "",
-            usage: reply.usage ?? null,
-            error: reply.error ?? "",
-          }),
-        ]);
-        serverSessionRef.current = true;
+        await Promise.all([apiPost(endpoint, userRow), apiPost(endpoint, replyRow)]);
+        serverRef.current = true;
         return true;
       } catch {
-        serverSessionRef.current = false;
+        serverRef.current = false;
         return false;
       }
     },
-    [],
+    [novelId],
   );
 
-  /* ---------------- 流式请求核心 ---------------- */
+  /* ---------------- SSE 流式驱动 ---------------- */
 
-  const runStream = React.useCallback(
-    async (params: {
+  const runTurn = React.useCallback(
+    async (args: {
       tabKey: string;
       agentId: AgentId;
       sessionId: string | null;
-      /** 实际发送给模型的文本（可能含起草模式前缀） */
       message: string;
       extras: ChatExtras;
     }) => {
-      const { tabKey, agentId, message, extras } = params;
-      const assistant = createMessage("assistant");
-      assistant.status = "streaming";
-      appendMessages(tabKey, [assistant]);
+      const { tabKey, agentId, message, extras } = args;
+      const reply = blankMessage("assistant");
+      reply.status = "streaming";
+      pushMessages(tabKey, [reply]);
 
-      streamingRef.current = true;
-      setStreaming(true);
-      setStreamingTabKey(tabKey);
+      runningRef.current = true;
+      patch({ streaming: true, streamingTabKey: tabKey });
       const controller = new AbortController();
-      abortRef.current = controller;
+      aborter.current = controller;
 
-      let sessionId = params.sessionId;
-      let provider = "";
-      let model = "";
-      let content = "";
-      let reasoning = "";
-      const actions: AiAction[] = [];
-      let usage: AiUsage | null = null;
-      let failed = false;
-      let snapshotFrame = 0;
+      const box = { text: "", reasoning: "", provider: "", model: "", usage: null as AiUsage | null, actions: [] as AiAction[] };
+      let broken = false;
+      let raf = 0;
 
-      const snapshot = (patch?: Partial<UIMessage>) => {
-        if (!mountedRef.current) return;
-        patchMessage(tabKey, assistant.id, (prev) => ({
-          ...prev,
-          content,
-          reasoning: reasoning || undefined,
-          actions: [...actions],
-          provider: prev.provider || provider,
-          model: prev.model || model,
-          usage,
-          ...patch,
+      const emit = (extra?: Partial<UIMessage>) => {
+        if (!aliveRef.current) return;
+        patchMessage(tabKey, reply.id, (item) => ({
+          ...item,
+          content: box.text,
+          reasoning: box.reasoning || undefined,
+          actions: [...box.actions],
+          provider: item.provider || box.provider,
+          model: item.model || box.model,
+          usage: box.usage,
+          ...extra,
         }));
       };
-      const scheduleSnapshot = () => {
-        if (snapshotFrame) return;
-        snapshotFrame = requestAnimationFrame(() => {
-          snapshotFrame = 0;
-          snapshot();
+      const queueEmit = () => {
+        if (raf) return;
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          emit();
         });
       };
-      const flushSnapshot = (patch?: Partial<UIMessage>) => {
-        if (snapshotFrame) cancelAnimationFrame(snapshotFrame);
-        snapshotFrame = 0;
-        snapshot(patch);
+      const flushEmit = (extra?: Partial<UIMessage>) => {
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+        emit(extra);
       };
 
-      const handleEvent = (event: AiStreamEvent) => {
-        if (!mountedRef.current || controller.signal.aborted) return;
+      const onStreamEvent = (event: AiStreamEvent) => {
+        if (!aliveRef.current || controller.signal.aborted) return;
         switch (event.type) {
           case "meta":
-            provider = event.provider;
-            model = event.model;
-            setModelLabel(`${event.provider} / ${event.model}`);
-            snapshot();
-            break;
+            box.provider = event.provider;
+            box.model = event.model;
+            patch({ modelLabel: `${event.provider} / ${event.model}` });
+            emit();
+            return;
           case "delta":
-            content += event.text;
-            scheduleSnapshot();
-            break;
+            box.text += event.text;
+            queueEmit();
+            return;
           case "reasoning":
-            reasoning += event.text;
-            scheduleSnapshot();
-            break;
+            box.reasoning += event.text;
+            queueEmit();
+            return;
           case "action":
-            actions.push(event.action);
-            flushSnapshot();
-            break;
+            box.actions.push(event.action);
+            flushEmit();
+            return;
           case "done":
-            usage = event.usage ?? null;
-            flushSnapshot();
-            break;
+            box.usage = event.usage ?? null;
+            flushEmit();
+            return;
           case "error": {
-            failed = true;
-            // 真实 Provider 错误 → 中文化、可操作提示（不静默失败）
+            broken = true;
             const info = humanizeAiError(event.message, { code: event.code });
-            flushSnapshot({
-              status: "error",
-              error: event.message,
-              errorTitle: info.title,
-              errorHint: info.hint,
-              errorAction: info.action,
-            });
-            break;
+            flushEmit({ status: "error", error: event.message, errorTitle: info.title, errorHint: info.hint, errorAction: info.action });
           }
         }
       };
 
-      // 1) 懒创建服务端会话（失败 → 纯本地会话）
-      sessionId = await ensureSession(tabKey, agentId, sessionId);
+      const sessionId = await ensureSession(tabKey, agentId, args.sessionId);
 
       try {
         const request: AiChatRequest = {
-          novelId,
-          chapterId: chapterId ?? null,
-          sessionId: sessionId ?? null,
-          agentId,
-          message,
-          mode: modeToRequestMode(extras.mode),
-          context: extras.context,
-          selection: extras.selection?.trim() ? extras.selection : undefined,
-          presetId: extras.presetId ?? null,
-          mentions:
-            extras.mentions.length > 0 ? toRequestMentions(extras.mentions) : undefined,
+          novelId, chapterId: chapterId ?? null, sessionId: sessionId ?? null, agentId, message,
+          mode: modeToRequestMode(extras.mode), context: extras.context,
+          selection: extras.selection?.trim() ? extras.selection : undefined, presetId: extras.presetId ?? null,
+          mentions: extras.mentions.length > 0 ? toRequestMentions(extras.mentions) : undefined,
         };
-        await streamAiChat(request, { onEvent: handleEvent, signal: controller.signal });
-        if (!failed) {
-          flushSnapshot({ status: controller.signal.aborted ? "aborted" : "complete" });
-        }
+        await streamAiChat(request, { onEvent: onStreamEvent, signal: controller.signal });
+        if (!broken) flushEmit({ status: controller.signal.aborted ? "aborted" : "complete" });
       } catch (error) {
-        if (isAbortError(error)) flushSnapshot({ status: "aborted" });
-        else {
-          const info = humanizeAiError(error, {
-            status: error instanceof ApiError ? error.status : undefined,
-          });
-          flushSnapshot({
-            status: "error",
-            error: error instanceof Error ? error.message : String(error),
-            errorTitle: info.title,
-            errorHint: info.hint,
-            errorAction: info.action,
-          });
+        if (isAbortError(error)) {
+          flushEmit({ status: "aborted" });
+        } else {
+          const info = humanizeAiError(error, { status: error instanceof ApiError ? error.status : undefined });
+          const reason = error instanceof Error ? error.message : String(error);
+          flushEmit({ status: "error", error: reason, errorTitle: info.title, errorHint: info.hint, errorAction: info.action });
         }
       } finally {
-        if (snapshotFrame) cancelAnimationFrame(snapshotFrame);
-        if (abortRef.current === controller) {
-          streamingRef.current = false;
-          abortRef.current = null;
-          if (mountedRef.current) {
-            setStreaming(false);
-            setStreamingTabKey(null);
-          }
+        if (raf) cancelAnimationFrame(raf);
+        if (aborter.current === controller) {
+          runningRef.current = false;
+          aborter.current = null;
+          if (aliveRef.current) patch({ streaming: false, streamingTabKey: null });
         }
       }
-
-      // The chat endpoint persists both messages before streaming. Re-persisting here
-      // duplicates interrupted responses because an abort does not emit a done event.
     },
-    [novelId, chapterId, appendMessages, patchMessage, ensureSession],
+    [novelId, chapterId, patch, patchMessage, pushMessages, ensureSession],
   );
 
-  /* ---------------- 对外动作 ---------------- */
+  /* ---------------- 外部接流（先于发送定义，供方法表使用） ---------------- */
+
+  const beginExchange = React.useCallback(
+    (userText: string, replaceId?: string, reference?: AiAction): string => {
+      const current = latest.current;
+      const tab = frontOf(current);
+      const tabKey = tab?.key ?? current.activeKey;
+      const reply = blankMessage("assistant");
+      reply.status = "streaming";
+      if (replaceId) {
+        reply.id = replaceId;
+        const id = replaceId;
+        patch((prev) => ({
+          tabs: prev.tabs.map((item) =>
+            item.key === tabKey ? { ...item, messages: item.messages.map((msg) => (msg.id === id ? reply : msg)) } : item,
+          ),
+        }));
+      } else {
+        const promptRow = blankMessage("user", userText);
+        promptRow.actions = reference ? [reference] : [];
+        pushMessages(tabKey, [promptRow, reply]);
+      }
+      ticketRef.current = { assistantId: reply.id, tabKey, agentId: tab?.agentId ?? defaultAgentId, userText, reference };
+      ticketPatches.current.clear();
+      runningRef.current = true;
+      patch({ streaming: true, streamingTabKey: tabKey });
+      return reply.id;
+    },
+    [defaultAgentId, patch, pushMessages],
+  );
+
+  const patchExchange = React.useCallback(
+    (assistantId: string, update: Partial<UIMessage>) => {
+      const ticket = ticketRef.current;
+      const owner = lookupByMessage(assistantId);
+      const tabKey = owner?.key ?? (ticket?.assistantId === assistantId ? ticket.tabKey : null);
+      if (!tabKey) return;
+      if (ticket?.assistantId === assistantId) {
+        const merged = { ...(ticketPatches.current.get(assistantId) ?? {}), ...update };
+        ticketPatches.current.set(assistantId, merged);
+      }
+      patchMessage(tabKey, assistantId, (item) => ({ ...item, ...update }));
+    },
+    [lookupByMessage, patchMessage],
+  );
+
+  const finishExchange = React.useCallback(
+    async (options?: EndExchangeOptions): Promise<void> => {
+      const ticket = ticketRef.current;
+      const tail = ticket ? { ...(ticketPatches.current.get(ticket.assistantId) ?? {}) } : null;
+      ticketRef.current = null;
+      ticketPatches.current.clear();
+      runningRef.current = false;
+      aborter.current = null;
+      patch({ streaming: false, streamingTabKey: null });
+
+      if (!ticket) return;
+      const owner = lookupByMessage(ticket.assistantId);
+      if (owner) {
+        patchMessage(owner.key, ticket.assistantId, (item) =>
+          item.status === "streaming" ? { ...item, status: "complete" } : item,
+        );
+      }
+      if (options?.persist !== true || !tail) return;
+      const content = tail.content ?? "";
+      if (!content.trim()) return;
+      const tab = latest.current.tabs.find((item) => item.key === ticket.tabKey);
+      if (!tab) return;
+      const terminal = tail.status === "error" || tail.status === "aborted" ? tail.status : "complete";
+      let sessionId = tab.sessionId;
+      if (!sessionId) {
+        sessionId = await ensureSession(tab.key, ticket.agentId, null);
+      }
+      if (!sessionId) return;
+      await persistTurn(sessionId, ticket.userText, {
+        content, reasoning: tail.reasoning, actions: tail.actions, status: terminal,
+        provider: tail.provider, model: tail.model, usage: tail.usage ?? null, error: tail.error ?? "",
+      }, ticket.reference);
+    },
+    [lookupByMessage, patch, patchMessage, ensureSession, persistTurn],
+  );
+
+  /* ---------------- 发送 / 重试 / 停止 ---------------- */
 
   const send = React.useCallback(
     async (input: SendChatInput) => {
       const text = input.text.trim();
-      if (!text || streamingRef.current) return;
-      const current =
-        stateRef.current.tabs.find((tab) => tab.key === stateRef.current.activeKey) ??
-        stateRef.current.tabs[0];
+      if (!text || runningRef.current) return;
+      const current = frontOf(latest.current);
       if (!current) return;
-      appendMessages(current.key, [createMessage("user", text)]);
+      pushMessages(current.key, [blankMessage("user", text)]);
       const extras: ChatExtras = {
-        mentions: input.mentions,
-        mode: input.mode,
-        context: input.context,
-        selection: input.selection,
-        presetId: input.presetId,
+        mentions: input.mentions, mode: input.mode, context: input.context, selection: input.selection, presetId: input.presetId,
       };
-      await runStream({
-        tabKey: current.key,
-        agentId: current.agentId,
-        sessionId: current.sessionId,
-        message: composeChatMessage(text, input.mode),
-        extras,
+      await runTurn({
+        tabKey: current.key, agentId: current.agentId, sessionId: current.sessionId,
+        message: composeChatMessage(text, input.mode), extras,
       });
     },
-    [appendMessages, runStream],
+    [pushMessages, runTurn],
   );
 
   const retry = React.useCallback(
     async (messageId: string, extras: ChatExtras) => {
-      if (streamingRef.current) return;
-      const current =
-        stateRef.current.tabs.find((tab) => tab.key === stateRef.current.activeKey) ??
-        stateRef.current.tabs[0];
+      if (runningRef.current) return;
+      const current = frontOf(latest.current);
       if (!current) return;
-      const index = current.messages.findIndex((message) => message.id === messageId);
-      if (index < 0) return;
-      let userText = "";
-      for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
-        if (current.messages[cursor].role === "user") {
-          userText = current.messages[cursor].content;
+      const at = current.messages.findIndex((item) => item.id === messageId);
+      if (at < 0) return;
+      let ask = "";
+      for (let i = at - 1; i >= 0; i -= 1) {
+        if (current.messages[i].role === "user") {
+          ask = current.messages[i].content;
           break;
         }
       }
-      if (!userText) return;
-      // 丢弃该助手回复及其后的消息，保留此前的用户提问
-      setTabs((prev) =>
-        prev.map((tab) =>
-          tab.key === current.key ? { ...tab, messages: tab.messages.slice(0, index) } : tab,
-        ),
-      );
-      await runStream({
-        tabKey: current.key,
-        agentId: current.agentId,
-        sessionId: current.sessionId,
-        message: composeChatMessage(userText, extras.mode),
-        extras,
+      if (!ask) return;
+      patch((prev) => ({
+        tabs: prev.tabs.map((tab) => (tab.key === current.key ? { ...tab, messages: tab.messages.slice(0, at) } : tab)),
+      }));
+      await runTurn({
+        tabKey: current.key, agentId: current.agentId, sessionId: current.sessionId,
+        message: composeChatMessage(ask, extras.mode), extras,
       });
     },
-    [runStream],
+    [patch, runTurn],
   );
 
   const stop = React.useCallback(() => {
-    abortRef.current?.abort();
+    aborter.current?.abort();
   }, []);
 
-  const removeMessage = React.useCallback(async (messageId: string) => {
-    const current = stateRef.current;
-    const tab = current.tabs.find((item) => item.key === current.activeKey);
-    const message = tab?.messages.find((item) => item.id === messageId);
-    if (!tab || !message) return;
-    if (tab.sessionId) {
-      await apiDelete(
-        `/api/chat/sessions/${encodeURIComponent(tab.sessionId)}/messages/${encodeURIComponent(messageId)}?novelId=${encodeURIComponent(contextRef.current.novelId)}`,
-      );
-    }
-    setTabs((prev) =>
-      prev.map((item) =>
-        item.key === tab.key
-          ? { ...item, messages: item.messages.filter((row) => row.id !== messageId) }
-          : item,
-      ),
-    );
-  }, []);
+  const removeMessage = React.useCallback(
+    async (messageId: string) => {
+      const current = latest.current;
+      const tab = current.tabs.find((item) => item.key === current.activeKey);
+      const found = tab?.messages.find((item) => item.id === messageId);
+      if (!tab || !found) return;
+      if (tab.sessionId) {
+        const who = encodeURIComponent(novelRef.current);
+        await apiDelete(`/api/chat/sessions/${encodeURIComponent(tab.sessionId)}/messages/${encodeURIComponent(messageId)}?novelId=${who}`);
+      }
+      patch((prev) => ({
+        tabs: prev.tabs.map((item) =>
+          item.key === tab.key ? { ...item, messages: item.messages.filter((row) => row.id !== messageId) } : item,
+        ),
+      }));
+    },
+    [patch],
+  );
 
-  const selectTab = React.useCallback((key: string) => setActiveKey(key), []);
+  /* ---------------- 标签与会话管理 ---------------- */
 
-  const newTab = React.useCallback((): boolean => {
-    const current = stateRef.current.tabs;
-    if (current.length >= MAX_SESSION_TABS) return false;
-    const currentTab = current.find((tab) => tab.key === stateRef.current.activeKey) ?? current[0];
-    const tab = createTab(currentTab?.agentId ?? defaultAgentId);
-    setTabs((prev) => [...prev, tab]);
-    setActiveKey(tab.key);
+  const selectTab = React.useCallback((key: string) => {
+    patch({ activeKey: key });
+  }, [patch]);
+
+  const addTab = React.useCallback((): boolean => {
+    const current = latest.current;
+    if (current.tabs.length >= MAX_SESSION_TABS) return false;
+    const anchor = frontOf(current);
+    const spawned = blankTab(anchor?.agentId ?? defaultAgentId);
+    patch((prev) => ({ tabs: [...prev.tabs, spawned], activeKey: spawned.key }));
     return true;
-  }, [defaultAgentId]);
+  }, [defaultAgentId, patch]);
 
   const closeTab = React.useCallback(
     (key: string) => {
-      const current = stateRef.current;
-      const target = current.tabs.find((tab) => tab.key === key);
-      if (!target) return;
-      if (streamingRef.current && current.streamingTabKey === key) abortRef.current?.abort();
+      const current = latest.current;
+      if (!current.tabs.some((tab) => tab.key === key)) return;
+      if (runningRef.current && current.streamingTabKey === key) aborter.current?.abort();
       const remaining = current.tabs.filter((tab) => tab.key !== key);
       if (remaining.length === 0) {
-        const replacement = createTab(defaultAgentId);
-        setTabs([replacement]);
-        setActiveKey(replacement.key);
+        const replacement = blankTab(defaultAgentId);
+        patch({ tabs: [replacement], activeKey: replacement.key });
         return;
       }
-      setTabs(remaining);
       if (current.activeKey === key) {
         const index = current.tabs.findIndex((tab) => tab.key === key);
         const next = remaining[Math.min(index, remaining.length - 1)] ?? remaining[remaining.length - 1];
-        setActiveKey(next.key);
+        patch({ tabs: remaining, activeKey: next.key });
+        return;
       }
+      patch({ tabs: remaining });
     },
-    [defaultAgentId],
+    [defaultAgentId, patch],
   );
 
-  const closeSession = React.useCallback((sessionId: string) => {
-    const current = stateRef.current;
-    const removed = current.tabs.filter((tab) => tab.sessionId === sessionId);
-    if (removed.length === 0) return;
-    if (current.streamingTabKey && removed.some((tab) => tab.key === current.streamingTabKey)) {
-      abortRef.current?.abort();
-    }
-    const remaining = current.tabs.filter((tab) => tab.sessionId !== sessionId);
-    if (remaining.length === 0) {
-      const replacement = createTab(defaultAgentId);
-      setTabs([replacement]);
-      setActiveKey(replacement.key);
-      return;
-    }
-    setTabs(remaining);
-    if (removed.some((tab) => tab.key === current.activeKey)) {
-      const oldIndex = current.tabs.findIndex((tab) => tab.key === current.activeKey);
-      setActiveKey(remaining[Math.min(oldIndex, remaining.length - 1)]?.key ?? remaining[0].key);
-    }
-  }, [defaultAgentId]);
+  const closeSession = React.useCallback(
+    (sessionId: string) => {
+      const current = latest.current;
+      const dropping = current.tabs.filter((tab) => tab.sessionId === sessionId);
+      if (dropping.length === 0) return;
+      if (current.streamingTabKey && dropping.some((tab) => tab.key === current.streamingTabKey)) aborter.current?.abort();
+      const remaining = current.tabs.filter((tab) => tab.sessionId !== sessionId);
+      if (remaining.length === 0) {
+        const replacement = blankTab(defaultAgentId);
+        patch({ tabs: [replacement], activeKey: replacement.key });
+        return;
+      }
+      if (dropping.some((tab) => tab.key === current.activeKey)) {
+        const index = current.tabs.findIndex((tab) => tab.key === current.activeKey);
+        patch({ tabs: remaining, activeKey: remaining[Math.min(index, remaining.length - 1)]?.key ?? remaining[0].key });
+        return;
+      }
+      patch({ tabs: remaining });
+    },
+    [defaultAgentId, patch],
+  );
 
-  const setAgent = React.useCallback((agentId: AgentId) => {
-    const key = stateRef.current.activeKey;
-    setTabs((prev) => prev.map((tab) => (tab.key === key ? { ...tab, agentId } : tab)));
-  }, []);
+  const setAgent = React.useCallback(
+    (agentId: AgentId) => {
+      const key = latest.current.activeKey;
+      patch((prev) => ({ tabs: prev.tabs.map((tab) => (tab.key === key ? { ...tab, agentId } : tab)) }));
+    },
+    [patch],
+  );
 
   const openSession = React.useCallback(
     async (session: ChatSession): Promise<OpenSessionResult> => {
-      const current = stateRef.current;
-      const existing = current.tabs.find((tab) => tab.sessionId === session.id);
-      if (existing) {
-        setActiveKey(existing.key);
+      const current = latest.current;
+      const hit = current.tabs.find((tab) => tab.sessionId === session.id);
+      if (hit) {
+        patch({ activeKey: hit.key });
         return { ok: true };
       }
       if (current.tabs.length >= MAX_SESSION_TABS) return { ok: false, reason: "max-tabs" };
-      const requestedNovelId = contextRef.current.novelId;
-      if (session.novelId !== requestedNovelId) return { ok: false, reason: "context-changed" };
+      const wantedNovel = novelRef.current;
+      if (session.novelId !== wantedNovel) return { ok: false, reason: "context-changed" };
 
-      let page: MessagePage;
+      let page: ReturnType<typeof pageOf>;
       try {
-        const data = await apiGet<unknown>(
-          `/api/chat/sessions/${encodeURIComponent(session.id)}/messages?novelId=${encodeURIComponent(requestedNovelId)}&limit=80`,
-        );
-        page = pickMessages(data);
+        page = pageOf(await apiGet<unknown>(messagesEndpoint(session.id, wantedNovel)));
       } catch {
-        if (contextRef.current.novelId !== requestedNovelId) return { ok: false, reason: "context-changed" };
+        if (novelRef.current !== wantedNovel) return { ok: false, reason: "context-changed" };
         return { ok: false, reason: "load-failed" };
       }
+      if (!aliveRef.current || novelRef.current !== wantedNovel) return { ok: false, reason: "context-changed" };
 
-      if (
-        !mountedRef.current ||
-        contextRef.current.novelId !== requestedNovelId
-      ) {
-        return { ok: false, reason: "context-changed" };
-      }
-      const latest = stateRef.current;
-      const alreadyOpen = latest.tabs.find((tab) => tab.sessionId === session.id);
-      if (alreadyOpen) {
-        setActiveKey(alreadyOpen.key);
+      const fresh = latest.current;
+      const duplicated = fresh.tabs.find((tab) => tab.sessionId === session.id);
+      if (duplicated) {
+        patch({ activeKey: duplicated.key });
         return { ok: true };
       }
-      if (latest.tabs.length >= MAX_SESSION_TABS) return { ok: false, reason: "max-tabs" };
+      if (fresh.tabs.length >= MAX_SESSION_TABS) return { ok: false, reason: "max-tabs" };
       const tab: ChatTab = {
-        key: uid("tab"),
-        sessionId: session.id,
-        title: session.title?.trim() || "",
-        agentId: session.agentId,
-        messages: page.items,
-        olderMessagesCursor: page.beforeId,
-        hasOlderMessages: page.hasMore,
-        createdAt: session.createdAt,
+        key: uid("tab"), sessionId: session.id, title: session.title?.trim() || "", agentId: session.agentId,
+        messages: page.items, olderMessagesCursor: page.beforeId, hasOlderMessages: page.hasMore, createdAt: session.createdAt,
       };
-      setTabs((prev) => [...prev, tab]);
-      setActiveKey(tab.key);
+      patch((prev) => ({ tabs: [...prev.tabs, tab], activeKey: tab.key }));
       return { ok: true };
     },
-    [],
+    [patch],
   );
 
-  const loadOlderMessages = React.useCallback(async (tabKey: string): Promise<boolean> => {
-    const tab = stateRef.current.tabs.find((item) => item.key === tabKey);
-    if (!tab?.sessionId || !tab.hasOlderMessages || !tab.olderMessagesCursor || tab.loadingOlderMessages) return false;
-    const requestedNovelId = contextRef.current.novelId;
-    setTabs((prev) => prev.map((item) => item.key === tabKey ? { ...item, loadingOlderMessages: true } : item));
-    try {
-      const data = await apiGet<unknown>(
-        `/api/chat/sessions/${encodeURIComponent(tab.sessionId)}/messages?novelId=${encodeURIComponent(requestedNovelId)}&limit=80&before=${encodeURIComponent(tab.olderMessagesCursor)}`,
-      );
-      const page = pickMessages(data);
-      if (contextRef.current.novelId !== requestedNovelId) return false;
-      setTabs((prev) => prev.map((item) => {
-        if (item.key !== tabKey || item.sessionId !== tab.sessionId) return item;
-        const existingIds = new Set(item.messages.map((message) => message.id));
-        return {
-          ...item,
-          messages: [...page.items.filter((message) => !existingIds.has(message.id)), ...item.messages],
-          olderMessagesCursor: page.beforeId,
-          hasOlderMessages: page.hasMore,
-          loadingOlderMessages: false,
-        };
+  const loadOlderMessages = React.useCallback(
+    async (tabKey: string): Promise<boolean> => {
+      const tab = latest.current.tabs.find((item) => item.key === tabKey);
+      if (!tab?.sessionId || !tab.hasOlderMessages || !tab.olderMessagesCursor || tab.loadingOlderMessages) return false;
+      const wantedNovel = novelRef.current;
+      const sessionId = tab.sessionId;
+      const cursor = tab.olderMessagesCursor;
+      patch((prev) => ({
+        tabs: prev.tabs.map((item) => (item.key === tabKey ? { ...item, loadingOlderMessages: true } : item)),
       }));
-      return true;
-    } catch (error) {
-      setTabs((prev) => prev.map((item) => item.key === tabKey ? { ...item, loadingOlderMessages: false } : item));
-      throw error;
-    }
-  }, []);
-
-  /** 外部接流轮次的落库：会话不存在时先建，再存 user+assistant。 */
-  const persistExchange = React.useCallback(
-    async (
-      sessionId: string | null,
-      tabKey: string,
-      agentId: AgentId,
-      userText: string,
-      reply: ExchangeReply,
-      reference?: AiAction,
-    ): Promise<boolean> => {
-      const target = await ensureSession(tabKey, agentId, sessionId);
-      if (!target) return false;
-      return persistMessages(target, userText, reply, reference);
-    },
-    [ensureSession, persistMessages],
-  );
-
-  /* ---------------- 资料助手（外部接流） ---------------- */
-
-  const beginExchange = React.useCallback(
-    (userText: string, replaceId?: string, reference?: AiAction): string => {
-      const current = stateRef.current;
-      const tab = current.tabs.find((item) => item.key === current.activeKey) ?? current.tabs[0];
-      const tabKey = tab?.key ?? current.activeKey;
-      const assistant = createMessage("assistant");
-      assistant.status = "streaming";
-      if (replaceId) {
-        assistant.id = replaceId;
-        setTabs(prev => prev.map(t => t.key === tabKey ? {...t, messages: t.messages.map(m => m.id === replaceId ? assistant : m)} : t));
-      } else appendMessages(tabKey, [{ ...createMessage("user", userText), actions: reference ? [reference] : [] }, assistant]);
-      exchangeRef.current = {
-        assistantId: assistant.id,
-        tabKey,
-        agentId: tab?.agentId ?? defaultAgentId,
-        userText,
-        reference,
-      };
-      exchangePatchesRef.current.clear();
-      streamingRef.current = true;
-      setStreaming(true);
-      setStreamingTabKey(tabKey);
-      return assistant.id;
-    },
-    [appendMessages, defaultAgentId],
-  );
-
-  const patchExchange = React.useCallback(
-    (assistantId: string, patch: Partial<UIMessage>) => {
-      // 按 assistantId 在所有 tab 里找，而不是实时 activeKey：流式期间用户可能已切走
-      const exchange = exchangeRef.current;
-      const tab = findTabByMessage(assistantId);
-      const tabKey = tab?.key ?? (exchange?.assistantId === assistantId ? exchange.tabKey : null);
-      if (!tabKey) return;
-      if (exchange?.assistantId === assistantId) {
-        exchangePatchesRef.current.set(assistantId, {
-          ...(exchangePatchesRef.current.get(assistantId) ?? {}),
-          ...patch,
-        });
+      try {
+        const page = pageOf(await apiGet<unknown>(messagesEndpoint(sessionId, wantedNovel, cursor)));
+        if (novelRef.current !== wantedNovel) return false;
+        patch((prev) => ({
+          tabs: prev.tabs.map((item) => {
+            if (item.key !== tabKey || item.sessionId !== sessionId) return item;
+            const known = new Set(item.messages.map((message) => message.id));
+            return {
+              ...item,
+              messages: [...page.items.filter((message) => !known.has(message.id)), ...item.messages],
+              olderMessagesCursor: page.beforeId,
+              hasOlderMessages: page.hasMore,
+              loadingOlderMessages: false,
+            };
+          }),
+        }));
+        return true;
+      } catch (error) {
+        patch((prev) => ({
+          tabs: prev.tabs.map((item) => (item.key === tabKey ? { ...item, loadingOlderMessages: false } : item)),
+        }));
+        throw error;
       }
-      patchMessage(tabKey, assistantId, (message) => ({ ...message, ...patch }));
     },
-    [findTabByMessage, patchMessage],
+    [patch],
   );
 
-  const endExchange = React.useCallback(
-    async (options?: EndExchangeOptions): Promise<void> => {
-      const exchange = exchangeRef.current;
-      const patch = exchange ? { ...(exchangePatchesRef.current.get(exchange.assistantId) ?? {}) } : null;
-      exchangeRef.current = null;
-      exchangePatchesRef.current.clear();
+  const prepareSession = React.useCallback(async () => {
+    const current = latest.current;
+    const tab = current.tabs.find((item) => item.key === current.activeKey);
+    return tab ? ensureSession(tab.key, tab.agentId, tab.sessionId) : null;
+  }, [ensureSession]);
 
-      streamingRef.current = false;
-      abortRef.current = null;
-      setStreaming(false);
-      setStreamingTabKey(null);
-
-      if (!exchange) return;
-      // 复位发起轮次的 tab（流式期间可能已切走），清掉残留的 streaming 占位状态
-      const tab = findTabByMessage(exchange.assistantId);
-      if (tab) {
-        patchMessage(tab.key, exchange.assistantId, (message) =>
-          message.status === "streaming" ? { ...message, status: "complete" } : message,
-        );
-      }
-
-      if (options?.persist !== true || !patch) return;
-      const content = patch.content ?? "";
-      if (!content.trim()) return;
-      const exchangeTab = stateRef.current.tabs.find((item) => item.key === exchange.tabKey);
-      if (!exchangeTab) return;
-      const sessionId = exchangeTab.sessionId;
-      await persistExchange(sessionId, exchange.tabKey, exchange.agentId, exchange.userText, {
-        content,
-        reasoning: patch.reasoning,
-        actions: patch.actions,
-        status: patch.status === "error" || patch.status === "aborted" ? patch.status : "complete",
-        provider: patch.provider,
-        model: patch.model,
-        usage: patch.usage ?? null,
-        error: patch.error ?? "",
-      }, exchange.reference);
-    },
-    [findTabByMessage, patchMessage, persistExchange],
-  );
-
-  const prepareSession=React.useCallback(async()=>{
-    const current=stateRef.current.tabs.find(t=>t.key===stateRef.current.activeKey);
-    return current?ensureSession(current.key,current.agentId,current.sessionId):null;
-  },[ensureSession]);
   return {
-    prepareSession,
-    tabs,
-    activeKey,
-    activeTab,
-    streaming,
-    streamingTabKey,
-    modelLabel,
-    send,
-    stop,
-    retry,
-    removeMessage,
-    selectTab,
-    newTab,
-    closeTab,
-    closeSession,
-    setAgent,
-    openSession,
-    loadOlderMessages,
-    beginExchange,
-    patchExchange,
-    endExchange,
+    prepareSession, tabs, activeKey, activeTab, streaming, streamingTabKey, modelLabel,
+    send, stop, retry, removeMessage, selectTab, newTab: addTab, closeTab, closeSession,
+    setAgent, openSession, loadOlderMessages, beginExchange, patchExchange, endExchange: finishExchange,
   };
 }

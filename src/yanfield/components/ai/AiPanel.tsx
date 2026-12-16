@@ -1,9 +1,11 @@
 "use client";
 
 /**
- * AI 助手面板（编辑器右栏 / 独立 AI 页面共用）
+ * AI 助手面板（编辑器右栏 / 独立 AI 页面共用）。
  *
  * 独立渲染约定：只依赖 lib 层与 components/ui/kit，不 import components/editor。
+ * 对话状态由 useAiChat 管理；面板自身负责智能体任务流（SSE）、云端进度续传、
+ * 记忆差异审阅、轨迹/批注卡片与底部输入区编排。
  */
 import * as React from "react";
 import { X } from "lucide-react";
@@ -31,34 +33,33 @@ import type {
   MemoryPatchProposal,
   TextPatchProposal,
 } from "@/lib/ai/agent/v2/types";
-import { AgentTraceCard } from "./AgentTraceCard";
-import { BeatPlanCard } from "./BeatPlanCard";
-import { EditorialOptionsPopover } from "./EditorialOptionsPopover";
-import { PlaybookModal } from "./PlaybookModal";
 import { copyText } from "@/lib/ui/clipboard";
 import { cn } from "@/lib/ui/cn";
-import { usePanelBreakpoints } from "@/lib/ui/hooks";
+import { useMediaQuery, usePanelBreakpoints } from "@/lib/ui/hooks";
 import { openSettingsDialog } from "@/components/settings/open";
 import { useToast } from "@/components/ui/kit";
 import { AgentPicker } from "./AgentPicker";
+import { AgentTraceCard } from "./AgentTraceCard";
 import { AiPanelHeader } from "./AiPanelHeader";
 import { AiPanelMessages } from "./AiPanelMessages";
 import { AiPanelOverlays } from "./AiPanelOverlays";
 import { ArcCompactionCard } from "./ArcCompactionCard";
 import { BalanceIndicator } from "./BalanceIndicator";
-import { useMediaQuery } from "@/lib/ui/hooks";
+import { BeatPlanCard } from "./BeatPlanCard";
 import { ChatComposer } from "./ChatComposer";
 import { ConflictQueueCard } from "./ConflictQueueCard";
 import { ContextCapsuleBar } from "./ContextCapsuleBar";
 import { useContextPreview } from "./ContextMeter";
+import { EditorialOptionsPopover } from "./EditorialOptionsPopover";
 import { MemoryDiffReviewCard, type ChapterDiffReviewResponse } from "./MemoryDiffReviewCard";
 import { describeModelTarget } from "./model-info";
 import { ModelPicker } from "./ModelPicker";
+import { PlaybookModal } from "./PlaybookModal";
 import { type DiffState, isRecord, readAgentRequestContext } from "./request-context";
 import { SKILL_OPTIONS } from "./skills";
 import type { PendingAction, UIMessage } from "./types";
-import { UsageIndicator, ContextStatus } from "./UsageIndicator";
-import { useAiChat, MAX_SESSION_TABS } from "./use-ai-chat";
+import { ContextStatus, UsageIndicator } from "./UsageIndicator";
+import { MAX_SESSION_TABS, useAiChat } from "./use-ai-chat";
 import { useAiPanelState } from "./use-ai-panel-state";
 import { ACTION_LABEL, actionToHtml, extractActionText, isBodyAction, listAgents, resolveAgent } from "./utils";
 
@@ -73,6 +74,87 @@ export interface AiPanelProps {
   className?: string;
 }
 
+const CHIEF_PRESETS = [
+  { id: "auto", label: "智能判断（默认）" },
+  { id: "full_refine", label: "全面精修（审→修→润→检）" },
+  { id: "deep_audit", label: "深度审计" },
+  { id: "rewrite_polish", label: "改写+润色" },
+] as const;
+
+const WRITING_PRESET_PATTERN = /^shortcut-(continue|expand|polish|deai)$/;
+
+type OverrideMap = Record<string, ModelOverrideSelection | null>;
+
+interface StreamGate {
+  blocked: boolean;
+  unresolvedCount: number;
+  threshold: number;
+}
+
+/** 定向自修：向 /api/ai/agent 发起 critic_repair，并逐帧解析 SSE。 */
+async function streamCriticRepair(input: {
+  novelId: string;
+  chapterId: string | null;
+  draftText: string;
+  report: CriticReport;
+  profileId?: string;
+  onDelta: (fullText: string) => void;
+  onReport: (report: CriticReport) => void;
+}): Promise<void> {
+  const response = await hubFetch("/api/ai/agent", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "critic_repair",
+      bookId: input.novelId,
+      chapterId: input.chapterId ?? null,
+      draftText: input.draftText,
+      criticReport: input.report,
+      repairRound: 1,
+      profileId: input.profileId,
+    }),
+  });
+  if (!response.ok || !response.body) {
+    const failure = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
+    throw new Error(failure?.error?.message || `HTTP ${response.status}`);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let repaired = "";
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    buffer += decoder.decode(chunk.value, { stream: true });
+    let boundary = buffer.indexOf("\n\n");
+    while (boundary >= 0) {
+      const frame = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      for (const line of frame.split("\n")) {
+        if (!line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+        try {
+          const event = JSON.parse(payload) as { type?: string; text?: string; report?: CriticReport };
+          if (event.type === "delta" && event.text) {
+            repaired += event.text;
+            input.onDelta(repaired);
+          } else if (event.type === "critic_report" && event.report) {
+            input.onReport(event.report);
+          }
+        } catch {
+          /* 忽略非 JSON 帧 */
+        }
+      }
+      boundary = buffer.indexOf("\n\n");
+    }
+  }
+}
+
+function emptyGate(): StreamGate {
+  return { blocked: false, unresolvedCount: 0, threshold: 5 };
+}
+
 export function AiPanel({
   novelId,
   chapterId,
@@ -81,117 +163,122 @@ export function AiPanel({
   onClose,
   className,
 }: AiPanelProps) {
-  const bridge = useEditorBridge();
-  const { toast } = useToast();
   const tr = useT();
+  const editorBridge = useEditorBridge();
+  const { toast } = useToast();
   const { compact } = usePanelBreakpoints();
+  const narrow = useMediaQuery("(max-width: 767px)");
 
-  const chat = useAiChat({ novelId, chapterId: chapterId ?? null, defaultAgentId });
-  const chatRef = React.useRef(chat);
-  chatRef.current = chat;
+  /* ---------------- 对话状态 ---------------- */
+  const conversation = useAiChat({ novelId, chapterId: chapterId ?? null, defaultAgentId });
+  const conversationRef = React.useRef(conversation);
+  conversationRef.current = conversation;
+  const tabKey = conversation.activeKey;
+  const tabAgentId = conversation.activeTab.agentId;
 
-  const { data: settings, refresh: refreshSettings, setData: setSettingsData } = useApi<AppSettings>("/api/settings");
-  const statsApi = useApi<DashboardStats>("/api/stats");
-  const wasStreaming = React.useRef(false);
-  const { data: providers, refresh: refreshProviders } = useApi<{ items: ProviderConfig[] }>("/api/providers");
-  useDataChanged(refreshSettings, ["settings"]);
-  useDataChanged(refreshProviders, ["providers"]);
+  /* ---------------- 远端设置与统计 ---------------- */
+  const { data: settings, refresh: reloadSettings, setData: applySettings } = useApi<AppSettings>("/api/settings");
+  const statsQuery = useApi<DashboardStats>("/api/stats");
+  const { data: providerList, refresh: reloadProviders } = useApi<{ items: ProviderConfig[] }>("/api/providers");
+  useDataChanged(reloadSettings, ["settings"]);
+  useDataChanged(reloadProviders, ["providers"]);
 
-  const agents = React.useMemo(() => listAgents(settings), [settings]);
-  const hasAgentChoice = agents.length > 1 && !isLocalModeActive();
-  const activeKey = chat.activeKey;
-  const activeAgentId = chat.activeTab.agentId;
-  const activeAgent = React.useMemo(() => resolveAgent(activeAgentId, settings), [activeAgentId, settings]);
+  const agentList = React.useMemo(() => listAgents(settings), [settings]);
+  const allowAgentSwitch = agentList.length > 1 && !isLocalModeActive();
+  const tabAgent = React.useMemo(() => resolveAgent(tabAgentId, settings), [tabAgentId, settings]);
+  const gatewayQuery = useApi<AiProfilesStatePublic>("/api/ai/providers");
+  const readyProfiles = React.useMemo(
+    () => (gatewayQuery.data?.profiles ?? []).filter((profile) => profile.enabled),
+    [gatewayQuery.data?.profiles],
+  );
+
+  const prevStreaming = React.useRef(false);
+  React.useEffect(() => {
+    if (prevStreaming.current && !conversation.streaming) void statsQuery.refresh();
+    prevStreaming.current = conversation.streaming;
+  }, [conversation.streaming, statsQuery.refresh]);
+
+  const workspace = useAiPanelState({
+    novelId,
+    activeKey: tabKey,
+    messageCount: conversation.activeTab.messages.length,
+    settings,
+    setSettingsData: applySettings,
+  });
 
   React.useEffect(() => {
     if (settings === undefined) return;
-    if (agents.some((agent) => agent.id === activeAgentId)) return;
-    chat.setAgent("supervisor");
-  }, [activeAgentId, agents, chat.setAgent, settings]);
+    if (agentList.some((agent) => agent.id === tabAgentId)) return;
+    conversation.setAgent("supervisor");
+  }, [tabAgentId, agentList, conversation.setAgent, settings]);
 
+  /* ---------------- 会话级模型覆盖与路由 ---------------- */
+  const [pickedProfileId, setPickedProfileId] = React.useState("");
+  const [overrideByTab, setOverrideByTab] = React.useState<OverrideMap>({});
+  const tabOverride = overrideByTab[tabKey] ?? null;
+  const lastOverrideTaskRef = React.useRef<string | null>(null);
+  const taskId = workspace.task?.id ?? null;
+  const taskModelOverride = workspace.task?.modelOverride ?? null;
   React.useEffect(() => {
-    if (wasStreaming.current && !chat.streaming) void statsApi.refresh();
-    wasStreaming.current = chat.streaming;
-  }, [chat.streaming, statsApi.refresh]);
-
-  const panel = useAiPanelState({
-    novelId,
-    activeKey,
-    messageCount: chat.activeTab.messages.length,
-    settings,
-    setSettingsData,
-  });
-
-  const gatewayApi = useApi<AiProfilesStatePublic>("/api/ai/providers");
-  const enabledProfiles = React.useMemo(
-    () => (gatewayApi.data?.profiles ?? []).filter((p) => p.enabled),
-    [gatewayApi.data?.profiles],
-  );
-  const [selectedProfileId, setSelectedProfileId] = React.useState<string>("");
-  const [sessionModelOverrideMap, setSessionModelOverrideMap] = React.useState<Record<string, ModelOverrideSelection | null>>({});
-  const sessionModelOverride = sessionModelOverrideMap[activeKey] ?? null;
-  const lastOverrideTaskIdRef = React.useRef<string | null>(null);
-  React.useEffect(() => {
-    const taskId = panel.task?.id ?? null;
-    if (!taskId || taskId === lastOverrideTaskIdRef.current) return;
-    lastOverrideTaskIdRef.current = taskId;
-    if (panel.task?.modelOverride) {
-      setSessionModelOverrideMap((prev) => ({ ...prev, [activeKey]: panel.task?.modelOverride ?? null }));
+    if (!taskId || taskId === lastOverrideTaskRef.current) return;
+    lastOverrideTaskRef.current = taskId;
+    if (taskModelOverride) {
+      setOverrideByTab((prev) => ({ ...prev, [tabKey]: taskModelOverride }));
     }
-  }, [activeKey, panel.task?.id, panel.task?.modelOverride]);
+  }, [tabKey, taskId, taskModelOverride]);
 
-  const activeGatewayProfile = React.useMemo(() => {
-    if (sessionModelOverride) {
-      const overridden = enabledProfiles.find((p) => p.id === sessionModelOverride.profileId);
-      if (overridden) {
-        return sessionModelOverride.model ? { ...overridden, model: sessionModelOverride.model } : overridden;
-      }
+  const routedProfile = React.useMemo(() => {
+    if (tabOverride) {
+      const pinned = readyProfiles.find((profile) => profile.id === tabOverride.profileId);
+      if (pinned) return tabOverride.model ? { ...pinned, model: tabOverride.model } : pinned;
     }
     // roleAssignments 可能存为 { profileId, model } 对象，必须走统一解析，绝不能当字符串直接比对
-    const assigned = parseRoleAssignment(gatewayApi.data?.roleAssignments?.writing);
-    const id = selectedProfileId || assigned?.profileId || gatewayApi.data?.defaultProfileId || "";
-    const base = enabledProfiles.find((p) => p.id === id) ?? enabledProfiles[0] ?? null;
-    // 命中按任务分流指定的具体模型时，覆盖显示与请求用的模型名
-    if (base && assigned?.model && assigned.profileId === base.id) return { ...base, model: assigned.model };
+    const writing = parseRoleAssignment(gatewayQuery.data?.roleAssignments?.writing);
+    const wanted = pickedProfileId || writing?.profileId || gatewayQuery.data?.defaultProfileId || "";
+    const base = readyProfiles.find((profile) => profile.id === wanted) ?? readyProfiles[0] ?? null;
+    if (base && writing?.model && writing.profileId === base.id) return { ...base, model: writing.model };
     return base;
-  }, [enabledProfiles, gatewayApi.data?.defaultProfileId, gatewayApi.data?.roleAssignments?.writing, selectedProfileId, sessionModelOverride]);
+  }, [readyProfiles, gatewayQuery.data?.defaultProfileId, gatewayQuery.data?.roleAssignments?.writing, pickedProfileId, tabOverride]);
 
-  const target = React.useMemo(() => {
-    if (activeGatewayProfile) {
+  const modelTarget = React.useMemo(() => {
+    if (routedProfile) {
       return {
-        providerId: activeGatewayProfile.id,
-        providerName: activeGatewayProfile.name,
+        providerId: routedProfile.id,
+        providerName: routedProfile.name,
         providerKind: "deepseek" as const,
-        model: activeGatewayProfile.model,
-        modelLabel: activeGatewayProfile.model,
-        contextWindow: activeGatewayProfile.contextWindow ?? null,
-        maxOutputTokens: activeGatewayProfile.maxOutputTokens ?? null,
-        ready: Boolean(activeGatewayProfile.model.trim()),
+        model: routedProfile.model,
+        modelLabel: routedProfile.model,
+        contextWindow: routedProfile.contextWindow ?? null,
+        maxOutputTokens: routedProfile.maxOutputTokens ?? null,
+        ready: Boolean(routedProfile.model.trim()),
       };
     }
-    return describeModelTarget(settings, providers?.items, "chat");
-  }, [activeGatewayProfile, settings, providers]);
+    return describeModelTarget(settings, providerList?.items, "chat");
+  }, [routedProfile, settings, providerList]);
 
-  const getContextSelection = React.useCallback(() => bridge?.getSelectionText().trim() ?? "", [bridge]);
-  const preview = useContextPreview({
+  const readSelection = React.useCallback(() => editorBridge?.getSelectionText().trim() ?? "", [editorBridge]);
+  const capsule = useContextPreview({
     novelId,
     chapterId: chapterId ?? null,
-    config: panel.contextConfig,
-    getSelection: getContextSelection,
-    mentions: panel.mentions,
-    excludedTagIds: panel.excludedTagIds,
-    contextWindow: target?.contextWindow ?? undefined,
+    config: workspace.contextConfig,
+    getSelection: readSelection,
+    mentions: workspace.mentions,
+    excludedTagIds: workspace.excludedTagIds,
+    contextWindow: modelTarget?.contextWindow ?? undefined,
   });
 
   // 切书或切章时清空临时剔除胶囊与归档提示
   React.useEffect(() => {
-    panel.restoreExcludedTags();
-  }, [novelId, chapterId, panel.restoreExcludedTags]);
+    workspace.restoreExcludedTags();
+  }, [novelId, chapterId, workspace.restoreExcludedTags]);
 
+  /* ---------------- 记忆差异 / 冲突闸门 ---------------- */
   const [diffReviewData, setDiffReviewData] = React.useState<ChapterDiffReviewResponse | null>(null);
   const [extractingMemory, setExtractingMemory] = React.useState(false);
   const [arcHint, setArcHint] = React.useState<{ needed: boolean; startSeq: number; endSeq: number } | null>(null);
   const [activeArcRange, setActiveArcRange] = React.useState<{ startSeq: number; endSeq: number; isStale?: boolean } | null>(null);
+  const [conflictGate, setConflictGate] = React.useState<StreamGate>(emptyGate);
+  const [conflictQueueOpen, setConflictQueueOpen] = React.useState(false);
 
   const refreshMemoryDiff = React.useCallback(async () => {
     if (!novelId || !chapterId) {
@@ -199,20 +286,65 @@ export function AiPanel({
       return;
     }
     try {
-      const res = await apiGet<ChapterDiffReviewResponse>(
-        `/api/memory/diffs/${encodeURIComponent(chapterId)}?novelId=${encodeURIComponent(novelId)}`,
-      );
-      setDiffReviewData(res?.diff ? res : null);
+      const query = `novelId=${encodeURIComponent(novelId)}`;
+      const result = await apiGet<ChapterDiffReviewResponse>(`/api/memory/diffs/${encodeURIComponent(chapterId)}?${query}`);
+      setDiffReviewData(result?.diff ? result : null);
     } catch {
       setDiffReviewData(null);
     }
   }, [novelId, chapterId]);
 
+  const refreshConflictGate = React.useCallback(async () => {
+    if (!novelId) return;
+    try {
+      const result = await apiGet<{ gate: StreamGate }>(
+        `/api/memory/conflicts?novelId=${encodeURIComponent(novelId)}&resolution=open&limit=1`,
+      );
+      if (result?.gate) setConflictGate(result.gate);
+    } catch {
+      /* 记忆库尚未初始化时忽略 */
+    }
+  }, [novelId]);
+
   React.useEffect(() => {
     void refreshMemoryDiff();
   }, [refreshMemoryDiff]);
+  React.useEffect(() => {
+    void refreshConflictGate();
+  }, [refreshConflictGate]);
+  useDataChanged(() => {
+    void refreshMemoryDiff();
+    void refreshConflictGate();
+    capsule.refresh();
+  }, ["memory", "chapters"]);
 
-  const [conflictQueueOpen, setConflictQueueOpen] = React.useState(false);
+  const handleExtractChapter = React.useCallback(async () => {
+    if (!novelId || !chapterId || extractingMemory) return;
+    setExtractingMemory(true);
+    try {
+      await editorBridge?.flush?.();
+      const result = await apiPost<{ skipped?: boolean; state?: string }>("/api/memory/extract", {
+        novelId,
+        chapterId,
+        trigger: "manual",
+      });
+      notifyDataChanged("memory");
+      if (!result?.skipped) {
+        toast({ title: tr("本章状态已抽取，请审阅后确认入账"), tone: "success" });
+        await refreshMemoryDiff();
+      }
+    } catch (error) {
+      toast({
+        title: tr("抽取本章状态失败"),
+        description: error instanceof Error ? error.message : String(error),
+        tone: "error",
+      });
+    } finally {
+      setExtractingMemory(false);
+    }
+  }, [novelId, chapterId, extractingMemory, editorBridge, refreshMemoryDiff, toast, tr]);
+
+  /* ---------------- 智能体任务流状态 ---------------- */
   const [switchingModel, setSwitchingModel] = React.useState(false);
   const [activeSkill, setActiveSkill] = React.useState<AgentSkillId>("scene_writer");
   const [chiefEditorPreset, setChiefEditorPreset] = React.useState<ChiefEditorPreset>("auto");
@@ -225,7 +357,6 @@ export function AiPanel({
   const [v2ComposeMode, setV2ComposeMode] = React.useState<"whole_chapter" | "beat_by_beat">("beat_by_beat");
   const [v2BeatProgress, setV2BeatProgress] = React.useState<BeatProgressState | null>(null);
   const [v2TextPatches, setV2TextPatches] = React.useState<TextPatchProposal[]>([]);
-  /** 最近一轮含 pending 章节候选的 run：右侧提案面板据此联动打开左侧 AgentReview */
   const [v2ReviewTarget, setV2ReviewTarget] = React.useState<{ run: AgentRun; changeId: string } | null>(null);
   const [v2MemoryPatches, setV2MemoryPatches] = React.useState<MemoryPatchProposal[]>([]);
   const [v2CriticReport, setV2CriticReport] = React.useState<CriticReport | null>(null);
@@ -239,7 +370,7 @@ export function AiPanel({
   const suppressCriticOnceRef = React.useRef(false);
 
   useDataChanged(() => {
-    void gatewayApi.refresh();
+    void gatewayQuery.refresh();
   });
 
   const handleSwitchGatewayModel = React.useCallback(
@@ -250,7 +381,7 @@ export function AiPanel({
         const next = await apiPatch<AiProfilesStatePublic>("/api/ai/providers", {
           profile: { id: profileId, model: nextModel.trim() },
         });
-        gatewayApi.setData(next);
+        gatewayQuery.setData(next);
         notifyDataChanged("providers");
       } catch (error) {
         toast({
@@ -262,62 +393,10 @@ export function AiPanel({
         setSwitchingModel(false);
       }
     },
-    [gatewayApi, switchingModel, toast, tr],
+    [gatewayQuery, switchingModel, toast, tr],
   );
-  const [conflictGate, setConflictGate] = React.useState<{
-    blocked: boolean;
-    unresolvedCount: number;
-    threshold: number;
-  }>({ blocked: false, unresolvedCount: 0, threshold: 5 });
 
-  const refreshConflictGate = React.useCallback(async () => {
-    if (!novelId) return;
-    try {
-      const res = await apiGet<{ gate: { blocked: boolean; unresolvedCount: number; threshold: number } }>(
-        `/api/memory/conflicts?novelId=${encodeURIComponent(novelId)}&resolution=open&limit=1`,
-      );
-      if (res?.gate) setConflictGate(res.gate);
-    } catch {
-      /* ignore when memory db not yet initialized */
-    }
-  }, [novelId]);
-
-  React.useEffect(() => {
-    void refreshConflictGate();
-  }, [refreshConflictGate]);
-
-  useDataChanged(() => {
-    void refreshMemoryDiff();
-    void refreshConflictGate();
-    preview.refresh();
-  }, ["memory", "chapters"]);
-
-  const handleExtractChapter = React.useCallback(async () => {
-    if (!novelId || !chapterId || extractingMemory) return;
-    setExtractingMemory(true);
-    try {
-      await bridge?.flush?.();
-      const res = await apiPost<{ skipped?: boolean; state?: string }>("/api/memory/extract", {
-        novelId,
-        chapterId,
-        trigger: "manual",
-      });
-      notifyDataChanged("memory");
-      if (!res?.skipped) {
-        toast({ title: tr("本章状态已抽取，请审阅后确认入账"), tone: "success" });
-        await refreshMemoryDiff();
-      }
-    } catch (error) {
-      toast({
-        title: tr("抽取本章状态失败"),
-        description: error instanceof Error ? error.message : String(error),
-        tone: "error",
-      });
-    } finally {
-      setExtractingMemory(false);
-    }
-  }, [novelId, chapterId, extractingMemory, bridge, refreshMemoryDiff, toast, tr]);
-
+  /* ---------------- 浮层 / 视图开关 ---------------- */
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [contextOpen, setContextOpen] = React.useState(false);
   const [agentSheetOpen, setAgentSheetOpen] = React.useState(false);
@@ -325,38 +404,48 @@ export function AiPanel({
   const [diffState, setDiffState] = React.useState<DiffState | null>(null);
   const [compareOpen, setCompareOpen] = React.useState(false);
   const [compareStreaming, setCompareStreaming] = React.useState(false);
-  const handleCompareStreaming = React.useCallback((streaming: boolean) => setCompareStreaming(streaming), []);
+  const handleCompareStreaming = React.useCallback((value: boolean) => setCompareStreaming(value), []);
 
   const openContextPreview = React.useCallback(() => {
-    preview.refresh();
+    capsule.refresh();
     setContextOpen(true);
-  }, [preview.refresh]);
+  }, [capsule.refresh]);
 
+  /* ---------------- 任务流与续传 ---------------- */
   const sendingRef = React.useRef(false);
   const [preparing, setPreparing] = React.useState(false);
-  const activeTabKeyRef = React.useRef(chat.activeKey);
-  activeTabKeyRef.current = chat.activeKey;
+  const activeTabKeyRef = React.useRef(conversation.activeKey);
+  activeTabKeyRef.current = conversation.activeKey;
   const codexAbortRef = React.useRef<AbortController | null>(null);
   const editAbortRef = React.useRef<AbortController | null>(null);
   const compareAbortRef = React.useRef<AbortController | null>(null);
   const wasCompareStreaming = React.useRef(false);
-
   React.useEffect(() => {
-    if (wasCompareStreaming.current && !compareStreaming) void statsApi.refresh();
+    if (wasCompareStreaming.current && !compareStreaming) void statsQuery.refresh();
     wasCompareStreaming.current = compareStreaming;
-  }, [compareStreaming, statsApi.refresh]);
+  }, [compareStreaming, statsQuery.refresh]);
 
   const agentRunIdRef = React.useRef(0);
-  const continuation = React.useRef<{ tab: string; runId: string; prefix: string; patchOnly?: boolean; skipReadTools?: boolean; scenePackText?: string; chapterId?: string | null; originalPrompt?: string } | null>(null);
+  const continuation = React.useRef<{
+    tab: string;
+    runId: string;
+    prefix: string;
+    patchOnly?: boolean;
+    skipReadTools?: boolean;
+    scenePackText?: string;
+    chapterId?: string | null;
+    originalPrompt?: string;
+  } | null>(null);
   const agentRunTabKeyRef = React.useRef<string | null>(null);
   /** 当前轮次在云端的 runId 与对应气泡：断线续接与显式取消都靠它。 */
   const activeCloudRunRef = React.useRef<{ runId: string; assistantId: string; tabKey: string } | null>(null);
+
   const resume = useAgentRunResume(
     {
       onProgress: ({ snapshot, run, live }) => {
         const active = activeCloudRunRef.current;
         if (!live || !active) return;
-        chat.patchExchange(active.assistantId, {
+        conversation.patchExchange(active.assistantId, {
           agentRun: run,
           content: snapshot.finalText || run.summary || tr("已重新连接，正在同步云端进度…"),
           status: snapshot.finished ? (run.status === "error" ? "error" : "complete") : "streaming",
@@ -366,7 +455,7 @@ export function AiPanel({
       onSettled: ({ run, live }) => {
         const active = activeCloudRunRef.current;
         if (live && active) {
-          chat.patchExchange(active.assistantId, {
+          conversation.patchExchange(active.assistantId, {
             agentRun: run,
             content: run.summary || tr("云端进度已同步"),
             status: run.status === "error" ? "error" : run.status === "aborted" ? "aborted" : "complete",
@@ -377,8 +466,8 @@ export function AiPanel({
           broadcastRun(run);
           toast({ title: tr("云端进度已同步"), tone: "success" });
         }
-        const pendingChapter = run.changes.find((change) => change.kind === "chapter" && change.state === "pending");
-        if (pendingChapter) setV2ReviewTarget({ run, changeId: pendingChapter.id });
+        const waiting = run.changes.find((item) => item.kind === "chapter" && item.state === "pending");
+        if (waiting) setV2ReviewTarget({ run, changeId: waiting.id });
         activeCloudRunRef.current = null;
       },
       onFailed: (message) => {
@@ -397,12 +486,12 @@ export function AiPanel({
       toast({ title: tr("已重新连接，正在同步云端进度…") });
       resume.resume(slot, false);
     };
-    const onVisibility = () => {
+    const onVisible = () => {
       if (document.visibilityState === "visible") tryResume();
     };
     tryResume();
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
   }, [novelId, resume, toast, tr]);
 
   React.useEffect(() => {
@@ -412,104 +501,115 @@ export function AiPanel({
       codexAbortRef.current?.abort();
       editAbortRef.current?.abort();
       compareAbortRef.current?.abort();
-      chat.stop();
+      conversation.stop();
       sendingRef.current = false;
     };
-  }, [novelId, chat.stop]);
+  }, [novelId, conversation.stop]);
 
   React.useEffect(() => {
-    if (!panel.followingRef.current) return;
+    if (!workspace.followingRef.current) return;
     const frame = requestAnimationFrame(() => {
-      if (panel.followingRef.current) panel.scrollToLatest();
-      else panel.setHasNewProgress(true);
+      if (workspace.followingRef.current) workspace.scrollToLatest();
+      else workspace.setHasNewProgress(true);
     });
     return () => cancelAnimationFrame(frame);
-  }, [chat.activeTab.messages, panel.followingRef, panel.scrollToLatest, panel.setHasNewProgress]);
+  }, [conversation.activeTab.messages, workspace.followingRef, workspace.scrollToLatest, workspace.setHasNewProgress]);
 
-  const noProvider = Boolean(settings) && providers !== undefined && (!target || !target.ready);
-  const narrow = useMediaQuery("(max-width: 767px)");
+  const noProvider = Boolean(settings) && providerList !== undefined && (!modelTarget || !modelTarget.ready);
   const activeProvider = React.useMemo(
-    () => providers?.items.find((provider) => provider.id === target?.providerId) ?? null,
-    [providers, target],
+    () => providerList?.items.find((provider) => provider.id === modelTarget?.providerId) ?? null,
+    [providerList, modelTarget],
   );
 
+  /* ---------------- 发送智能体任务 ---------------- */
   const sendAgent = React.useCallback(async (text: string, retryMessage?: UIMessage) => {
-    if (!text.trim() || chat.streaming || compareStreaming || sendingRef.current) return;
-    const runId = ++agentRunIdRef.current;
+    if (!text.trim() || conversation.streaming || compareStreaming || sendingRef.current) return;
+    const runToken = ++agentRunIdRef.current;
     sendingRef.current = true;
     setPreparing(true);
-    const originalKey = chat.activeKey;
-    const savedRequest = retryMessage ? readAgentRequestContext(retryMessage) : undefined;
-    // 「按诊断修改」的 patchOnly / 附带报告 / 目标章节合并与清空规则集中在纯函数里（见 patch-only-request.ts）
+    const originKey = conversation.activeKey;
+    const saved = retryMessage ? readAgentRequestContext(retryMessage) : undefined;
     const chosen = continuation.current;
-    const continuationActive = !retryMessage && chosen?.tab === originalKey && text.startsWith(chosen.prefix);
-    const patchOnlyRequest = resolvePatchOnlyRequest({
+    const continuationLive = !retryMessage && chosen?.tab === originKey && text.startsWith(chosen.prefix);
+    const patchOnly = resolvePatchOnlyRequest({
       retry: Boolean(retryMessage),
-      savedPatchOnly: savedRequest?.patchOnly,
-      savedSkipReadTools: savedRequest?.skipReadTools,
-      savedScenePackText: savedRequest?.scenePackText,
-      savedChapterId: savedRequest?.chapterId,
-      task: panel.task,
+      savedPatchOnly: saved?.patchOnly,
+      savedSkipReadTools: saved?.skipReadTools,
+      savedScenePackText: saved?.scenePackText,
+      savedChapterId: saved?.chapterId,
+      task: workspace.task,
       continuation: chosen,
-      continuationActive,
+      continuationActive: continuationLive,
       text,
       fallbackChapterId: chapterId ?? null,
     });
     const requestContext = {
-      agentId: savedRequest?.agentId ?? chat.activeTab.agentId,
-      chapterId: patchOnlyRequest.chapterId,
-      context: savedRequest?.context ?? panel.contextConfig,
-      mentions: retryMessage ? (savedRequest?.mentions ?? []) : [...panel.mentions],
+      agentId: saved?.agentId ?? conversation.activeTab.agentId,
+      chapterId: patchOnly.chapterId,
+      context: saved?.context ?? workspace.contextConfig,
+      mentions: retryMessage ? (saved?.mentions ?? []) : [...workspace.mentions],
       selection: retryMessage
-        ? savedRequest?.selection
-        : panel.contextConfig.includeSelection
-          ? (panel.task ? panel.task.selection : bridge?.getSelectionText().trim() || undefined)
+        ? saved?.selection
+        : workspace.contextConfig.includeSelection
+          ? (workspace.task ? workspace.task.selection : editorBridge?.getSelectionText().trim() || undefined)
           : undefined,
-      snapshot: retryMessage ? savedRequest?.snapshot : undefined,
-      scenePackText: patchOnlyRequest.scenePackText,
-      memes: retryMessage ? savedRequest?.memes : panel.task?.memes,
-      patchOnly: patchOnlyRequest.patchOnly,
-      skipReadTools: patchOnlyRequest.skipReadTools,
+      snapshot: retryMessage ? saved?.snapshot : undefined,
+      scenePackText: patchOnly.scenePackText,
+      memes: retryMessage ? saved?.memes : workspace.task?.memes,
+      patchOnly: patchOnly.patchOnly,
+      skipReadTools: patchOnly.skipReadTools,
     };
     const selection = requestContext.selection;
-    const writingPreset = retryMessage ? undefined : /^shortcut-(continue|expand|polish|deai)$/.exec(panel.task?.id ?? "")?.[1] as AgentRequest["writingPreset"];
-    const range = !retryMessage && selection && selection === bridge?.getSelectionText().trim()
-      && bridge?.getChapterId?.() === requestContext.chapterId ? bridge.getSelectionRange?.() : undefined;
+    const writingPreset = retryMessage
+      ? undefined
+      : (WRITING_PRESET_PATTERN.exec(workspace.task?.id ?? "")?.[1] as AgentRequest["writingPreset"]);
+    const liveSelection = editorBridge?.getSelectionText().trim();
+    const range = !retryMessage && selection && selection === liveSelection && editorBridge?.getChapterId?.() === requestContext.chapterId
+      ? editorBridge.getSelectionRange?.()
+      : undefined;
     const selectionReference = range ? { ...range, chapterTitle: chapterTitle ?? "" } : undefined;
 
     try {
-      await bridge?.flush?.();
+      await editorBridge?.flush?.();
     } catch {
-      if (runId === agentRunIdRef.current) {
+      if (runToken === agentRunIdRef.current) {
         sendingRef.current = false;
         setPreparing(false);
       }
       return;
     }
-    if (runId !== agentRunIdRef.current) return;
+    if (runToken !== agentRunIdRef.current) return;
 
-    const historyMessages = retryMessage
-      ? chat.activeTab.messages.slice(0, Math.max(0, chat.activeTab.messages.findIndex((m) => m.id === retryMessage.id) - 1))
-      : chat.activeTab.messages;
-    const history = historyMessages.filter((m) => m.status !== "streaming").slice(-10).map((m) => ({ role: m.role, content: m.content }));
-    const previous = [...(retryMessage ? [retryMessage] : chat.activeTab.messages)].reverse().flatMap((m) => m.actions).find((a) => a.type === "agent-run");
-    const lastRunId = previous && typeof previous.payload === "object" && previous.payload ? (previous.payload as { runId?: string }).runId : undefined;
-    const previousRunId = continuationActive && chosen ? chosen.runId : lastRunId;
+    const historySource = retryMessage
+      ? conversation.activeTab.messages.slice(0, Math.max(0, conversation.activeTab.messages.findIndex((item) => item.id === retryMessage.id) - 1))
+      : conversation.activeTab.messages;
+    const history = historySource
+      .filter((item) => item.status !== "streaming")
+      .slice(-10)
+      .map((item) => ({ role: item.role, content: item.content }));
+    const lastRunAction = [...(retryMessage ? [retryMessage] : conversation.activeTab.messages)]
+      .reverse()
+      .flatMap((item) => item.actions)
+      .find((item) => item.type === "agent-run");
+    const lastRunId = lastRunAction && isRecord(lastRunAction.payload) ? (lastRunAction.payload as { runId?: string }).runId : undefined;
+    const previousRunId = continuationLive && chosen ? chosen.runId : lastRunId;
     const references = requestContext.mentions;
-    const attached = panel.referenceSnapshots[originalKey];
-    const snapshot = requestContext.snapshot ?? (retryMessage ? undefined : panel.task?.snapshot ?? (attached && (!attached.id || references.some((m) => m.type === attached.kind && m.id === attached.id)) ? attached : undefined));
+    const attached = workspace.referenceSnapshots[originKey];
+    const snapshot = requestContext.snapshot ?? (retryMessage
+      ? undefined
+      : workspace.task?.snapshot ?? (attached && (!attached.id || references.some((item) => item.type === attached.kind && item.id === attached.id)) ? attached : undefined));
     requestContext.snapshot = snapshot;
 
-    const sessionId = await chat.prepareSession();
-    if (runId !== agentRunIdRef.current) return;
-    if (activeTabKeyRef.current !== originalKey) {
+    const sessionId = await conversation.prepareSession();
+    if (runToken !== agentRunIdRef.current) return;
+    if (activeTabKeyRef.current !== originKey) {
       sendingRef.current = false;
       setPreparing(false);
       return;
     }
 
-    const assistantId = chat.beginExchange(patchOnlyRequest.outgoingText, retryMessage?.id, selection ? {
-      id: String(runId),
+    const assistantId = conversation.beginExchange(patchOnly.outgoingText, retryMessage?.id, selection ? {
+      id: String(runToken),
       type: "selection-reference",
       label: "引用正文",
       payload: { text: selection, reference: selectionReference },
@@ -518,28 +618,55 @@ export function AiPanel({
     setPreparing(false);
     const controller = new AbortController();
     editAbortRef.current = controller;
-    agentRunTabKeyRef.current = originalKey;
-    if (continuation.current?.tab === originalKey && !retryMessage) continuation.current = null;
-    panel.setDraft("");
-    panel.setMentions([]);
-    panel.setTask(null);
-    panel.setReferenceSnapshots((prev) => ({ ...prev, [originalKey]: undefined }));
+    agentRunTabKeyRef.current = originKey;
+    if (continuation.current?.tab === originKey && !retryMessage) continuation.current = null;
+    workspace.setDraft("");
+    workspace.setMentions([]);
+    workspace.setTask(null);
+    workspace.setReferenceSnapshots((prev) => ({ ...prev, [originKey]: undefined }));
 
     let currentRun: AgentRun | undefined;
     let streamDone = false;
     let agentThought: UIMessage["agentThought"];
     let agentReply = "";
     let action: AiAction | undefined;
+
     const receiveRun = (run: AgentRun) => {
       const newlyReady = run.status === "ready" && currentRun?.status !== "ready";
       currentRun = run;
-      const pendingChapter = run.changes.find((change) => change.kind === "chapter" && !isChapterOperation(change) && change.state === "pending");
-      if (pendingChapter) setV2ReviewTarget({ run, changeId: pendingChapter.id });
+      const waitingChapter = run.changes.find((item) => item.kind === "chapter" && !isChapterOperation(item) && item.state === "pending");
+      if (waitingChapter) setV2ReviewTarget({ run, changeId: waitingChapter.id });
       else if (run.status !== "running") setV2ReviewTarget(null);
-      if (newlyReady && activeTabKeyRef.current === originalKey && pendingChapter) {
-        requestAutoReview(run);
-      }
+      if (newlyReady && activeTabKeyRef.current === originKey && waitingChapter) requestAutoReview(run);
     };
+
+    const baseSkill = !retryMessage && workspace.task?.skillId ? workspace.task.skillId : activeSkill;
+    const needsWritable = Boolean(patchOnly.patchOnly || patchOnly.skipReadTools);
+    const skillId = needsWritable && getAgentSkill(baseSkill).readOnly ? "scene_writer" : baseSkill;
+    const skillSpecOverride = (!retryMessage && workspace.task?.skillId) || skillId !== activeSkill ? getAgentSkill(skillId) : null;
+    const pausedRun = skillId === "chief_editor" && !retryMessage
+      ? [...conversation.activeTab.messages].reverse().find((item) => Boolean(item.agentRun?.chiefEditorPaused))?.agentRun
+      : undefined;
+    const resolvedProfileId = tabOverride
+      ? tabOverride.profileId
+      : !retryMessage && (workspace.task?.id.startsWith("archive-conflict") || ((!workspace.task?.skillId && activeSkill === "chief_editor") || workspace.task?.skillId === "chief_editor"))
+        ? undefined
+        : routedProfile?.id;
+    const skillOptions = routedProfile ? {
+      skill: skillId,
+      ...(skillId === "chief_editor"
+        ? {
+            chiefEditorPreset,
+            pauseOnMajorFork,
+            ...(pausedRun?.chiefEditorPaused ? { resumeFromRunId: pausedRun.id } : {}),
+          }
+        : {}),
+      enableBeatPlan: skillSpecOverride ? skillSpecOverride.defaultEnableBeatPlan : enableBeatPlan,
+      approvedBeats: approvedBeatsRef.current,
+      composeMode: approvedBeatsRef.current && approvedBeatsRef.current.length >= 2 ? v2ComposeMode : undefined,
+      enableCritic: suppressCriticOnceRef.current ? false : (skillSpecOverride ? skillSpecOverride.defaultEnableCritic : enableCritic),
+      allowMcp: skillSpecOverride ? skillSpecOverride.allowMcpByDefault : allowMcp,
+    } : {};
 
     try {
       await streamAiAgent({
@@ -547,7 +674,7 @@ export function AiPanel({
         chapterId: requestContext.chapterId,
         sessionId: sessionId || undefined,
         agentId: requestContext.agentId,
-        message: patchOnlyRequest.outgoingText,
+        message: patchOnly.outgoingText,
         snapshot,
         scenePackText: requestContext.scenePackText,
         memes: requestContext.memes,
@@ -558,200 +685,181 @@ export function AiPanel({
         selectionReference,
         mentions: references,
         context: requestContext.context,
-        profileId: sessionModelOverride
-          ? sessionModelOverride.profileId
-          : !retryMessage && (panel.task?.id.startsWith("archive-conflict") || ((!panel.task?.skillId && activeSkill === "chief_editor") || panel.task?.skillId === "chief_editor"))
-            ? undefined
-            : activeGatewayProfile?.id,
-        ...(sessionModelOverride?.model ? { model: sessionModelOverride.model } : {}),
-        ...(activeGatewayProfile ? (() => {
-          const baseSkillId = !retryMessage && panel.task?.skillId ? panel.task.skillId : activeSkill;
-          // 防只读技能粘滞：patchOnly / skipReadTools 改稿发送时若面板仍停在只读技能，强制切回 scene_writer
-          const needsWritableSkill = Boolean(patchOnlyRequest.patchOnly || patchOnlyRequest.skipReadTools);
-          const routedSkillId = needsWritableSkill && getAgentSkill(baseSkillId).readOnly ? "scene_writer" : baseSkillId;
-          const routedSpec =
-            (!retryMessage && panel.task?.skillId) || routedSkillId !== activeSkill
-              ? getAgentSkill(routedSkillId)
-              : null;
-          const lastPausedRun =
-            routedSkillId === "chief_editor" && !retryMessage
-              ? [...chat.activeTab.messages].reverse().find((m) => Boolean(m.agentRun?.chiefEditorPaused))?.agentRun
-              : undefined;
-          return {
-            skill: routedSkillId,
-            ...(routedSkillId === "chief_editor"
-              ? {
-                  chiefEditorPreset,
-                  pauseOnMajorFork,
-                  ...(lastPausedRun?.chiefEditorPaused ? { resumeFromRunId: lastPausedRun.id } : {}),
-                }
-              : {}),
-            enableBeatPlan: routedSpec ? routedSpec.defaultEnableBeatPlan : enableBeatPlan,
-            approvedBeats: approvedBeatsRef.current,
-            composeMode: approvedBeatsRef.current && approvedBeatsRef.current.length >= 2 ? v2ComposeMode : undefined,
-            enableCritic: suppressCriticOnceRef.current ? false : (routedSpec ? routedSpec.defaultEnableCritic : enableCritic),
-            allowMcp: routedSpec ? routedSpec.allowMcpByDefault : allowMcp,
-          };
-        })() : {}),
-        excludedTagIds: panel.excludedTagIds.length > 0 ? panel.excludedTagIds : undefined,
-        castEntityIds: panel.task?.castEntityIds?.length ? panel.task.castEntityIds : undefined,
-        mode: panel.task?.mode,
-        patchOnly: patchOnlyRequest.patchOnly,
-        skipReadTools: patchOnlyRequest.skipReadTools,
+        profileId: resolvedProfileId,
+        ...(tabOverride?.model ? { model: tabOverride.model } : {}),
+        ...skillOptions,
+        excludedTagIds: workspace.excludedTagIds.length > 0 ? workspace.excludedTagIds : undefined,
+        castEntityIds: workspace.task?.castEntityIds?.length ? workspace.task.castEntityIds : undefined,
+        mode: workspace.task?.mode,
+        patchOnly: patchOnly.patchOnly,
+        skipReadTools: patchOnly.skipReadTools,
         writingPreset,
       }, {
         signal: controller.signal,
         onEvent: (event) => {
-          if (runId !== agentRunIdRef.current) return;
-          if (event.type === "meta") {
-            chat.patchExchange(assistantId, { provider: event.provider, model: event.model });
-            // 拿到 runId 立刻写恢复槽：锁屏 / 断网 / 刷新后靠它把云端进度接回来。
-            if (event.runId) {
-              activeCloudRunRef.current = { runId: event.runId, assistantId, tabKey: originalKey };
-              resume.track({
-                runId: event.runId,
-                novelId,
-                chapterId: requestContext.chapterId ?? null,
-                tabKey: originalKey,
-                assistantId,
-              });
+          if (runToken !== agentRunIdRef.current) return;
+          switch (event.type) {
+            case "meta":
+              conversation.patchExchange(assistantId, { provider: event.provider, model: event.model });
+              // 拿到 runId 立刻写恢复槽：锁屏 / 断网 / 刷新后靠它把云端进度接回来。
+              if (event.runId) {
+                activeCloudRunRef.current = { runId: event.runId, assistantId, tabKey: originKey };
+                resume.track({
+                  runId: event.runId,
+                  novelId,
+                  chapterId: requestContext.chapterId ?? null,
+                  tabKey: originKey,
+                  assistantId,
+                });
+              }
+              return;
+            case "action": {
+              const raw = isRecord(event.action.payload) ? event.action.payload : {};
+              action = { ...event.action, payload: { ...raw, requestContext: raw.requestContext ?? requestContext } };
+              conversation.patchExchange(assistantId, { actions: [action] });
+              return;
             }
-          }
-          if (event.type === "action") {
-            const payload = isRecord(event.action.payload) ? event.action.payload : {};
-            action = { ...event.action, payload: { ...payload, requestContext: payload.requestContext ?? requestContext } };
-            chat.patchExchange(assistantId, { actions: [action] });
-          }
-          if (event.type === "agent") {
-            receiveRun(event.run);
-            agentThought = undefined;
-            agentReply = "";
-            chat.patchExchange(assistantId, {
-              agentRun: event.run,
-              agentThought,
-              agentReply,
-              content: event.run.summary || (event.run.status === "running" ? tr("正在处理任务") : ""),
-              status: event.run.status === "running" ? "streaming" : event.run.status === "error" ? "error" : event.run.status === "aborted" ? "aborted" : "complete",
-              error: event.run.error,
-              usage: event.run.usage,
-            });
-          }
-          if (event.type === "agent-thinking" && currentRun) {
-            const { phase, thought } = event;
-            if (phase === "end") {
+            case "agent":
+              receiveRun(event.run);
               agentThought = undefined;
-              if (thought.text.trim()) currentRun = { ...currentRun, thoughts: [...(currentRun.thoughts ?? []), thought] };
-              chat.patchExchange(assistantId, { agentRun: currentRun, agentThought });
-            } else {
-              const nextText = agentThought?.id === thought.id ? agentThought.text + thought.text : thought.text;
-              agentThought = { ...thought, text: nextText };
-              if (phase === "start") agentReply = "";
-              chat.patchExchange(assistantId, { agentThought, agentReply });
+              agentReply = "";
+              conversation.patchExchange(assistantId, {
+                agentRun: event.run,
+                agentThought,
+                agentReply,
+                content: event.run.summary || (event.run.status === "running" ? tr("正在处理任务") : ""),
+                status: event.run.status === "running" ? "streaming" : event.run.status === "error" ? "error" : event.run.status === "aborted" ? "aborted" : "complete",
+                error: event.run.error,
+                usage: event.run.usage,
+              });
+              return;
+            case "agent-thinking": {
+              if (!currentRun) return;
+              const { phase, thought } = event;
+              if (phase === "end") {
+                agentThought = undefined;
+                if (thought.text.trim()) currentRun = { ...currentRun, thoughts: [...(currentRun.thoughts ?? []), thought] };
+                conversation.patchExchange(assistantId, { agentRun: currentRun, agentThought });
+              } else {
+                const merged = agentThought?.id === thought.id ? agentThought.text + thought.text : thought.text;
+                agentThought = { ...thought, text: merged };
+                if (phase === "start") agentReply = "";
+                conversation.patchExchange(assistantId, { agentThought, agentReply });
+              }
+              return;
             }
+            case "delta":
+              agentReply += event.text;
+              lastDraftTextRef.current = agentReply;
+              lastAssistantIdRef.current = assistantId;
+              conversation.patchExchange(assistantId, { agentReply });
+              return;
+            case "tool_call_start":
+              setV2Traces((prev) => [
+                ...prev,
+                {
+                  id: event.id,
+                  step: event.step,
+                  toolName: event.name,
+                  argsSummary: event.argsSummary,
+                  status: "running",
+                  ...(event.parallelGroupId ? { parallelGroupId: event.parallelGroupId } : {}),
+                },
+              ]);
+              return;
+            case "tool_call_result":
+              setV2Traces((prev) =>
+                prev.map((item) =>
+                  item.id === event.id
+                    ? {
+                        ...item,
+                        ok: event.ok,
+                        resultSummary: event.summary,
+                        durationMs: event.durationMs,
+                        status: event.ok ? "done" : "error",
+                        ...(event.parallelGroupId ? { parallelGroupId: event.parallelGroupId } : {}),
+                      }
+                    : item,
+                ),
+              );
+              return;
+            case "beat_plan":
+              setV2BeatPlan(event.plan);
+              return;
+            case "beat_progress":
+              setV2BeatProgress({
+                beatIndex: event.beatIndex,
+                totalBeats: event.totalBeats,
+                status: event.status,
+                tier1IssuesCount: event.tier1IssuesCount,
+              });
+              return;
+            case "text_patch":
+              setV2TextPatches((prev) => [...prev, event.proposal]);
+              return;
+            case "memory_patch_proposal":
+              setV2MemoryPatches((prev) => [...prev, event.proposal]);
+              return;
+            case "critic_report":
+              setV2CriticReport(event.report);
+              return;
+            case "agent-preview":
+              if (!currentRun) return;
+              currentRun = { ...currentRun, preview: currentRun.preview + event.text };
+              conversation.patchExchange(assistantId, { agentRun: currentRun });
+              return;
+            case "error":
+              conversation.patchExchange(assistantId, {
+                agentThought: undefined,
+                agentReply: "",
+                status: "error",
+                error: event.message,
+                content: currentRun?.summary || tr("任务未完成"),
+              });
+              return;
+            case "done":
+              conversation.patchExchange(assistantId, { usage: event.usage });
+              return;
+            default:
+              return;
           }
-          if (event.type === "delta") {
-            agentReply += event.text;
-            lastDraftTextRef.current = agentReply;
-            lastAssistantIdRef.current = assistantId;
-            chat.patchExchange(assistantId, { agentReply });
-          }
-          if (event.type === "tool_call_start") {
-            setV2Traces((prev) => [
-              ...prev,
-              {
-                id: event.id,
-                step: event.step,
-                toolName: event.name,
-                argsSummary: event.argsSummary,
-                status: "running",
-                ...(event.parallelGroupId ? { parallelGroupId: event.parallelGroupId } : {}),
-              },
-            ]);
-          }
-          if (event.type === "tool_call_result") {
-            setV2Traces((prev) =>
-              prev.map((item) =>
-                item.id === event.id
-                  ? {
-                      ...item,
-                      ok: event.ok,
-                      resultSummary: event.summary,
-                      durationMs: event.durationMs,
-                      status: event.ok ? "done" : "error",
-                      ...(event.parallelGroupId ? { parallelGroupId: event.parallelGroupId } : {}),
-                    }
-                  : item,
-              ),
-            );
-          }
-          if (event.type === "beat_plan") {
-            setV2BeatPlan(event.plan);
-          }
-          if (event.type === "beat_progress") {
-            setV2BeatProgress({
-              beatIndex: event.beatIndex,
-              totalBeats: event.totalBeats,
-              status: event.status,
-              tier1IssuesCount: event.tier1IssuesCount,
-            });
-          }
-          if (event.type === "text_patch") {
-            setV2TextPatches((prev) => [...prev, event.proposal]);
-          }
-          if (event.type === "memory_patch_proposal") {
-            setV2MemoryPatches((prev) => [...prev, event.proposal]);
-          }
-          if (event.type === "critic_report") {
-            setV2CriticReport(event.report);
-          }
-          if (event.type === "agent-preview" && currentRun) {
-            currentRun = { ...currentRun, preview: currentRun.preview + event.text };
-            chat.patchExchange(assistantId, { agentRun: currentRun });
-          }
-          if (event.type === "error") chat.patchExchange(assistantId, { agentThought: undefined, agentReply: "", status: "error", error: event.message, content: currentRun?.summary || tr("任务未完成") });
-          if (event.type === "done") chat.patchExchange(assistantId, { usage: event.usage });
         },
       });
       streamDone = true;
-    } catch (e) {
+    } catch (error) {
       const cloudRun = activeCloudRunRef.current;
-      const unexpectedBreak = !controller.signal.aborted && runId === agentRunIdRef.current && Boolean(cloudRun);
-      if (unexpectedBreak && cloudRun) {
+      const dropped = !controller.signal.aborted && runToken === agentRunIdRef.current && Boolean(cloudRun);
+      if (dropped && cloudRun) {
         // SSE 意外中断（手机锁屏 / 切微信 / 网络抖动）：不报错，直接轮询续接云端进度。
-        chat.patchExchange(assistantId, {
+        conversation.patchExchange(assistantId, {
           agentThought: undefined,
           content: tr("已重新连接，正在同步云端进度…"),
           status: "streaming",
         });
         resume.resume(
-          {
-            runId: cloudRun.runId,
-            novelId,
-            chapterId: requestContext.chapterId ?? null,
-            at: Date.now(),
-            tabKey: cloudRun.tabKey,
-            assistantId: cloudRun.assistantId,
-          },
+          { runId: cloudRun.runId, novelId, chapterId: requestContext.chapterId ?? null, at: Date.now(), tabKey: cloudRun.tabKey, assistantId: cloudRun.assistantId },
           true,
         );
-      } else if (runId === agentRunIdRef.current) {
+      } else if (runToken === agentRunIdRef.current) {
         const aborted = controller.signal.aborted;
         const content = aborted && !currentRun?.answering ? "" : currentRun?.summary || tr("任务未完成");
-        const error = aborted
-          ? currentRun?.changes.some((change) => change.state === "pending") ? tr("已停止，完成的候选已保留") : tr("已停止")
-          : e instanceof Error ? e.message : tr("任务失败");
-        const agentRun = aborted && currentRun ? { ...currentRun, status: "aborted" as const, summary: content, error } : currentRun;
-        chat.patchExchange(assistantId, { agentRun, agentThought: undefined, agentReply: "", status: aborted ? "aborted" : "error", content, error });
+        const reason = aborted
+          ? currentRun?.changes.some((item) => item.state === "pending") ? tr("已停止，完成的候选已保留") : tr("已停止")
+          : error instanceof Error ? error.message : tr("任务失败");
+        const agentRun = aborted && currentRun ? { ...currentRun, status: "aborted" as const, summary: content, error: reason } : currentRun;
+        conversation.patchExchange(assistantId, { agentRun, agentThought: undefined, agentReply: "", status: aborted ? "aborted" : "error", content, error: reason });
       }
-      if (action && !unexpectedBreak && runId === agentRunIdRef.current) {
+      if (action && !dropped && runToken === agentRunIdRef.current) {
         const savedRunId = (action.payload as { runId: string }).runId;
         try {
-          const saved = await apiGet<AgentRun>(`/api/ai/agent/${savedRunId}?novelId=${encodeURIComponent(novelId)}`);
-          if (runId === agentRunIdRef.current && (!controller.signal.aborted || saved.status !== "running")) {
-            receiveRun(saved);
-            chat.patchExchange(assistantId, { agentRun: saved });
+          const stored = await apiGet<AgentRun>(`/api/ai/agent/${savedRunId}?novelId=${encodeURIComponent(novelId)}`);
+          if (runToken === agentRunIdRef.current && (!controller.signal.aborted || stored.status !== "running")) {
+            receiveRun(stored);
+            conversation.patchExchange(assistantId, { agentRun: stored });
           }
-        } catch {}
+        } catch {
+          /* 忽略回查失败 */
+        }
       }
     } finally {
       // 流正常收尾：清掉恢复槽，别让下一次刷新误续接一个已完结的 run。
@@ -759,54 +867,54 @@ export function AiPanel({
         resume.release(activeCloudRunRef.current?.runId);
         activeCloudRunRef.current = null;
       }
-      if (currentRun?.changes.some((change) => change.kind === "blueprint")) notifyDataChanged("blueprint-review");
-      if (runId === agentRunIdRef.current) {
+      if (currentRun?.changes.some((item) => item.kind === "blueprint")) notifyDataChanged("blueprint-review");
+      if (runToken === agentRunIdRef.current) {
         sendingRef.current = false;
         editAbortRef.current = null;
-        if (agentRunTabKeyRef.current === originalKey) agentRunTabKeyRef.current = null;
-        await chat.endExchange({ persist: !sessionId });
+        if (agentRunTabKeyRef.current === originKey) agentRunTabKeyRef.current = null;
+        await conversation.endExchange({ persist: !sessionId });
       }
     }
-  }, [bridge, chat, compareStreaming, novelId, chapterId, chapterTitle, panel, tr, resume]);
+  }, [editorBridge, conversation, compareStreaming, novelId, chapterId, chapterTitle, workspace, tr, resume, activeSkill, chiefEditorPreset, pauseOnMajorFork, enableBeatPlan, enableCritic, allowMcp, v2ComposeMode, routedProfile, tabOverride]);
 
   React.useEffect(() => {
-    if (!panel.task?.skillId) return;
-    const spec = getAgentSkill(panel.task.skillId);
+    if (!workspace.task?.skillId) return;
+    const spec = getAgentSkill(workspace.task.skillId);
     setActiveSkill(spec.id);
     setEnableBeatPlan(spec.defaultEnableBeatPlan);
     setEnableCritic(spec.defaultEnableCritic);
     setAllowMcp(spec.allowMcpByDefault);
-  }, [panel.task?.skillId]);
+  }, [workspace.task?.skillId]);
 
   React.useEffect(() => {
-    const text = panel.pendingAutoSendRef.current;
-    if (!text || chat.streaming || compareStreaming) return;
-    panel.pendingAutoSendRef.current = null;
-    void sendAgent(text);
-  }, [panel.task, panel.pendingAutoSendRef, sendAgent, chat.streaming, compareStreaming]);
+    const queued = workspace.pendingAutoSendRef.current;
+    if (!queued || conversation.streaming || compareStreaming) return;
+    workspace.pendingAutoSendRef.current = null;
+    void sendAgent(queued);
+  }, [workspace.task, workspace.pendingAutoSendRef, sendAgent, conversation.streaming, compareStreaming]);
 
   // 切换章节时丢弃遗留的「按诊断修改」待发任务（patchOnly / 附带报告 / 目标章节），避免串台污染普通问答
   const taskChapterRef = React.useRef(chapterId);
   React.useEffect(() => {
     if (taskChapterRef.current === chapterId) return;
     taskChapterRef.current = chapterId;
-    panel.setTask(null);
-  }, [chapterId, panel.setTask]);
+    workspace.setTask(null);
+  }, [chapterId, workspace.setTask]);
 
-  const handleSend = React.useCallback(() => sendAgent(panel.draft.trim()), [sendAgent, panel.draft]);
+  const handleSend = React.useCallback(() => sendAgent(workspace.draft.trim()), [sendAgent, workspace.draft]);
   const sendAgentRef = React.useRef(sendAgent);
   sendAgentRef.current = sendAgent;
 
   const handleRetry = React.useCallback((message: UIMessage) => {
-    const messages = chatRef.current.activeTab.messages;
-    const index = messages.findIndex((m) => m.id === message.id);
-    const original = messages.slice(0, index).reverse().find((m) => m.role === "user");
+    const messages = conversationRef.current.activeTab.messages;
+    const index = messages.findIndex((item) => item.id === message.id);
+    const original = messages.slice(0, index).reverse().find((item) => item.role === "user");
     if (original) void sendAgentRef.current(original.content, message);
   }, []);
 
   const handleDeleteMessage = React.useCallback(async (message: UIMessage) => {
     try {
-      await chatRef.current.removeMessage(message.id);
+      await conversationRef.current.removeMessage(message.id);
     } catch (error) {
       toast({ title: tr("消息删除失败"), description: error instanceof Error ? error.message : tr("请稍后重试。"), tone: "error" });
     }
@@ -814,17 +922,24 @@ export function AiPanel({
 
   const handleCloseTab = React.useCallback((key: string) => {
     if (agentRunTabKeyRef.current === key) editAbortRef.current?.abort();
-    chat.closeTab(key);
-  }, [chat.closeTab]);
+    conversation.closeTab(key);
+  }, [conversation.closeTab]);
 
   const handleSessionDeleted = React.useCallback((sessionId: string) => {
-    if (chat.tabs.some((tab) => tab.sessionId === sessionId && tab.key === agentRunTabKeyRef.current)) {
+    if (conversation.tabs.some((tab) => tab.sessionId === sessionId && tab.key === agentRunTabKeyRef.current)) {
       editAbortRef.current?.abort();
     }
-    chat.closeSession(sessionId);
-  }, [chat.closeSession, chat.tabs]);
+    conversation.closeSession(sessionId);
+  }, [conversation.closeSession, conversation.tabs]);
 
-  const handleContinue = React.useCallback((text: string, runId: string, options?: { patchOnly?: boolean; skipReadTools?: boolean; autoSend?: boolean; scenePackText?: string; chapterId?: string | null; originalPrompt?: string }) => {
+  const handleContinue = React.useCallback((text: string, runId: string, options?: {
+    patchOnly?: boolean;
+    skipReadTools?: boolean;
+    autoSend?: boolean;
+    scenePackText?: string;
+    chapterId?: string | null;
+    originalPrompt?: string;
+  }) => {
     continuation.current = {
       tab: activeTabKeyRef.current,
       runId,
@@ -836,23 +951,23 @@ export function AiPanel({
       originalPrompt: options?.originalPrompt,
     };
     if ((options?.patchOnly || options?.skipReadTools) && getAgentSkill(activeSkill).readOnly) {
-      const writerSpec = getAgentSkill("scene_writer");
-      setActiveSkill(writerSpec.id);
-      setEnableBeatPlan(writerSpec.defaultEnableBeatPlan);
-      setEnableCritic(writerSpec.defaultEnableCritic);
-      setAllowMcp(writerSpec.allowMcpByDefault);
+      const writer = getAgentSkill("scene_writer");
+      setActiveSkill(writer.id);
+      setEnableBeatPlan(writer.defaultEnableBeatPlan);
+      setEnableCritic(writer.defaultEnableCritic);
+      setAllowMcp(writer.allowMcpByDefault);
     }
     if (options?.autoSend) {
       void sendAgentRef.current(text);
       return;
     }
-    panel.setDrafts((prev) => ({ ...prev, [activeTabKeyRef.current]: text }));
-    panel.setFocusSignal((value) => value + 1);
-  }, [activeSkill, panel.setDrafts, panel.setFocusSignal]);
+    workspace.setDrafts((prev) => ({ ...prev, [activeTabKeyRef.current]: text }));
+    workspace.setFocusSignal((value) => value + 1);
+  }, [activeSkill, workspace.setDrafts, workspace.setFocusSignal]);
 
   const handleCopy = React.useCallback(async (message: UIMessage) => {
     try {
-      const content = message.actions.some((action) => action.type === "agent-run") ? displayAgentReply(message.content) : message.content;
+      const content = message.actions.some((item) => item.type === "agent-run") ? displayAgentReply(message.content) : message.content;
       await copyText([content, message.error].filter(Boolean).join("\n\n"));
       toast({ title: tr("已复制"), tone: "success" });
     } catch {
@@ -861,13 +976,13 @@ export function AiPanel({
   }, [toast, tr]);
 
   const handleNewTab = React.useCallback(() => {
-    if (!chat.newTab()) {
+    if (!conversation.newTab()) {
       toast({ title: tr("最多同时打开 3 个会话"), description: tr("请先关闭一个会话，再新建。"), tone: "error" });
     }
-  }, [chat, toast, tr]);
+  }, [conversation, toast, tr]);
 
   const handleOpenSession = React.useCallback((session: ChatSession) => {
-    void chat.openSession(session).then((result) => {
+    void conversation.openSession(session).then((result) => {
       if (!result.ok) {
         if (result.reason === "context-changed") return;
         toast({
@@ -879,7 +994,7 @@ export function AiPanel({
       }
       setHistoryOpen(false);
     });
-  }, [chat, toast, tr]);
+  }, [conversation, toast, tr]);
 
   const handleCreateSession = React.useCallback((session: ChatSession | null) => {
     setHistoryOpen(false);
@@ -898,52 +1013,56 @@ export function AiPanel({
       return;
     }
     if (action.type === "replace-chapter") {
-      setDiffState({ beforeHtml: bridge?.getHtml() ?? "", afterHtml: actionToHtml(payload), action });
+      setDiffState({ beforeHtml: editorBridge?.getHtml() ?? "", afterHtml: actionToHtml(payload), action });
     } else {
       setPendingAction({ action, text: payload });
     }
-  }, [bridge, toast, tr]);
+  }, [editorBridge, toast, tr]);
 
   const applyPendingAction = React.useCallback(() => {
     if (!pendingAction) return;
-    if (!bridge) {
+    if (!editorBridge) {
       toast({ title: tr("当前页面没有编辑器桥，无法应用"), tone: "error" });
       return;
     }
     const { action, text } = pendingAction;
     if (action.type === "insert") {
-      if (bridge.insertHtml) bridge.insertHtml(textToInsertHtml(text));
-      else bridge.insertText(text);
+      if (editorBridge.insertHtml) editorBridge.insertHtml(textToInsertHtml(text));
+      else editorBridge.insertText(text);
     } else if (action.type === "append") {
-      bridge.appendText(text);
+      editorBridge.appendText(text);
     } else if (action.type === "replace-selection") {
-      bridge.replaceSelection(text);
+      editorBridge.replaceSelection(text);
     }
-    bridge.focus();
+    editorBridge.focus();
     notifyDataChanged();
     toast({ title: tr("已应用：{label}", { label: tr(ACTION_LABEL[action.type] ?? action.label) }), tone: "success" });
     setPendingAction(null);
-  }, [bridge, pendingAction, toast, tr]);
+  }, [editorBridge, pendingAction, toast, tr]);
 
   const applyDiff = React.useCallback((html: string, acceptedIds: string[]) => {
-    if (!bridge?.setHtml) {
+    if (!editorBridge?.setHtml) {
       toast({ title: tr("当前编辑器不支持整章写回"), description: tr("可先复制内容手动粘贴。"), tone: "error" });
       return;
     }
-    bridge.setHtml(html);
-    bridge.focus();
+    editorBridge.setHtml(html);
+    editorBridge.focus();
     notifyDataChanged();
     toast({ title: tr("已应用 {count} 处改动", { count: acceptedIds.length }), tone: "success" });
     setDiffState(null);
-  }, [bridge, toast, tr]);
+  }, [editorBridge, toast, tr]);
 
-  const budget = panel.contextConfig.contextBudget;
+  const budget = workspace.contextConfig.contextBudget;
   const rootClass = cn(
     "flex h-full min-h-0 w-full flex-col border-line bg-surface text-ink",
     !compact && "max-w-[440px] border-l",
     compact && onClose && "fixed inset-0 z-40 border-l-0",
     className,
   );
+
+  const composerPlaceholder = tabAgentId === "setting"
+    ? tr("新建设定、修改角色或整理资料，生成后审阅改动…")
+    : tr("输入要求，/ 选技能，@ 引用资料…");
 
   return (
     <section className={cn(rootClass, "ai-surface")} aria-label={tr("AI 助手面板")}>
@@ -953,57 +1072,54 @@ export function AiPanel({
         onCompare={() => setCompareOpen(true)}
         onHistory={() => setHistoryOpen(true)}
         onClose={onClose ? () => { compareAbortRef.current?.abort(); onClose(); } : undefined}
-        tabs={chat.tabs}
-        activeKey={chat.activeKey}
+        tabs={conversation.tabs}
+        activeKey={conversation.activeKey}
         settings={settings}
-        onSelectTab={chat.selectTab}
+        onSelectTab={conversation.selectTab}
         onCloseTab={handleCloseTab}
         onNewTab={handleNewTab}
       />
 
-      {hasAgentChoice && chat.activeTab.messages.length === 0 ? (
+      {allowAgentSwitch && conversation.activeTab.messages.length === 0 && (
         <div className="shrink-0 border-b border-line px-2.5 py-1.5">
-          <AgentPicker value={chat.activeTab.agentId} onChange={chat.setAgent} agents={agents} className="w-full" />
+          <AgentPicker value={conversation.activeTab.agentId} onChange={conversation.setAgent} agents={agentList} className="w-full" />
         </div>
-      ) : null}
+      )}
 
       <ContextCapsuleBar
-        memoryContext={preview.data?.memoryContext}
-        excludedTagIds={panel.excludedTagIds}
-        onExcludeTag={panel.excludeTag}
-        onRestoreAll={panel.restoreExcludedTags}
+        memoryContext={capsule.data?.memoryContext}
+        excludedTagIds={workspace.excludedTagIds}
+        onExcludeTag={workspace.excludeTag}
+        onRestoreAll={workspace.restoreExcludedTags}
         onOpenDrawer={openContextPreview}
         onExtractChapter={() => void handleExtractChapter()}
         extracting={extractingMemory}
         canExtract={Boolean(chapterId)}
-        loading={preview.loading}
+        loading={capsule.loading}
         openConflictCount={conflictGate.unresolvedCount}
         conflictBlocked={conflictGate.blocked}
-        onOpenConflicts={() => setConflictQueueOpen((v) => !v)}
+        onOpenConflicts={() => setConflictQueueOpen((open) => !open)}
         onOpenArcCompaction={(range) => {
           setArcHint(null);
           setActiveArcRange(range);
         }}
       />
 
-      {conflictQueueOpen ? (
+      {conflictQueueOpen && (
         <ConflictQueueCard
           novelId={novelId}
           onClose={() => setConflictQueueOpen(false)}
           onChanged={(nextGate) => {
             setConflictGate(nextGate);
-            preview.refresh();
+            capsule.refresh();
           }}
         />
-      ) : null}
+      )}
 
-      {arcHint?.needed ? (
+      {arcHint?.needed && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-accent-soft/60 px-3 py-1.5 text-[11px] text-accent">
           <span className="min-w-0 flex-1 truncate">
-            {tr("第 {start}–{end} 章已全部核验，可归档为 10 章单元摘要", {
-              start: arcHint.startSeq,
-              end: arcHint.endSeq,
-            })}
+            {tr("第 {start}–{end} 章已全部核验，可归档为 10 章单元摘要", { start: arcHint.startSeq, end: arcHint.endSeq })}
           </span>
           <div className="flex shrink-0 items-center gap-1">
             <button
@@ -1016,19 +1132,15 @@ export function AiPanel({
             >
               {tr("立即归档第 {start}–{end} 章", { start: arcHint.startSeq, end: arcHint.endSeq })}
             </button>
-            <button
-              type="button"
-              onClick={() => setArcHint(null)}
-              aria-label={tr("关闭提示")}
-              className="shrink-0 rounded p-0.5 text-accent/80 hover:bg-surface/60 hover:text-accent"
-            >
+            <button type="button" onClick={() => setArcHint(null)} aria-label={tr("关闭提示")}
+              className="shrink-0 rounded p-0.5 text-accent/80 hover:bg-surface/60 hover:text-accent">
               <X className="size-3" />
             </button>
           </div>
         </div>
-      ) : null}
+      )}
 
-      {activeArcRange ? (
+      {activeArcRange && (
         <ArcCompactionCard
           novelId={novelId}
           startSeq={activeArcRange.startSeq}
@@ -1038,12 +1150,12 @@ export function AiPanel({
           onConfirmed={() => {
             setActiveArcRange(null);
             setArcHint(null);
-            preview.refresh();
+            capsule.refresh();
           }}
         />
-      ) : null}
+      )}
 
-      {chapterId && diffReviewData?.diff ? (
+      {chapterId && diffReviewData?.diff && (
         <MemoryDiffReviewCard
           novelId={novelId}
           chapterId={chapterId}
@@ -1054,51 +1166,50 @@ export function AiPanel({
             setDiffReviewData(null);
             if (nextArcHint?.needed) setArcHint(nextArcHint);
             notifyDataChanged("memory");
-            preview.refresh();
+            capsule.refresh();
           }}
           onRejected={() => {
             setDiffReviewData(null);
             notifyDataChanged("memory");
-            preview.refresh();
+            capsule.refresh();
           }}
         />
-      ) : null}
+      )}
 
       <AiPanelMessages
         novelId={novelId}
-        activeKey={chat.activeKey}
-        activeTab={chat.activeTab}
-        activeAgent={activeAgent}
-        target={target}
+        activeKey={conversation.activeKey}
+        activeTab={conversation.activeTab}
+        activeAgent={tabAgent}
+        target={modelTarget}
         settings={settings}
-        pricing={settings?.aiPricing ?? statsApi.data?.aiPricing}
-        streaming={chat.streaming}
-        streamingTabKey={chat.streamingTabKey}
-        scrollRef={panel.scrollRef}
-        followingRef={panel.followingRef}
-        lastScrollTop={panel.lastScrollTop}
-        hasNewProgress={panel.hasNewProgress}
-        setHasNewProgress={panel.setHasNewProgress}
-        followLatest={panel.followLatest}
-        onPickSkill={panel.handlePickSkill}
-        onLoadOlder={chat.loadOlderMessages}
+        pricing={settings?.aiPricing ?? statsQuery.data?.aiPricing}
+        streaming={conversation.streaming}
+        streamingTabKey={conversation.streamingTabKey}
+        scrollRef={workspace.scrollRef}
+        followingRef={workspace.followingRef}
+        lastScrollTop={workspace.lastScrollTop}
+        hasNewProgress={workspace.hasNewProgress}
+        setHasNewProgress={workspace.setHasNewProgress}
+        followLatest={workspace.followLatest}
+        onPickSkill={workspace.handlePickSkill}
+        onLoadOlder={conversation.loadOlderMessages}
         onCopy={handleCopy}
         onRetry={handleRetry}
         onDelete={handleDeleteMessage}
         onApplyAction={handleAction}
         onContinue={handleContinue}
-        onPatchMessage={chat.patchExchange}
+        onPatchMessage={conversation.patchExchange}
       />
 
       <div className="shrink-0">
-        {panel.task?.mode === "character_epistemic_rewrite" ? (
+        {workspace.task?.mode === "character_epistemic_rewrite" && (
           <div className="mb-1.5 flex items-center gap-1.5 rounded border border-accent/25 bg-accent-soft/60 px-2.5 py-1 text-[10.5px] text-accent">
-            <span className="min-w-0 break-words">
-              {tr("轻量模式（已跳过卷摘要与伏笔，保留角色认知隔离）")}
-            </span>
+            <span className="min-w-0 break-words">{tr("轻量模式（已跳过卷摘要与伏笔，保留角色认知隔离）")}</span>
           </div>
-        ) : null}
-        {v2Traces.length > 0 || v2CriticReport || v2TextPatches.length > 0 || v2MemoryPatches.length > 0 ? (
+        )}
+
+        {(v2Traces.length > 0 || v2CriticReport || v2TextPatches.length > 0 || v2MemoryPatches.length > 0) && (
           <div className="mb-1.5 px-2.5">
             <AgentTraceCard
               traces={v2Traces}
@@ -1107,97 +1218,53 @@ export function AiPanel({
               mergedPatchFlags={v2ReviewTarget?.run.textPatchMerged}
               reviewableCount={v2ReviewTarget ? (v2ReviewTarget.run.textPatchMerged ?? v2TextPatches.map(() => true)).filter(Boolean).length : 0}
               onOpenReview={v2ReviewTarget ? () => openAgentReview(v2ReviewTarget.run, v2ReviewTarget.changeId) : undefined}
-              onLocatePatch={v2ReviewTarget ? (_patch, idx) => openAgentReview(v2ReviewTarget.run, v2ReviewTarget.changeId, { patchIndex: idx }) : undefined}
-              onDismissTextPatches={() => {
-                setV2TextPatches([]);
-              }}
+              onLocatePatch={v2ReviewTarget ? (_patch, index) => openAgentReview(v2ReviewTarget.run, v2ReviewTarget.changeId, { patchIndex: index }) : undefined}
+              onDismissTextPatches={() => setV2TextPatches([])}
               memoryPatches={v2MemoryPatches}
-              repairing={chat.streaming || criticRepairing}
+              repairing={conversation.streaming || criticRepairing}
               repairDone={criticRepairUsed}
               onDismissCritic={() => setV2CriticReport(null)}
-              onAutoRepair={
-                criticRepairUsed
-                  ? undefined
-                  : (report) => {
-                      const draftText = lastDraftTextRef.current.trim();
-                      if (!draftText || !novelId || criticRepairing) return;
-                      setCriticRepairUsed(true);
-                      setCriticRepairing(true);
-                      void (async () => {
-                        try {
-                          const res = await hubFetch("/api/ai/agent", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({
-                              action: "critic_repair",
-                              bookId: novelId,
-                              chapterId: chapterId ?? null,
-                              draftText,
-                              criticReport: report,
-                              repairRound: 1,
-                              profileId: sessionModelOverride
-                                ? sessionModelOverride.profileId
-                                : activeGatewayProfile?.id,
-                            }),
-                          });
-                          if (!res.ok || !res.body) {
-                            const errJson = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-                            throw new Error(errJson?.error?.message || `HTTP ${res.status}`);
-                          }
-                          const reader = res.body.getReader();
-                          const decoder = new TextDecoder();
-                          let buf = "";
-                          let repairedText = "";
-                          while (true) {
-                            const { value, done } = await reader.read();
-                            if (done) break;
-                            buf += decoder.decode(value, { stream: true });
-                            let sep = buf.indexOf("\n\n");
-                            while (sep >= 0) {
-                              const frame = buf.slice(0, sep);
-                              buf = buf.slice(sep + 2);
-                              for (const line of frame.split("\n")) {
-                                if (!line.startsWith("data:")) continue;
-                                const payload = line.slice(5).trim();
-                                if (!payload || payload === "[DONE]") continue;
-                                try {
-                                  const ev = JSON.parse(payload) as { type?: string; text?: string; report?: CriticReport };
-                                  if (ev.type === "delta" && ev.text) {
-                                    repairedText += ev.text;
-                                    lastDraftTextRef.current = repairedText;
-                                    if (lastAssistantIdRef.current) {
-                                      chat.patchExchange(lastAssistantIdRef.current, { agentReply: repairedText });
-                                    }
-                                  } else if (ev.type === "critic_report" && ev.report) {
-                                    setV2CriticReport(ev.report);
-                                  }
-                                } catch {
-                                  /* ignore non-JSON frame */
-                                }
-                              }
-                              sep = buf.indexOf("\n\n");
-                            }
-                          }
-                        } catch (error) {
-                          toast({
-                            title: tr("定向自修失败"),
-                            description: error instanceof Error ? error.message : String(error),
-                            tone: "error",
-                          });
-                        } finally {
-                          setCriticRepairing(false);
+              onAutoRepair={criticRepairUsed ? undefined : (report) => {
+                const draftText = lastDraftTextRef.current.trim();
+                if (!draftText || !novelId || criticRepairing) return;
+                setCriticRepairUsed(true);
+                setCriticRepairing(true);
+                void (async () => {
+                  try {
+                    await streamCriticRepair({
+                      novelId,
+                      chapterId: chapterId ?? null,
+                      draftText,
+                      report,
+                      profileId: tabOverride ? tabOverride.profileId : routedProfile?.id,
+                      onDelta: (repairedText) => {
+                        lastDraftTextRef.current = repairedText;
+                        if (lastAssistantIdRef.current) {
+                          conversation.patchExchange(lastAssistantIdRef.current, { agentReply: repairedText });
                         }
-                      })();
-                    }
-              }
+                      },
+                      onReport: (nextReport) => setV2CriticReport(nextReport),
+                    });
+                  } catch (error) {
+                    toast({
+                      title: tr("定向自修失败"),
+                      description: error instanceof Error ? error.message : String(error),
+                      tone: "error",
+                    });
+                  } finally {
+                    setCriticRepairing(false);
+                  }
+                })();
+              }}
             />
           </div>
-        ) : null}
-        {v2BeatPlan ? (
+        )}
+
+        {v2BeatPlan && (
           <div className="mb-1.5 px-2.5">
             <BeatPlanCard
               plan={v2BeatPlan}
-              busy={chat.streaming}
+              busy={conversation.streaming}
               composeMode={v2ComposeMode}
               onComposeModeChange={setV2ComposeMode}
               beatProgress={v2BeatProgress}
@@ -1219,61 +1286,46 @@ export function AiPanel({
               }}
             />
           </div>
-        ) : null}
-        {!v2BeatPlan && v2BeatProgress && v2BeatProgress.status === "running" ? (
+        )}
+
+        {!v2BeatPlan && v2BeatProgress && v2BeatProgress.status === "running" && (
           <div className="mb-1.5 px-2.5 text-[10.5px] text-accent">
-            {tr("逐拍精写进度：第 {current}/{total} 拍", {
-              current: v2BeatProgress.beatIndex,
-              total: v2BeatProgress.totalBeats,
-            })}
+            {tr("逐拍精写进度：第 {current}/{total} 拍", { current: v2BeatProgress.beatIndex, total: v2BeatProgress.totalBeats })}
           </div>
-        ) : null}
+        )}
+
         {/* D-2 输入框上方唯一单行紧凑技能栏（横向滚动不折行） */}
         <div className="scroll-thin mb-1 flex flex-nowrap items-center gap-1 overflow-x-auto px-2.5 pt-1 text-[10.5px]">
-          {(narrow ? AGENT_SKILLS.slice(0, 3) : AGENT_SKILLS).map((sk) => (
+          {(narrow ? AGENT_SKILLS.slice(0, 3) : AGENT_SKILLS).map((skill) => (
             <button
-              key={sk.id}
+              key={skill.id}
               type="button"
-              title={tr(sk.description)}
+              title={tr(skill.description)}
               onClick={() => {
-                setActiveSkill(sk.id);
-                const spec = getAgentSkill(sk.id);
+                setActiveSkill(skill.id);
+                const spec = getAgentSkill(skill.id);
                 setEnableBeatPlan(spec.defaultEnableBeatPlan);
                 setEnableCritic(spec.defaultEnableCritic);
               }}
-              className={`shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
-                activeSkill === sk.id
-                  ? "border-accent bg-accent-soft text-accent"
-                  : "border-line bg-surface text-ink-3 hover:text-ink"
-              }`}
+              className={`shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${activeSkill === skill.id ? "border-accent bg-accent-soft text-accent" : "border-line bg-surface text-ink-3 hover:text-ink"}`}
             >
-              {tr(sk.label)}
+              {tr(skill.label)}
             </button>
           ))}
         </div>
-        {activeSkill === "chief_editor" ? (
+
+        {activeSkill === "chief_editor" && (
           <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 text-[10.5px] text-ink-3">
             <div className="flex flex-wrap items-center gap-1">
-              {(
-                [
-                  { id: "auto", label: "智能判断（默认）" },
-                  { id: "full_refine", label: "全面精修（审→修→润→检）" },
-                  { id: "deep_audit", label: "深度审计" },
-                  { id: "rewrite_polish", label: "改写+润色" },
-                ] as const
-              ).map((opt) => (
+              {CHIEF_PRESETS.map((preset) => (
                 <button
-                  key={opt.id}
+                  key={preset.id}
                   type="button"
-                  disabled={chat.streaming || compareStreaming}
-                  onClick={() => setChiefEditorPreset(opt.id)}
-                  className={`shrink-0 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[10px] transition-colors ${
-                    chiefEditorPreset === opt.id
-                      ? "border-accent/40 bg-accent/10 font-medium text-accent"
-                      : "border-line/70 bg-surface text-ink-3 hover:text-ink"
-                  }`}
+                  disabled={conversation.streaming || compareStreaming}
+                  onClick={() => setChiefEditorPreset(preset.id)}
+                  className={`shrink-0 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[10px] transition-colors ${chiefEditorPreset === preset.id ? "border-accent/40 bg-accent/10 font-medium text-accent" : "border-line/70 bg-surface text-ink-3 hover:text-ink"}`}
                 >
-                  {tr(opt.label)}
+                  {tr(preset.label)}
                 </button>
               ))}
             </div>
@@ -1282,25 +1334,25 @@ export function AiPanel({
                 type="checkbox"
                 className="size-3 accent-accent"
                 checked={pauseOnMajorFork}
-                disabled={chat.streaming || compareStreaming}
-                onChange={(e) => setPauseOnMajorFork(e.target.checked)}
+                disabled={conversation.streaming || compareStreaming}
+                onChange={(event) => setPauseOnMajorFork(event.target.checked)}
               />
               <span>{tr("遇重大分歧先暂停问我")}</span>
             </label>
           </div>
-        ) : null}
-        {novelId ? (
-          <PlaybookModal open={playbookOpen} novelId={novelId} onClose={() => setPlaybookOpen(false)} />
-        ) : null}
+        )}
+
+        {novelId ? <PlaybookModal open={playbookOpen} novelId={novelId} onClose={() => setPlaybookOpen(false)} /> : null}
+
         <ChatComposer
-          value={panel.draft}
-          onChange={panel.setDraft}
-          mode={panel.mode}
-          onModeChange={panel.setMode}
-          mentions={panel.mentions}
-          onMentionsChange={panel.setMentions}
+          value={workspace.draft}
+          onChange={workspace.setDraft}
+          mode={workspace.mode}
+          onModeChange={workspace.setMode}
+          mentions={workspace.mentions}
+          onMentionsChange={workspace.setMentions}
           onSend={() => {
-            lastAgentPromptRef.current = panel.draft;
+            lastAgentPromptRef.current = workspace.draft;
             setV2Traces([]);
             setV2TextPatches([]);
             setV2ReviewTarget(null);
@@ -1313,7 +1365,7 @@ export function AiPanel({
             codexAbortRef.current?.abort();
             editAbortRef.current?.abort();
             compareAbortRef.current?.abort();
-            chat.stop();
+            conversation.stop();
             // 「停止生成」必须真正中止服务端后台任务，否则云端会继续空烧 Token。
             const cloudRun = activeCloudRunRef.current;
             if (cloudRun) {
@@ -1321,22 +1373,18 @@ export function AiPanel({
               void resume.cancelRemote(cloudRun.runId);
             }
           }}
-          streaming={chat.streaming || compareStreaming}
+          streaming={conversation.streaming || compareStreaming}
           sending={preparing}
           novelId={novelId}
           chapterId={chapterId}
-          placeholder={
-            activeAgentId === "setting"
-              ? tr("新建设定、修改角色或整理资料，生成后审阅改动…")
-              : tr("输入要求，/ 选技能，@ 引用资料…")
-          }
+          placeholder={composerPlaceholder}
           onOpenContext={openContextPreview}
-          includeSelection={panel.contextConfig.includeSelection}
-          style={panel.style}
-          onStyleChange={panel.handleStyleChange}
+          includeSelection={workspace.contextConfig.includeSelection}
+          style={workspace.style}
+          onStyleChange={workspace.handleStyleChange}
           skillOptions={SKILL_OPTIONS}
-          task={panel.task}
-          onClearTask={() => panel.setTask(null)}
+          task={workspace.task}
+          onClearTask={() => workspace.setTask(null)}
           editorialSlot={
             <EditorialOptionsPopover
               novelId={novelId}
@@ -1348,55 +1396,55 @@ export function AiPanel({
               allowMcp={allowMcp}
               onAllowMcpChange={setAllowMcp}
               onOpenPlaybook={novelId ? () => setPlaybookOpen(true) : undefined}
-              disabled={chat.streaming || compareStreaming}
+              disabled={conversation.streaming || compareStreaming}
             />
           }
           modelSlot={
             <ModelPicker
               settings={settings ?? null}
-              providers={providers?.items}
-              target={target}
-              onChanged={setSettingsData}
-              sessionOverride={sessionModelOverride}
-              onSessionOverrideClear={() => setSessionModelOverrideMap((prev) => ({ ...prev, [activeKey]: null }))}
-              disabled={chat.streaming || compareStreaming}
+              providers={providerList?.items}
+              target={modelTarget}
+              onChanged={applySettings}
+              sessionOverride={tabOverride}
+              onSessionOverrideClear={() => setOverrideByTab((prev) => ({ ...prev, [tabKey]: null }))}
+              disabled={conversation.streaming || compareStreaming}
             />
           }
-          focusSignal={panel.focusSignal}
+          focusSignal={workspace.focusSignal}
         />
+
         {/* 窄屏隐藏整条桌面账单/用量栏（今日 tok / 费用未知 / 不限 / 上下文），手机上只是噪音 */}
         <div className="hidden h-7 items-center gap-2 border-t border-line/60 px-3 md:flex">
-          {statsApi.data ? (
+          {statsQuery.data ? (
             <UsageIndicator
               label="今日"
-              cachedInputTokens={statsApi.data.todayCachedInputTokens}
-              cacheReportedInputTokens={statsApi.data.todayCacheReportedInputTokens}
-              promptTokens={statsApi.data.todayPromptTokens}
-              completionTokens={statsApi.data.todayCompletionTokens}
-              calls={statsApi.data.todayAiCalls}
-              price={statsApi.data.aiPricing ?? settings?.aiPricing ?? { inputPerMillion: 0, outputPerMillion: 0 }}
+              cachedInputTokens={statsQuery.data.todayCachedInputTokens}
+              cacheReportedInputTokens={statsQuery.data.todayCacheReportedInputTokens}
+              promptTokens={statsQuery.data.todayPromptTokens}
+              completionTokens={statsQuery.data.todayCompletionTokens}
+              calls={statsQuery.data.todayAiCalls}
+              price={statsQuery.data.aiPricing ?? settings?.aiPricing ?? { inputPerMillion: 0, outputPerMillion: 0 }}
             />
           ) : (
             <span className="text-[10px] text-ink-4">{tr("用量加载中")}</span>
           )}
-          {/* 窄屏隐藏桌面账单条：今日 tok / 费用未知 / 不限 这些信息在手机上只是噪音 */}
           <div className="hidden md:block">
             <BalanceIndicator provider={activeProvider} />
           </div>
-          <ContextStatus tokens={preview.data?.totalTokens ?? 0} budget={budget} loading={preview.loading} error={preview.error} onClick={openContextPreview} />
+          <ContextStatus tokens={capsule.data?.totalTokens ?? 0} budget={budget} loading={capsule.loading} error={capsule.error} onClick={openContextPreview} />
         </div>
       </div>
 
       <AiPanelOverlays
         novelId={novelId}
         chapterId={chapterId}
-        bridge={bridge}
-        agents={agents}
-        activeAgentId={chat.activeTab.agentId}
-        activeSessionId={chat.activeTab.sessionId}
-        busySessionId={chat.tabs.find((tab) => tab.key === chat.streamingTabKey)?.sessionId}
-        maxTabsReached={chat.tabs.length >= MAX_SESSION_TABS}
-        onSelectAgent={chat.setAgent}
+        bridge={editorBridge}
+        agents={agentList}
+        activeAgentId={conversation.activeTab.agentId}
+        activeSessionId={conversation.activeTab.sessionId}
+        busySessionId={conversation.tabs.find((tab) => tab.key === conversation.streamingTabKey)?.sessionId}
+        maxTabsReached={conversation.tabs.length >= MAX_SESSION_TABS}
+        onSelectAgent={conversation.setAgent}
         agentSheetOpen={agentSheetOpen}
         onCloseAgentSheet={() => setAgentSheetOpen(false)}
         onOpenAgentSettings={() => {
@@ -1410,16 +1458,16 @@ export function AiPanel({
         onDeletedSession={handleSessionDeleted}
         contextOpen={contextOpen}
         onCloseContext={() => setContextOpen(false)}
-        previewData={preview.data}
-        previewLoading={preview.loading}
-        previewError={preview.error}
-        onRefreshPreview={preview.refresh}
-        contextConfig={panel.contextConfig}
-        onContextConfigChange={panel.setContextConfig}
+        previewData={capsule.data}
+        previewLoading={capsule.loading}
+        previewError={capsule.error}
+        onRefreshPreview={capsule.refresh}
+        contextConfig={workspace.contextConfig}
+        onContextConfigChange={workspace.setContextConfig}
         budget={budget}
-        modelContextWindow={target?.contextWindow}
-        modelMaxOutputTokens={target?.maxOutputTokens}
-        onBudgetChange={(next) => void panel.handleBudgetChange(next)}
+        modelContextWindow={modelTarget?.contextWindow}
+        modelMaxOutputTokens={modelTarget?.maxOutputTokens}
+        onBudgetChange={(next) => void workspace.handleBudgetChange(next)}
         pendingAction={pendingAction}
         onClosePendingAction={() => setPendingAction(null)}
         onApplyPendingAction={applyPendingAction}
@@ -1428,8 +1476,8 @@ export function AiPanel({
         onApplyDiff={applyDiff}
         compareOpen={compareOpen}
         onCloseCompare={() => setCompareOpen(false)}
-        mentions={panel.mentions}
-        draft={panel.draft}
+        mentions={workspace.mentions}
+        draft={workspace.draft}
         onCompareStreamingChange={handleCompareStreaming}
         compareAbortRef={compareAbortRef}
       />
