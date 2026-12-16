@@ -4,22 +4,13 @@
  * 写作台左栏「章纲」面板（左栏只有 240–320px 宽）。
  *
  * 结构：本章章纲摘要卡 / 总纲摘要 / 按卷分组的章节列表（章纲覆盖圆点）。
- * 所有编辑都放进 FloatWindow，复用大纲工作台的三个编辑器，不重写表单：
- *   - 总纲      → NovelOutlinePanel
- *   - 卷纲      → VolumePanel
- *   - 本章章纲  → BlueprintEditor
- * 同一时间只开一个浮窗；卷纲 / 章纲有未保存修改时，关闭或切换前先确认，避免丢失。
+ * 所有编辑都放进 FloatWindow，复用大纲工作台的三个编辑器：
+ *   总纲 → NovelOutlinePanel；卷纲 → VolumePanel；本章章纲 → BlueprintEditor。
+ * 同一时间只开一个浮窗；卷纲 / 章纲有未保存修改时，关闭或切换前先确认。
  */
 import * as React from "react";
 import { ArrowUpDown, ChevronDown, ChevronRight, FileText, Layers, PenLine } from "lucide-react";
-import {
-  Button,
-  Card,
-  ConfirmDialog,
-  EmptyState,
-  IconButton,
-  Skeleton,
-} from "@/components/ui/kit";
+import { Button, Card, ConfirmDialog, EmptyState, IconButton, Skeleton } from "@/components/ui/kit";
 import { useApi, useDataChanged } from "@/lib/client/api";
 import { toItems, toOne } from "@/lib/editor/normalize";
 import { cn } from "@/lib/ui/cn";
@@ -52,32 +43,65 @@ export interface OutlineInlinePanelProps {
   onSelectChapter: (chapterId: string) => Promise<boolean>;
 }
 
-type EditorKind = "novel" | "volume" | "blueprint";
+type PaneKind = "novel" | "tome" | "plan";
 
-/** 章节引用标签（form-kit 的 chapterRefLabel 固定输出中文，这里按当前语言渲染） */
-function chapterRefText(chapter: Pick<Chapter, "orderIndex" | "title">, tr: Translate): string {
-  return tr("第 {n} 章 · {title}", { n: chapter.orderIndex + 1, title: stripChapterNumber(chapter.title) });
+function refPhrase(episode: Pick<Chapter, "orderIndex" | "title">, t: Translate): string {
+  return t("第 {n} 章 · {title}", {
+    n: episode.orderIndex + 1,
+    title: stripChapterNumber(episode.title),
+  });
 }
 
-/* ============================== 小组件 ============================== */
+/** 章纲的一句话摘要：优先本章目标，其次冲突、情节节点、钩子。 */
+function firstBlueprintLine(plan: ChapterBlueprint | undefined): string {
+  if (!plan) return "";
+  const raw = plan.goal || plan.conflict || plan.plotPoints[0] || plan.hooks[0] || "";
+  return raw.trim();
+}
 
-function PanelSection({
-  title,
+function outlineDigest(synopsis: NovelOutline | null): string {
+  if (!synopsis) return "";
+  const ordered = [synopsis.premise, synopsis.theme, synopsis.mainPlot, synopsis.tone, synopsis.ending];
+  for (const entry of ordered) {
+    const text = entry?.trim();
+    if (text) return text;
+  }
+  return "";
+}
+
+function partitionChapters(chapterRows: Chapter[], volumeRows: Volume[]) {
+  const validIds = new Set(volumeRows.map((tome) => tome.id));
+  const byVolume = new Map<string, Chapter[]>();
+  const loose: Chapter[] = [];
+  chapterRows.forEach((episode) => {
+    if (episode.volumeId && validIds.has(episode.volumeId)) {
+      const bucket = byVolume.get(episode.volumeId);
+      if (bucket) bucket.push(episode);
+      else byVolume.set(episode.volumeId, [episode]);
+    } else {
+      loose.push(episode);
+    }
+  });
+  return { byVolume, loose };
+}
+
+function InlineBlock({
+  heading,
   hint,
   action,
   children,
 }: {
-  title: React.ReactNode;
+  heading: React.ReactNode;
   hint?: React.ReactNode;
   action?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
-    <section className="shrink-0 border-b border-line px-3.5 py-4">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-baseline gap-1.5">
-          <h3 className="shrink-0 text-[11.5px] font-semibold tracking-wide text-ink-3">{title}</h3>
-          {hint ? <span className="min-w-0 truncate text-[10.5px] text-ink-4">{hint}</span> : null}
+    <section className='py-4 px-3.5 border-line border-b shrink-0'>
+      <div className='gap-2 justify-between items-center flex mb-2'>
+        <div className='gap-1.5 items-baseline min-w-0 flex'>
+          <h3 className='text-ink-3 tracking-wide font-semibold text-[11.5px] shrink-0'>{heading}</h3>
+          {hint ? <span className='text-ink-4 text-[10.5px] truncate min-w-0'>{hint}</span> : null}
         </div>
         {action}
       </div>
@@ -86,369 +110,290 @@ function PanelSection({
   );
 }
 
-function Muted({ children }: { children: React.ReactNode }) {
-  return <p className="text-[11.5px] leading-relaxed text-ink-4">{children}</p>;
+function QuietText({ children }: { children: React.ReactNode }) {
+  return <p className='text-ink-4 leading-relaxed text-[11.5px]'>{children}</p>;
 }
 
-function EditButton({
+function EditAction({
   onClick,
   disabled = false,
-  label,
+  caption,
 }: {
   onClick: () => void;
   disabled?: boolean;
-  label?: string;
+  caption?: string;
 }) {
-  const tr = useT();
-  const text = tr(label ?? "编辑");
+  const translate = useT();
+  const text = translate(caption ?? "编辑");
   return (
     <Button
       variant="ghost"
       size="sm"
       disabled={disabled}
       onClick={onClick}
-      className="h-6 shrink-0 px-1.5 text-[11.5px] text-accent hover:bg-accent-soft"
       aria-label={text}
+      className='hover:bg-accent-soft text-accent text-[11.5px] px-1.5 shrink-0 h-6'
     >
       {text}
     </Button>
   );
 }
 
-/** 章纲的一句话摘要：优先本章目标，其次冲突、情节节点、钩子。 */
-function blueprintSummary(blueprint: ChapterBlueprint | undefined): string {
-  if (!blueprint) return "";
-  const candidate = blueprint.goal || blueprint.conflict || blueprint.plotPoints[0] || blueprint.hooks[0] || "";
-  return candidate.trim();
-}
-
-function TensionTag({ label, value }: { label: string; value: BlueprintTension }) {
-  const tr = useT();
+function TensionPill({ label, value }: { label: string; value: BlueprintTension }) {
+  const translate = useT();
+  const level = translate(BLUEPRINT_TENSION_LABEL[value]);
+  const caption = translate(label);
   return (
     <span
-      className="shrink-0 rounded-[3px] px-1 text-[10px] leading-4 text-ink-3 ring-1 ring-line"
-      title={tr("{label}：{level}", { label: tr(label), level: tr(BLUEPRINT_TENSION_LABEL[value]) })}
+      title={translate("{label}：{level}", { label: caption, level })}
+      className='ring-line ring-1 text-ink-3 leading-4 text-[10px] px-1 rounded-[3px] shrink-0'
     >
-      {tr(label)} {tr(BLUEPRINT_TENSION_LABEL[value])}
+      {caption} {level}
     </span>
   );
 }
 
-function ChapterCard({
-  chapter,
-  active,
-  blueprint,
-  status,
-  onSelect,
-  onEdit,
-  rowRef,
-}: {
-  chapter: Chapter;
-  active: boolean;
-  blueprint: ChapterBlueprint | undefined;
+function OutlineChapterRow({ episode, current, plan, status, onSelect, onEdit, rowRef }: {
+  episode: Chapter;
+  current: boolean;
+  plan: ChapterBlueprint | undefined;
   status?: "未保存" | "待审阅";
   onSelect: () => void;
   onEdit: () => void;
   rowRef?: React.Ref<HTMLDivElement>;
 }) {
-  const tr = useT();
-  const summary = blueprintSummary(blueprint);
+  const translate = useT();
+  const gist = firstBlueprintLine(plan);
+  const idTone = current ? "text-accent" : "text-ink-4";
+  const nameTone = current ? "text-ink font-medium" : "text-ink-2";
+  const dotTone = plan ? "bg-jade" : "bg-ink-4/50";
+  const editTone = current
+    ? "hover:text-accent text-accent"
+    : "group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 hover:text-accent opacity-0 text-ink-4";
   return (
-    <div
-      ref={rowRef}
-      className={cn(
-        "group flex items-start gap-0.5 rounded-md transition-colors",
-        active ? "bg-accent-soft" : "hover:bg-surface-2",
-      )}
-    >
-      <button
-        type="button"
-        onClick={onSelect}
-        aria-current={active ? "true" : undefined}
-        title={tr("切换到 {ref}", { ref: chapterRefText(chapter, tr) })}
-        className="min-w-0 flex-1 rounded-md px-2 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-      >
-        <span className="flex items-center gap-1.5">
-          <span
-            className={cn(
-              "w-4 shrink-0 text-right text-[10.5px] tabular-nums",
-              active ? "text-accent" : "text-ink-4",
-            )}
-          >
-            {chapter.orderIndex + 1}
-          </span>
-          <span
-            aria-hidden
-            className={cn("size-1.5 shrink-0 rounded-full", blueprint ? "bg-jade" : "bg-ink-4/50")}
-            title={blueprint ? tr("已有章纲") : tr("还没有章纲")}
-          />
-          <span
-            className={cn(
-              "min-w-0 flex-1 truncate text-[12.5px]",
-              active ? "font-medium text-ink" : "text-ink-2",
-            )}
-          >
-            {stripChapterNumber(chapter.title)}
-          </span>
-          {status ? <span className="shrink-0 text-[10.5px] text-ink-3">{tr(status)}</span> : null}
+    <div ref={rowRef} className={cn('transition-colors rounded-md gap-0.5 items-start flex group', current ? "bg-accent-soft" : "hover:bg-surface-2")}>
+      <button type="button" onClick={onSelect} aria-current={current ? "true" : undefined}
+        title={translate("切换到 {ref}", { ref: refPhrase(episode, translate) })}
+        className='focus-visible:ring-accent/40 focus-visible:ring-2 outline-none text-left py-2 px-2 rounded-md flex-1 min-w-0'>
+        <span className='gap-1.5 items-center flex'>
+          <span className={cn('tabular-nums text-[10.5px] text-right shrink-0 w-4', idTone)}>{episode.orderIndex + 1}</span>
+          <span aria-hidden title={plan ? translate("已有章纲") : translate("还没有章纲")} className={cn('rounded-full shrink-0 size-1.5', dotTone)} />
+          <span className={cn('text-[12.5px] truncate flex-1 min-w-0', nameTone)}>{stripChapterNumber(episode.title)}</span>
+          {status ? <span className='text-ink-3 text-[10.5px] shrink-0'>{translate(status)}</span> : null}
         </span>
-        {blueprint ? (
-          <span className="mt-1 flex min-w-0 flex-wrap items-center gap-1 pl-[22px]">
-            <TensionTag label="悬念" value={blueprint.suspense} />
-            <TensionTag label="转折" value={blueprint.twist} />
-            {summary ? (
-              <span title={summary} className="min-w-[6em] flex-1 truncate text-[10.5px] text-ink-4">{summary}</span>
-            ) : null}
+        {plan ? (
+          <span className='pl-[22px] gap-1 items-center flex-wrap min-w-0 flex mt-1'>
+            <TensionPill label="悬念" value={plan.suspense} />
+            <TensionPill label="转折" value={plan.twist} />
+            {gist ? <span title={gist} className='text-ink-4 text-[10.5px] truncate flex-1 min-w-[6em]'>{gist}</span> : null}
           </span>
         ) : null}
       </button>
-      <IconButton
-        label={tr("编辑本章章纲")}
-        size="sm"
-        onClick={onEdit}
-        className={cn(
-          "mr-1 mt-1 size-6 shrink-0 transition-opacity",
-          active
-            ? "text-accent hover:text-accent"
-            : "text-ink-4 opacity-0 hover:text-accent focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100",
-        )}
-      >
-        <PenLine className="size-3" />
+      <IconButton label={translate("编辑本章章纲")} size="sm" onClick={onEdit} className={cn('transition-opacity shrink-0 size-6 mt-1 mr-1', editTone)}>
+        <PenLine className='size-3' />
       </IconButton>
     </div>
   );
 }
 
-/* ============================== 主组件 ============================== */
+export function OutlineInlinePanel({ novelId: bookId, chapterId: selectedId, onSelectChapter: pickChapter }: OutlineInlinePanelProps) {
+  const translate = useT();
+  const bookKey = encodeURIComponent(bookId);
+  const synopsisFeed = useApi<unknown>(`/api/outlines/novel/${bookKey}`);
+  const volumeFeed = useApi<unknown>(`/api/volumes?novelId=${bookKey}`);
+  const chapterFeed = useApi<unknown>(`/api/chapters?view=summary&novelId=${bookKey}`);
+  const omenFeed = useApi<unknown>(`/api/foreshadows?novelId=${bookKey}`);
 
-export function OutlineInlinePanel({ novelId, chapterId, onSelectChapter }: OutlineInlinePanelProps) {
-  const tr = useT();
-  const encodedNovelId = encodeURIComponent(novelId);
-
-  const outlineApi = useApi<unknown>(`/api/outlines/novel/${encodedNovelId}`);
-  const volumesApi = useApi<unknown>(`/api/volumes?novelId=${encodedNovelId}`);
-  const chaptersApi = useApi<unknown>(`/api/chapters?view=summary&novelId=${encodedNovelId}`);
-  const foreshadowsApi = useApi<unknown>(`/api/foreshadows?novelId=${encodedNovelId}`);
-
-  const outline = toOne<NovelOutline>(outlineApi.data);
-  const volumes = React.useMemo(() => toItems<Volume>(volumesApi.data), [volumesApi.data]);
-  const chapters = React.useMemo(
-    () => reindexChaptersByVolume(toItems<Chapter>(chaptersApi.data), volumes),
-    [chaptersApi.data, volumes],
+  const synopsis = toOne<NovelOutline>(synopsisFeed.data);
+  const volumeList = React.useMemo(() => toItems<Volume>(volumeFeed.data), [volumeFeed.data]);
+  const chapterList = React.useMemo(
+    () => reindexChaptersByVolume(toItems<Chapter>(chapterFeed.data), volumeList),
+    [chapterFeed.data, volumeList],
   );
-  const foreshadows = React.useMemo(
-    () => toItems<Foreshadow>(foreshadowsApi.data),
-    [foreshadowsApi.data],
+  const foreshadowList = React.useMemo(
+    () => toItems<Foreshadow>(omenFeed.data),
+    [omenFeed.data],
   );
 
-  /** 章纲列表倒序：最新一卷/一章排在最前；只影响显示，不改库里的顺序 */
-  const [descending, setDescending] = useLocalStorageState<boolean>(`yanfield:editor:outline-desc:${novelId}`, false);
-  const blueprintIndex = useBlueprintIndex(novelId, chapters);
+  const [reversed, setReversed] = useLocalStorageState<boolean>(`yanfield:editor:outline-desc:${bookId}`, false);
+  const planIndex = useBlueprintIndex(bookId, chapterList);
 
-  const [editor, setEditor] = React.useState<EditorKind | null>(null);
-  const [minimized, setMinimized] = React.useState(false);
-  const [editingVolumeId, setEditingVolumeId] = React.useState<string | null>(null);
-  const [editingChapterId, setEditingChapterId] = React.useState<string | null>(null);
-  const [dirtyBlueprintId, setDirtyBlueprintId] = React.useState<string | null>(null);
-  const [collapsedVolumes, setCollapsedVolumes] = React.useState<Set<string>>(() => new Set<string>());
+  const [pane, setPane] = React.useState<PaneKind | null>(null);
+  const [foldedPane, setFoldedPane] = React.useState(false);
+  const [volumeDraftId, setVolumeDraftId] = React.useState<string | null>(null);
+  const [chapterDraftId, setChapterDraftId] = React.useState<string | null>(null);
+  const [unsavedPlanId, setUnsavedPlanId] = React.useState<string | null>(null);
+  const [shutVolumes, setShutVolumes] = React.useState<Set<string>>(() => new Set<string>());
 
-  const dirtyRef = React.useRef(false);
-  const pendingActionRef = React.useRef<(() => void) | null>(null);
-  const [discardOpen, setDiscardOpen] = React.useState(false);
-  const activeRowRef = React.useRef<HTMLDivElement | null>(null);
+  const hasPendingRef = React.useRef(false);
+  const queuedActionRef = React.useRef<(() => void) | null>(null);
+  const [leavePrompt, setLeavePrompt] = React.useState(false);
+  const currentRowRef = React.useRef<HTMLDivElement | null>(null);
 
-  const refreshAll = React.useCallback(() => {
-    void outlineApi.refresh();
-    void volumesApi.refresh();
-    void chaptersApi.refresh();
-    void foreshadowsApi.refresh();
-  }, [outlineApi.refresh, volumesApi.refresh, chaptersApi.refresh, foreshadowsApi.refresh]);
+  const reloadAll = React.useCallback(() => {
+    void synopsisFeed.refresh();
+    void volumeFeed.refresh();
+    void chapterFeed.refresh();
+    void omenFeed.refresh();
+  }, [synopsisFeed.refresh, volumeFeed.refresh, chapterFeed.refresh, omenFeed.refresh]);
 
-  useDataChanged(refreshAll);
-  useErrorToast(outlineApi.error ?? volumesApi.error ?? chaptersApi.error ?? foreshadowsApi.error);
+  useDataChanged(reloadAll);
+  useErrorToast(synopsisFeed.error ?? volumeFeed.error ?? chapterFeed.error ?? omenFeed.error);
 
-  /* ---------- 派生数据 ---------- */
-
-  const currentChapter = React.useMemo(
-    () => (chapterId ? chapters.find((chapter) => chapter.id === chapterId) ?? null : null),
-    [chapters, chapterId],
+  const openedChapter = selectedId
+    ? chapterList.find((episode) => episode.id === selectedId) ?? null
+    : null;
+  const draftChapter = chapterDraftId
+    ? chapterList.find((episode) => episode.id === chapterDraftId) ?? null
+    : null;
+  const draftVolume = volumeDraftId
+    ? volumeList.find((tome) => tome.id === volumeDraftId) ?? null
+    : null;
+  const openedBlueprint = selectedId ? planIndex.byChapter.get(selectedId) : undefined;
+  const digest = React.useMemo(() => outlineDigest(synopsis), [synopsis]);
+  const grouped = React.useMemo(
+    () => partitionChapters(chapterList, volumeList),
+    [chapterList, volumeList],
   );
-  const editingChapter = React.useMemo(
-    () => (editingChapterId ? chapters.find((chapter) => chapter.id === editingChapterId) ?? null : null),
-    [chapters, editingChapterId],
+  const looseCompleted = grouped.loose.reduce(
+    (total, episode) => total + (planIndex.filled.has(episode.id) ? 1 : 0),
+    0,
   );
-  const editingVolume = React.useMemo(
-    () => (editingVolumeId ? volumes.find((volume) => volume.id === editingVolumeId) ?? null : null),
-    [volumes, editingVolumeId],
-  );
-  const currentBlueprint = React.useMemo(
-    () => (chapterId ? blueprintIndex.byChapter.get(chapterId) : undefined),
-    [chapterId, blueprintIndex.byChapter],
-  );
+  const awaitingFirstLoad =
+    (chapterFeed.loading && chapterList.length === 0) || (volumeFeed.loading && volumeList.length === 0);
 
-  const outlinePreview = React.useMemo(() => {
-    if (!outline) return "";
-    const candidates = [outline.premise, outline.theme, outline.mainPlot, outline.tone, outline.ending];
-    const first = candidates.find((value) => Boolean(value && value.trim()));
-    return first ? first.trim() : "";
-  }, [outline]);
+  let coverage: string | undefined;
+  if (planIndex.total > 0) {
+    coverage = planIndex.loading
+      ? translate("统计中…")
+      : translate("{filled}/{total} 章纲", {
+          filled: planIndex.filled.size,
+          total: planIndex.total,
+        });
+  }
 
-  const groups = React.useMemo(() => {
-    const known = new Set(volumes.map((volume) => volume.id));
-    const byVolume = new Map<string, Chapter[]>();
-    const loose: Chapter[] = [];
-    for (const chapter of chapters) {
-      if (chapter.volumeId && known.has(chapter.volumeId)) {
-        const list = byVolume.get(chapter.volumeId);
-        if (list) list.push(chapter);
-        else byVolume.set(chapter.volumeId, [chapter]);
-      } else {
-        loose.push(chapter);
-      }
-    }
-    return { byVolume, loose };
-  }, [chapters, volumes]);
-
-  const looseFilled = React.useMemo(
-    () => groups.loose.reduce((count, chapter) => count + (blueprintIndex.filled.has(chapter.id) ? 1 : 0), 0),
-    [groups.loose, blueprintIndex.filled],
-  );
-
-  const initialLoading =
-    (chaptersApi.loading && chapters.length === 0) || (volumesApi.loading && volumes.length === 0);
-
-  const coverageHint =
-    blueprintIndex.total === 0
-      ? undefined
-      : blueprintIndex.loading
-        ? tr("统计中…")
-        : tr("{filled}/{total} 章纲", { filled: blueprintIndex.filled.size, total: blueprintIndex.total });
-
-  /* ---------- 效果 ---------- */
-
-  // 当前章所在卷被收起时自动展开，方便在长列表里看到选中章
   React.useEffect(() => {
-    const volumeId = currentChapter?.volumeId;
+    const volumeId = openedChapter?.volumeId;
     if (!volumeId) return;
-    setCollapsedVolumes((prev) => {
+    setShutVolumes((prev) => {
       if (!prev.has(volumeId)) return prev;
       const next = new Set(prev);
       next.delete(volumeId);
       return next;
     });
-  }, [currentChapter]);
+  }, [openedChapter]);
 
-  // 外部切章或数据到位后，把当前章滚到可视区域
   React.useEffect(() => {
-    activeRowRef.current?.scrollIntoView({ block: "nearest" });
-  }, [chapterId, chapters.length]);
+    currentRowRef.current?.scrollIntoView({ block: "nearest" });
+  }, [selectedId, chapterList.length]);
 
-  // 分卷被删除时回退到第一卷，避免浮窗停在已删除的卷上
   React.useEffect(() => {
-    if (editor !== "volume" || volumesApi.loading) return;
-    if (editingVolumeId && volumes.some((volume) => volume.id === editingVolumeId)) return;
-    setEditingVolumeId(volumes[0]?.id ?? null);
-  }, [editor, editingVolumeId, volumes, volumesApi.loading]);
+    if (pane !== "tome" || volumeFeed.loading) return;
+    if (volumeDraftId && volumeList.some((tome) => tome.id === volumeDraftId)) return;
+    setVolumeDraftId(volumeList[0]?.id ?? null);
+  }, [pane, volumeDraftId, volumeList, volumeFeed.loading]);
 
-  /* ---------- 浮窗开关（同一时间只开一个） ---------- */
-
-  const guardUnsaved = React.useCallback((action: () => void) => {
-    if (dirtyRef.current) {
-      pendingActionRef.current = action;
-      setDiscardOpen(true);
+  const guardDirty = React.useCallback((next: () => void) => {
+    if (hasPendingRef.current) {
+      queuedActionRef.current = next;
+      setLeavePrompt(true);
       return;
     }
-    action();
+    next();
   }, []);
 
-  const handleDirtyChange = React.useCallback((dirty: boolean) => {
-    dirtyRef.current = dirty;
+  const onDirtyFlag = React.useCallback((dirty: boolean) => {
+    hasPendingRef.current = dirty;
   }, []);
 
-  const handleBlueprintDirtyChange = React.useCallback((dirty: boolean) => {
-    handleDirtyChange(dirty);
-    setDirtyBlueprintId(dirty ? editingChapterId : null);
-  }, [editingChapterId, handleDirtyChange]);
-
-  function blueprintStatus(id: string) {
-    if (editor === "blueprint" && editingChapterId === id && dirtyBlueprintId === id) return "未保存";
-    if (blueprintIndex.pending.has(id)) return "待审阅";
-  }
-  const currentBlueprintStatus = currentChapter
-    ? blueprintStatus(currentChapter.id) ?? (currentBlueprint ? undefined : "待写")
-    : undefined;
-
-  const closeEditor = React.useCallback(() => {
-    guardUnsaved(() => {
-      dirtyRef.current = false;
-      setMinimized(false);
-      setEditor(null);
-    });
-  }, [guardUnsaved]);
-
-  const openNovelEditor = () => {
-    if (editor === "novel") {
-      setMinimized(false);
-      return;
-    }
-    guardUnsaved(() => {
-      dirtyRef.current = false;
-      setMinimized(false);
-      setEditor("novel");
-    });
-  };
-
-  const openVolumeEditor = (targetVolumeId: string | null) => {
-    if (editor === "volume" && editingVolumeId === targetVolumeId) {
-      setMinimized(false);
-      return;
-    }
-    guardUnsaved(() => {
-      dirtyRef.current = false;
-      setMinimized(false);
-      setEditingVolumeId(targetVolumeId ?? volumes[0]?.id ?? null);
-      setEditor("volume");
-    });
-  };
-
-  const openBlueprintEditor = (targetChapterId: string) => {
-    if (editor === "blueprint" && editingChapterId === targetChapterId) {
-      setMinimized(false);
-      return;
-    }
-    guardUnsaved(() => {
-      dirtyRef.current = false;
-      setMinimized(false);
-      setEditingChapterId(targetChapterId);
-      setEditor("blueprint");
-    });
-  };
-
-  // VolumePanel 的卷列表也走这里，切卷前同样保护未保存的卷纲
-  const handleSelectVolume = React.useCallback(
-    (nextVolumeId: string) => {
-      guardUnsaved(() => {
-        dirtyRef.current = false;
-        setEditingVolumeId(nextVolumeId);
-      });
+  const onPlanDirtyFlag = React.useCallback(
+    (dirty: boolean) => {
+      onDirtyFlag(dirty);
+      setUnsavedPlanId(dirty ? chapterDraftId : null);
     },
-    [guardUnsaved],
+    [chapterDraftId, onDirtyFlag],
   );
 
-  const confirmDiscard = () => {
-    const action = pendingActionRef.current;
-    pendingActionRef.current = null;
-    setDiscardOpen(false);
-    action?.();
+  const statusFor = (id: string): "未保存" | "待审阅" | undefined => {
+    if (pane === "plan" && chapterDraftId === id && unsavedPlanId === id) return "未保存";
+    if (planIndex.pending.has(id)) return "待审阅";
+    return undefined;
   };
 
-  const cancelDiscard = () => {
-    pendingActionRef.current = null;
-    setDiscardOpen(false);
+  const openedStatus = openedChapter
+    ? statusFor(openedChapter.id) ?? (openedBlueprint ? undefined : "待写")
+    : undefined;
+
+  const dismissPane = React.useCallback(() => {
+    guardDirty(() => {
+      hasPendingRef.current = false;
+      setFoldedPane(false);
+      setPane(null);
+    });
+  }, [guardDirty]);
+
+  const showNovelPane = () => {
+    if (pane === "novel") {
+      setFoldedPane(false);
+      return;
+    }
+    guardDirty(() => {
+      hasPendingRef.current = false;
+      setFoldedPane(false);
+      setPane("novel");
+    });
   };
 
-  const toggleVolume = (volumeId: string) => {
-    setCollapsedVolumes((prev) => {
+  const showVolumePane = (targetId: string | null) => {
+    if (pane === "tome" && volumeDraftId === targetId) {
+      setFoldedPane(false);
+      return;
+    }
+    guardDirty(() => {
+      hasPendingRef.current = false;
+      setFoldedPane(false);
+      setVolumeDraftId(targetId ?? volumeList[0]?.id ?? null);
+      setPane("tome");
+    });
+  };
+
+  const showBlueprintPane = (targetId: string) => {
+    if (pane === "plan" && chapterDraftId === targetId) {
+      setFoldedPane(false);
+      return;
+    }
+    guardDirty(() => {
+      hasPendingRef.current = false;
+      setFoldedPane(false);
+      setChapterDraftId(targetId);
+      setPane("plan");
+    });
+  };
+
+  const pickVolume = React.useCallback(
+    (nextVolumeId: string) => {
+      guardDirty(() => {
+        hasPendingRef.current = false;
+        setVolumeDraftId(nextVolumeId);
+      });
+    },
+    [guardDirty],
+  );
+
+  const acceptLeave = () => {
+    const queued = queuedActionRef.current;
+    queuedActionRef.current = null;
+    setLeavePrompt(false);
+    queued?.();
+  };
+
+  const stayEditing = () => {
+    queuedActionRef.current = null;
+    setLeavePrompt(false);
+  };
+
+  const flipVolume = (volumeId: string) => {
+    setShutVolumes((prev) => {
       const next = new Set(prev);
       if (next.has(volumeId)) next.delete(volumeId);
       else next.add(volumeId);
@@ -456,72 +401,60 @@ export function OutlineInlinePanel({ novelId, chapterId, onSelectChapter }: Outl
     });
   };
 
-  /* ---------- 渲染 ---------- */
+  const paneOpen = pane !== null && (pane !== "plan" || draftChapter !== null);
+  const paneTitle =
+    pane === "novel"
+      ? translate("总纲")
+      : pane === "tome"
+        ? draftVolume
+          ? translate("卷纲 · {title}", { title: draftVolume.title })
+          : translate("卷纲")
+        : draftChapter
+          ? translate("章纲 · {ref}", { ref: refPhrase(draftChapter, translate) })
+          : translate("章纲");
 
-  const floatOpen = editor !== null && (editor !== "blueprint" || editingChapter !== null);
-  const floatTitle =
-    editor === "novel"
-      ? tr("总纲")
-      : editor === "volume"
-        ? editingVolume
-          ? tr("卷纲 · {title}", { title: editingVolume.title })
-          : tr("卷纲")
-        : editingChapter
-          ? tr("章纲 · {ref}", { ref: chapterRefText(editingChapter, tr) })
-          : tr("章纲");
-
-  const volumeChapterRefs = React.useMemo(
-    () => chapters.map((chapter) => ({ id: chapter.id, volumeId: chapter.volumeId })),
-    [chapters],
+  const volumeRefs = React.useMemo(
+    () => chapterList.map((episode) => ({ id: episode.id, volumeId: episode.volumeId })),
+    [chapterList],
   );
 
+  const visibleVolumes = reversed ? [...volumeList].reverse() : volumeList;
+
   return (
-    <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
-      {/* 1. 本章章纲摘要卡 */}
-      <Card padded={false} className="mx-3 mt-3 shrink-0 px-3.5 py-3">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-[11px] font-semibold uppercase tracking-wide text-ink-3">{tr("本章章纲")}</h3>
-          <div className="flex items-center gap-1">
-            <button type="button" className="text-[10.5px] text-ink-3 hover:text-accent disabled:opacity-40" disabled={!currentChapter} onClick={() => { if (currentChapter) openReferenceWindow({ id: `outline:${currentChapter.id}`, kind: "outline", novelId, targetId: currentChapter.id, title: tr("章纲参考 · {title}", { title: currentChapter.title }) }) }}>{tr("撕离")}</button>
-            <EditButton
-            label="编辑"
-            disabled={!currentChapter}
-            onClick={() => {
-              if (currentChapter) openBlueprintEditor(currentChapter.id);
-            }}
-          />
+    <div className='flex-col min-w-0 w-full min-h-0 h-full flex'>
+      <Card padded={false} className='py-3 px-3.5 shrink-0 mt-3 mx-3'>
+        <div className='gap-2 justify-between items-center flex'>
+          <h3 className='text-ink-3 tracking-wide uppercase font-semibold text-[11px]'>{translate("本章章纲")}</h3>
+          <div className='gap-1 items-center flex'>
+            <button type="button" disabled={!openedChapter}
+              className='disabled:opacity-40 hover:text-accent text-ink-3 text-[10.5px]'
+              onClick={() => {
+                if (!openedChapter) return;
+                openReferenceWindow({ id: `outline:${openedChapter.id}`, kind: "outline", novelId: bookId, targetId: openedChapter.id, title: translate("章纲参考 · {title}", { title: openedChapter.title }) });
+              }}>
+              {translate("撕离")}
+            </button>
+            <EditAction caption="编辑" disabled={!openedChapter} onClick={() => { if (openedChapter) showBlueprintPane(openedChapter.id); }} />
           </div>
         </div>
-        <div className="mt-1 min-w-0">
-          {chapterId === null ? (
-            <Muted>{tr("先选一个章节，再写这一章的章纲。")}</Muted>
-          ) : !currentChapter ? (
-            chaptersApi.loading ? (
-              <Skeleton className="h-4 w-3/4" />
-            ) : (
-              <Muted>{tr("当前章节不在列表里，可能已被删除。")}</Muted>
-            )
+        <div className='min-w-0 mt-1'>
+          {selectedId === null ? (
+            <QuietText>{translate("先选一个章节，再写这一章的章纲。")}</QuietText>
+          ) : !openedChapter ? (
+            chapterFeed.loading ? <Skeleton className='w-3/4 h-4' /> : <QuietText>{translate("当前章节不在列表里，可能已被删除。")}</QuietText>
           ) : (
             <div>
-              <div className="flex items-center gap-1.5">
-                <span
-                  aria-hidden
-                  className={cn("size-1.5 shrink-0 rounded-full", currentBlueprint ? "bg-jade" : "bg-ink-4/50")}
-                />
-                <span
-                  className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink-2"
-                  title={chapterRefText(currentChapter, tr)}
-                >
-                  {stripChapterNumber(currentChapter.title)}
+              <div className='gap-1.5 items-center flex'>
+                <span aria-hidden className={cn('rounded-full shrink-0 size-1.5', openedBlueprint ? "bg-jade" : "bg-ink-4/50")} />
+                <span title={refPhrase(openedChapter, translate)} className='text-ink-2 font-medium text-[12.5px] truncate flex-1 min-w-0'>
+                  {stripChapterNumber(openedChapter.title)}
                 </span>
-                {currentBlueprintStatus ? (
-                  <span className="shrink-0 text-[10.5px] text-ink-3">{tr(currentBlueprintStatus)}</span>
-                ) : null}
+                {openedStatus ? <span className='text-ink-3 text-[10.5px] shrink-0'>{translate(openedStatus)}</span> : null}
               </div>
-              {currentBlueprint ? (
-                <span className="mt-1 flex flex-wrap gap-1 pl-3">
-                  <TensionTag label="悬念" value={currentBlueprint.suspense} />
-                  <TensionTag label="转折" value={currentBlueprint.twist} />
+              {openedBlueprint ? (
+                <span className='pl-3 gap-1 flex-wrap flex mt-1'>
+                  <TensionPill label="悬念" value={openedBlueprint.suspense} />
+                  <TensionPill label="转折" value={openedBlueprint.twist} />
                 </span>
               ) : null}
             </div>
@@ -529,239 +462,135 @@ export function OutlineInlinePanel({ novelId, chapterId, onSelectChapter }: Outl
         </div>
       </Card>
 
-      {/* 2. 总纲一行摘要 */}
-      <PanelSection title={tr("总纲")} action={<EditButton onClick={openNovelEditor} />}>
-        {outlineApi.loading && !outline ? (
-          <Skeleton className="h-3.5 w-full" />
-        ) : outlinePreview ? (
-          <p className="truncate text-[12px] leading-relaxed text-ink-2" title={outlinePreview}>
-            {outlinePreview}
-          </p>
+      <InlineBlock heading={translate("总纲")} action={<EditAction onClick={showNovelPane} />}>
+        {synopsisFeed.loading && !synopsis ? (
+          <Skeleton className='w-full h-3.5' />
+        ) : digest ? (
+          <p className='text-ink-2 leading-relaxed text-[12px] truncate' title={digest}>{digest}</p>
         ) : (
-          <Muted>{tr("还没有总纲，先定下这本书的一句话故事。")}</Muted>
+          <QuietText>{translate("还没有总纲，先定下这本书的一句话故事。")}</QuietText>
         )}
-      </PanelSection>
+      </InlineBlock>
 
-      {/* 3. 分卷 + 章节列表 */}
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
-        <div className="px-3.5 py-4">
-          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-            <h3 className="shrink-0 text-[11px] font-semibold uppercase tracking-wide text-ink-3">{tr("分卷与章节")}</h3>
-            <Button
-              variant="ghost"
-              size="sm"
-              className={cn("h-6 shrink-0 px-1.5 text-[11px]", descending ? "text-accent" : "text-ink-3")}
-              icon={<ArrowUpDown className="size-3" />}
-              title={tr("切换正序/倒序")}
-              onClick={() => setDescending((value) => !value)}
-            >
-              {tr(descending ? "正序" : "倒序")}
+      <div className='overflow-y-auto flex-1 min-h-0 scroll-thin'>
+        <div className='py-4 px-3.5'>
+          <div className='gap-y-1 gap-x-2 justify-between items-center flex-wrap flex'>
+            <h3 className='text-ink-3 tracking-wide uppercase font-semibold text-[11px] shrink-0'>{translate("分卷与章节")}</h3>
+            <Button variant="ghost" size="sm" icon={<ArrowUpDown className='size-3' />} title={translate("切换正序/倒序")}
+              onClick={() => setReversed((value) => !value)}
+              className={cn('text-[11px] px-1.5 shrink-0 h-6', reversed ? "text-accent" : "text-ink-3")}>
+              {translate(reversed ? "正序" : "倒序")}
             </Button>
           </div>
-          {coverageHint ? (
-            <p className="mb-2 text-[10.5px] tabular-nums text-ink-4">{coverageHint}</p>
-          ) : null}
-          {initialLoading ? (
-            <div className="space-y-1.5">
-              {Array.from({ length: 7 }).map((_, index) => (
-                <Skeleton key={index} className={index % 3 === 0 ? "h-8 w-full" : "h-7 w-[85%]"} />
+          {coverage ? <p className='text-ink-4 tabular-nums text-[10.5px] mb-2'>{coverage}</p> : null}
+          {awaitingFirstLoad ? (
+            <div className='space-y-1.5'>
+              {[0, 1, 2, 3, 4, 5, 6].map((slot) => (
+                <Skeleton key={slot} className={slot % 3 === 0 ? "w-full h-8" : "w-[85%] h-7"} />
               ))}
             </div>
-          ) : chapters.length === 0 ? (
-            <EmptyState
-              icon={<FileText className="size-5" />}
-              title={tr("这本书还没有章节")}
-              description={tr("先在目录里新建章节，再来这里写章纲。")}
-              className="px-2 py-8"
-            />
+          ) : chapterList.length === 0 ? (
+            <EmptyState icon={<FileText className='size-5' />} title={translate("这本书还没有章节")}
+              description={translate("先在目录里新建章节，再来这里写章纲。")} className='py-8 px-2' />
           ) : (
-            <div className="space-y-4">
-              {(descending ? [...volumes].reverse() : volumes).map((volume) => {
-                const list = groups.byVolume.get(volume.id) ?? [];
-                const ordered = descending ? [...list].reverse() : list;
-                const expanded = !collapsedVolumes.has(volume.id);
-                const volumeFilled = list.reduce(
-                  (count, chapter) => count + (blueprintIndex.filled.has(chapter.id) ? 1 : 0),
-                  0,
-                );
+            <div className='space-y-4'>
+              {visibleVolumes.map((tome) => {
+                const members = grouped.byVolume.get(tome.id) ?? [];
+                const listed = reversed ? [...members].reverse() : members;
+                const open = !shutVolumes.has(tome.id);
+                const completed = members.reduce((total, episode) => total + (planIndex.filled.has(episode.id) ? 1 : 0), 0);
+                const countLabel = translate("{n} 章", { n: members.length, count: members.length });
                 return (
-                  <section key={volume.id}>
-                    <div className="flex items-center gap-0.5 rounded-md pl-0.5 transition-colors hover:bg-surface-2">
-                      <button
-                        type="button"
-                        onClick={() => toggleVolume(volume.id)}
-                        aria-expanded={expanded}
-                        title={expanded ? tr("收起本卷章节") : tr("展开本卷章节")}
-                        className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-                      >
-                        {expanded ? (
-                          <ChevronDown className="size-3 shrink-0 text-ink-4" />
-                        ) : (
-                          <ChevronRight className="size-3 shrink-0 text-ink-4" />
-                        )}
-                        <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-ink-2">
-                          {volume.title}
-                        </span>
-                        <span
-                          className="shrink-0 text-[10.5px] tabular-nums text-ink-4"
-                          title={tr("本卷 {n} 章，其中 {filled} 章已有章纲", { n: list.length, filled: volumeFilled })}
-                        >
-                          {tr("{n} 章", { n: list.length, count: list.length })}
-                        </span>
+                  <section key={tome.id}>
+                    <div className='hover:bg-surface-2 transition-colors pl-0.5 rounded-md gap-0.5 items-center flex'>
+                      <button type="button" onClick={() => flipVolume(tome.id)} aria-expanded={open}
+                        title={open ? translate("收起本卷章节") : translate("展开本卷章节")}
+                        className='focus-visible:ring-accent/40 focus-visible:ring-2 outline-none text-left py-1 px-1 rounded-md gap-1 items-center flex-1 min-w-0 flex'>
+                        {open ? <ChevronDown className='text-ink-4 shrink-0 size-3' /> : <ChevronRight className='text-ink-4 shrink-0 size-3' />}
+                        <span className='text-ink-2 font-medium text-[12px] truncate flex-1 min-w-0'>{tome.title}</span>
+                        <span title={translate("本卷 {n} 章，其中 {filled} 章已有章纲", { n: members.length, filled: completed })}
+                          className='text-ink-4 tabular-nums text-[10.5px] shrink-0'>{countLabel}</span>
                       </button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-6 shrink-0 px-1.5 text-[11px] text-ink-3 hover:text-accent"
-                        onClick={() => openVolumeEditor(volume.id)}
-                      >
-                        {tr("卷纲")}
+                      <Button variant="ghost" size="sm" className='hover:text-accent text-ink-3 text-[11px] px-1.5 shrink-0 h-6' onClick={() => showVolumePane(tome.id)}>
+                        {translate("卷纲")}
                       </Button>
                     </div>
-                    {volume.summary.trim() ? (
-                      <p
-                        className="mb-1 ml-[18px] mr-1 truncate text-[10.5px] leading-4 text-ink-4"
-                        title={volume.summary}
-                      >
-                        {volume.summary}
-                      </p>
+                    {tome.summary.trim() ? (
+                      <p title={tome.summary} className='text-ink-4 leading-4 text-[10.5px] truncate mr-1 ml-[18px] mb-1'>{tome.summary}</p>
                     ) : null}
-                    {expanded ? (
-                      list.length === 0 ? (
-                        <p className="px-3 py-1 text-[11px] text-ink-4">{tr("本卷还没有章节。")}</p>
-                      ) : (
-                        <div className="mt-1 space-y-0.5">
-                          {ordered.map((chapter) => (
-                            <ChapterCard
-                              key={chapter.id}
-                              chapter={chapter}
-                              active={chapter.id === chapterId}
-                              blueprint={blueprintIndex.byChapter.get(chapter.id)}
-                              status={blueprintStatus(chapter.id)}
-                              onSelect={() => onSelectChapter(chapter.id)}
-                              onEdit={() => openBlueprintEditor(chapter.id)}
-                              rowRef={chapter.id === chapterId ? activeRowRef : undefined}
-                            />
-                          ))}
-                        </div>
-                      )
-                    ) : null}
+                    {!open ? null : members.length === 0 ? (
+                      <p className='text-ink-4 text-[11px] py-1 px-3'>{translate("本卷还没有章节。")}</p>
+                    ) : (
+                      <div className='space-y-0.5 mt-1'>
+                        {listed.map((episode) => (
+                          <OutlineChapterRow key={episode.id} episode={episode} current={episode.id === selectedId}
+                            plan={planIndex.byChapter.get(episode.id)} status={statusFor(episode.id)}
+                            onSelect={() => pickChapter(episode.id)} onEdit={() => showBlueprintPane(episode.id)}
+                            rowRef={episode.id === selectedId ? currentRowRef : undefined} />
+                        ))}
+                      </div>
+                    )}
                   </section>
                 );
               })}
 
-              {groups.loose.length > 0 ? (
+              {grouped.loose.length > 0 ? (
                 <section>
-                  <div className="flex items-center gap-1.5 rounded-md pl-1 pr-0.5 py-1 transition-colors hover:bg-surface-2">
-                    <Layers className="size-3 shrink-0 text-ink-4" />
-                    <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-ink-2">{tr("未分卷")}</span>
-                    <span
-                      className="shrink-0 text-[10.5px] tabular-nums text-ink-4"
-                      title={tr("未分卷 {n} 章，其中 {filled} 章已有章纲", { n: groups.loose.length, filled: looseFilled })}
-                    >
-                      {tr("{n} 章", { n: groups.loose.length, count: groups.loose.length })}
+                  <div className='hover:bg-surface-2 transition-colors py-1 pr-0.5 pl-1 rounded-md gap-1.5 items-center flex'>
+                    <Layers className='text-ink-4 shrink-0 size-3' />
+                    <span className='text-ink-2 font-medium text-[12px] truncate flex-1 min-w-0'>{translate("未分卷")}</span>
+                    <span title={translate("未分卷 {n} 章，其中 {filled} 章已有章纲", { n: grouped.loose.length, filled: looseCompleted })}
+                      className='text-ink-4 tabular-nums text-[10.5px] shrink-0'>
+                      {translate("{n} 章", { n: grouped.loose.length, count: grouped.loose.length })}
                     </span>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="h-6 shrink-0 px-1.5 text-[11px] text-ink-3 hover:text-accent"
-                      onClick={() => openVolumeEditor(null)}
-                    >
-                      {tr("分卷")}
+                    <Button variant="ghost" size="sm" className='hover:text-accent text-ink-3 text-[11px] px-1.5 shrink-0 h-6' onClick={() => showVolumePane(null)}>
+                      {translate("分卷")}
                     </Button>
                   </div>
-                  <div className="mt-1 space-y-0.5">
-                    {(descending ? [...groups.loose].reverse() : groups.loose).map((chapter) => (
-                      <ChapterCard
-                        key={chapter.id}
-                        chapter={chapter}
-                        active={chapter.id === chapterId}
-                        blueprint={blueprintIndex.byChapter.get(chapter.id)}
-                        status={blueprintStatus(chapter.id)}
-                        onSelect={() => onSelectChapter(chapter.id)}
-                        onEdit={() => openBlueprintEditor(chapter.id)}
-                        rowRef={chapter.id === chapterId ? activeRowRef : undefined}
-                      />
+                  <div className='space-y-0.5 mt-1'>
+                    {(reversed ? [...grouped.loose].reverse() : grouped.loose).map((episode) => (
+                      <OutlineChapterRow key={episode.id} episode={episode} current={episode.id === selectedId}
+                        plan={planIndex.byChapter.get(episode.id)} status={statusFor(episode.id)}
+                        onSelect={() => pickChapter(episode.id)} onEdit={() => showBlueprintPane(episode.id)}
+                        rowRef={episode.id === selectedId ? currentRowRef : undefined} />
                     ))}
                   </div>
                 </section>
               ) : null}
 
-              {volumes.length === 0 && groups.loose.length > 0 ? (
-                <p className="px-1 text-[10.5px] leading-relaxed text-ink-4">
-                  {tr("还没有分卷；可以在“分卷”里新建卷，把章节归到卷下。")}
-                </p>
+              {volumeList.length === 0 && grouped.loose.length > 0 ? (
+                <p className='text-ink-4 leading-relaxed text-[10.5px] px-1'>{translate("还没有分卷；可以在“分卷”里新建卷，把章节归到卷下。")}</p>
               ) : null}
             </div>
           )}
         </div>
       </div>
 
-      {/* 4. 编辑浮窗：一次只开一个，三选一复用现有编辑器 */}
-      <FloatWindow
-        open={floatOpen}
-        title={floatTitle}
-        minimized={minimized}
-        onMinimizedChange={setMinimized}
-        onClose={closeEditor}
-      >
-        {editor === "novel" ? (
-          <div className="px-5 py-4">
-            <NovelOutlinePanel
-              novelId={novelId}
-              outline={outline ?? undefined}
-              loading={outlineApi.loading}
-              error={outlineApi.error}
-              onSaved={(saved) => outlineApi.setData(saved)}
-              onRetry={() => void outlineApi.refresh()}
-              onDirtyChange={handleDirtyChange}
-            />
+      <FloatWindow open={paneOpen} title={paneTitle} minimized={foldedPane} onMinimizedChange={setFoldedPane} onClose={dismissPane}>
+        {pane === "novel" ? (
+          <div className='py-4 px-5'>
+            <NovelOutlinePanel novelId={bookId} outline={synopsis ?? undefined} loading={synopsisFeed.loading} error={synopsisFeed.error}
+              onSaved={(saved) => synopsisFeed.setData(saved)} onRetry={() => void synopsisFeed.refresh()} onDirtyChange={onDirtyFlag} />
           </div>
         ) : null}
-
-        {editor === "volume" ? (
-          <div className="px-5 py-4">
-            <VolumePanel
-              novelId={novelId}
-              volumes={volumes}
-              chapters={volumeChapterRefs}
-              selectedVolumeId={editingVolumeId}
-              onSelectVolume={handleSelectVolume}
-              onVolumesChanged={() => {
-                void volumesApi.refresh();
-                void chaptersApi.refresh();
-              }}
-              onDirtyChange={handleDirtyChange}
-              loading={volumesApi.loading}
-            />
+        {pane === "tome" ? (
+          <div className='py-4 px-5'>
+            <VolumePanel novelId={bookId} volumes={volumeList} chapters={volumeRefs} selectedVolumeId={volumeDraftId}
+              onSelectVolume={pickVolume} onVolumesChanged={() => { void volumeFeed.refresh(); void chapterFeed.refresh(); }}
+              onDirtyChange={onDirtyFlag} loading={volumeFeed.loading} />
           </div>
         ) : null}
-
-        {editor === "blueprint" && editingChapter ? (
-          <div className="px-5 py-4">
-            <BlueprintEditor
-              key={editingChapter.id}
-              novelId={novelId}
-              chapter={editingChapter}
-              chapters={chapters}
-              foreshadows={foreshadows}
-              onWrite={() => { void onSelectChapter(editingChapter.id); }}
-              onDirtyChange={handleBlueprintDirtyChange}
-            />
+        {pane === "plan" && draftChapter ? (
+          <div className='py-4 px-5'>
+            <BlueprintEditor key={draftChapter.id} novelId={bookId} chapter={draftChapter} chapters={chapterList}
+              foreshadows={foreshadowList} onWrite={() => { void pickChapter(draftChapter.id); }} onDirtyChange={onPlanDirtyFlag} />
           </div>
         ) : null}
       </FloatWindow>
 
-      <ConfirmDialog
-        open={discardOpen}
-        title={tr("放弃未保存的修改？")}
-        description={tr("当前编辑器里还有没保存的内容，继续操作会丢失这些修改。")}
-        confirmText={tr("放弃修改")}
-        cancelText={tr("继续编辑")}
-        danger
-        onConfirm={confirmDiscard}
-        onClose={cancelDiscard}
-      />
+      <ConfirmDialog open={leavePrompt} title={translate("放弃未保存的修改？")}
+        description={translate("当前编辑器里还有没保存的内容，继续操作会丢失这些修改。")}
+        confirmText={translate("放弃修改")} cancelText={translate("继续编辑")} danger onConfirm={acceptLeave} onClose={stayEditing} />
     </div>
   );
 }

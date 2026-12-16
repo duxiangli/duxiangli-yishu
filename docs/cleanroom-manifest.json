@@ -970,7 +970,9 @@
     {
       "path": "src/yanfield/components/editor/AgentReview.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5d2-contracts.test.mjs",
+      "replacedAt": "2026-12-16T09:44:48.000Z"
     },
     {
       "path": "src/yanfield/components/editor/AiPanelSlot.tsx",
@@ -982,7 +984,9 @@
     {
       "path": "src/yanfield/components/editor/ArchiveInlinePanel.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5d2-contracts.test.mjs",
+      "replacedAt": "2026-12-16T09:44:48.000Z"
     },
     {
       "path": "src/yanfield/components/editor/ChapterHistory.tsx",
@@ -994,12 +998,16 @@
     {
       "path": "src/yanfield/components/editor/ChapterTree.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5d2-contracts.test.mjs",
+      "replacedAt": "2026-12-16T09:44:48.000Z"
     },
     {
       "path": "src/yanfield/components/editor/CodexPanel.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5d2-contracts.test.mjs",
+      "replacedAt": "2026-12-16T09:44:48.000Z"
     },
     {
       "path": "src/yanfield/components/editor/CommandPalette.tsx",
@@ -1095,7 +1103,9 @@
     {
       "path": "src/yanfield/components/editor/OutlineInlinePanel.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5d2-contracts.test.mjs",
+      "replacedAt": "2026-12-16T09:44:48.000Z"
     },
     {
       "path": "src/yanfield/components/editor/PromptDialog.tsx",

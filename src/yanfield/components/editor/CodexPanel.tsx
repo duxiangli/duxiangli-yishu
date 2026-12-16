@@ -1,19 +1,31 @@
 "use client";
 
 import * as React from "react";
-import { ChevronRight, Folder, FolderOpen, GripVertical, MapPin, MapPinned, Package, Plus, ScrollText, Search, User } from "lucide-react";
+import {
+  ChevronRight,
+  Folder,
+  FolderOpen,
+  GripVertical,
+  MapPin,
+  MapPinned,
+  Package,
+  Plus,
+  ScrollText,
+  Search,
+  User,
+} from "lucide-react";
 import { Button, Dropdown, EmptyState, Input, Skeleton, useToast } from "@/components/ui/kit";
 import { apiPost, useApi, useDataChanged } from "@/lib/client/api";
 import { orderCodexEntries, type CodexGroup, type CodexOrder } from "@/lib/editor/codex-order";
 import { toItems } from "@/lib/editor/normalize";
 import {
+  WORLD_IMPORTANCE_LABEL,
   type Chapter,
   type Character,
   type Foreshadow,
   type Location,
   type Volume,
   type WorldSetting,
-  WORLD_IMPORTANCE_LABEL,
 } from "@/lib/types";
 import { worldRows } from "@/lib/editor/world-tree";
 import { cn } from "@/lib/ui/cn";
@@ -32,66 +44,150 @@ interface CodexPanelProps {
 /** 命令面板（⌘K）里点中某张卡后要打开的请求 */
 export interface PendingCodexCard {
   novelId: string;
-  kind: "character" | "world" | "location" | "foreshadow";
+  kind: EntryKind;
   id: string;
 }
 
-/**
- * 页签切到「设定」后 CodexPanel 才挂载，数据也还要走 /api：
- * 这段时间里派发的 yanfield:open-card 没人接，会直接丢失。派发前先暂存，挂载后取走重试。
- */
-let pendingOpenCard: PendingCodexCard | null = null;
+type EntryKind = "character" | "location" | "world" | "foreshadow";
 
-export function stashPendingCodexCard(pending: PendingCodexCard): void {
-  pendingOpenCard = pending;
-}
-
-function takePendingCodexCard(): PendingCodexCard | null {
-  const pending = pendingOpenCard;
-  pendingOpenCard = null;
-  return pending;
-}
-
-/** 设定条目：角色 / 地点 / 世界观 / 伏笔 */
-type CodexEntry =
+type CodexItem =
   | { kind: "character"; data: Character }
   | { kind: "location"; data: Location }
   | { kind: "world"; data: WorldSetting }
   | { kind: "foreshadow"; data: Foreshadow };
 
-function entryTitle(entry: CodexEntry): string {
-  if (entry.kind === "character" || entry.kind === "location") return entry.data.name;
-  return entry.data.title;
+type Compose = { kind: EntryKind; record: CodexItem | null } | null;
+
+const KNOWN_KINDS: ReadonlySet<string> = new Set(["character", "world", "location", "foreshadow"]);
+const LORE_GROUPS: ReadonlySet<string> = new Set(["locations", "world", "items"]);
+
+/** 页面还没挂载时命令面板先派发的打开请求，先暂存一份。 */
+let queuedCard: PendingCodexCard | null = null;
+
+export function stashPendingCodexCard(pending: PendingCodexCard): void {
+  queuedCard = pending;
 }
 
-function entryBlurb(entry: CodexEntry): string {
-  if (entry.kind === "character") return entry.data.identity;
-  if (entry.kind === "foreshadow") return entry.data.description;
-  return entry.data.summary;
+function pullQueuedCard(): PendingCodexCard | null {
+  const saved = queuedCard;
+  queuedCard = null;
+  return saved;
 }
 
-function entryMatches(entry: CodexEntry, keyword: string): boolean {
-  if (!keyword) return true;
-  if (entry.kind === "character") {
-    const c = entry.data;
-    return [c.name, c.identity, c.personality, c.goals, c.currentState, c.aliases.join(" "), c.tags.join(" ")]
-      .join(" ")
-      .toLowerCase()
-      .includes(keyword);
+function flattenFields(values: Array<string | string[] | undefined | null>): string {
+  const parts: string[] = [];
+  for (const value of values) {
+    if (Array.isArray(value)) parts.push(value.join(" "));
+    else if (value) parts.push(value);
   }
-  if (entry.kind === "location") {
-    const place = entry.data;
-    return [place.name, place.summary, place.sensory, place.layout, place.occupants, place.rules, place.aliases.join(" "), place.tags.join(" ")]
-      .join(" ")
-      .toLowerCase()
-      .includes(keyword);
+  return parts.join(" ").toLowerCase();
+}
+
+function searchText(item: CodexItem): string {
+  switch (item.kind) {
+    case "character": {
+      const c = item.data;
+      return flattenFields([c.name, c.identity, c.personality, c.goals, c.currentState, c.aliases, c.tags]);
+    }
+    case "location": {
+      const p = item.data;
+      return flattenFields([p.name, p.summary, p.sensory, p.layout, p.occupants, p.rules, p.aliases, p.tags]);
+    }
+    case "world": {
+      const w = item.data;
+      return flattenFields([w.title, w.summary, w.content, w.tags]);
+    }
+    default: {
+      const f = item.data;
+      return flattenFields([f.title, f.description, f.notes]);
+    }
   }
-  if (entry.kind === "world") {
-    const w = entry.data;
-    return [w.title, w.summary, w.content, w.tags.join(" ")].join(" ").toLowerCase().includes(keyword);
+}
+
+function matchesNeedle(item: CodexItem, needle: string): boolean {
+  if (needle.length === 0) return true;
+  return searchText(item).includes(needle);
+}
+
+function labelOf(item: CodexItem): string {
+  return item.kind === "character" || item.kind === "location" ? item.data.name : item.data.title;
+}
+
+function blurbOf(item: CodexItem): string {
+  switch (item.kind) {
+    case "character":
+      return item.data.identity;
+    case "foreshadow":
+      return item.data.description;
+    default:
+      return item.data.summary;
   }
-  const f = entry.data;
-  return [f.title, f.description, f.notes].join(" ").toLowerCase().includes(keyword);
+}
+
+function importanceOf(item: CodexItem): "high" | "medium" | "low" | null {
+  if (item.kind === "world") {
+    const w = item.data;
+    return w.category === "item" || w.importance !== "medium" ? w.importance : null;
+  }
+  if (item.kind === "location" && item.data.importance !== "medium") {
+    return item.data.importance;
+  }
+  return null;
+}
+
+const IMPORTANCE_CLASS: Record<"high" | "medium" | "low", string> = {
+  high: "bg-accent/10 text-accent",
+  low: "bg-surface-2 text-ink-4",
+  medium: "bg-jade/10 text-jade",
+};
+
+function parentIdOf(item: CodexItem): string | null {
+  return "parentId" in item.data ? item.data.parentId : null;
+}
+
+function toggleId(prev: Set<string>, id: string): Set<string> {
+  const next = new Set(prev);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  return next;
+}
+
+function CodexGroupHeader({
+  icon,
+  title,
+  count,
+  collapsed,
+  locked,
+  onToggle,
+  treeActions,
+}: {
+  icon: React.ReactNode;
+  title: string;
+  count: number;
+  collapsed: boolean;
+  locked: boolean;
+  onToggle: () => void;
+  treeActions: React.ReactNode;
+}) {
+  const tr = useT();
+  return (
+    <div className="text-ink-3 mb-1.5 flex items-center gap-1.5 px-2 text-[11px] font-semibold tracking-wide">
+      <button
+        type="button"
+        disabled={locked}
+        aria-expanded={!collapsed}
+        aria-label={collapsed ? tr("展开{title}", { title }) : tr("收起{title}", { title })}
+        onClick={onToggle}
+        className="focus-visible:outline-accent hover:text-ink flex min-w-0 flex-1 items-center gap-1.5 rounded text-left"
+      >
+        <ChevronRight className={cn("size-3.5 shrink-0 transition-transform", !collapsed && "rotate-90")} />
+        {icon}
+        <span>{title}</span>
+        <span className="tabular-nums">{count}</span>
+      </button>
+      {treeActions}
+    </div>
+  );
 }
 
 /**
@@ -100,223 +196,212 @@ function entryMatches(entry: CodexEntry, keyword: string): boolean {
  */
 export function CodexPanel({ novelId }: CodexPanelProps) {
   const tr = useT();
-  const { toast } = useToast();
-  const orderApi = useApi<CodexOrder>(`/api/codex-order?novelId=${encodeURIComponent(novelId)}`);
-  const drag = React.useRef<{ group: CodexGroup; id: string; parent: string | null } | null>(null);
-  const savingOrder = React.useRef(false);
-  const [drop, setDrop] = React.useState<{ id: string; after: boolean } | null>(null);
-  const moveEntry = async (group: CodexGroup, id: string, anchor: string, after: boolean) => {
-    if (savingOrder.current || id === anchor) return;
-    savingOrder.current = true;
-    try {
-      orderApi.setData(await apiPost<CodexOrder>("/api/codex-order", { novelId, group, id, anchor, after }));
-    } catch (error) {
-      toast({ title: tr("资料排序未保存"), description: error instanceof Error ? error.message : undefined, tone: "error" });
-    } finally {
-      savingOrder.current = false;
-    }
-  };
-  const charactersApi = useApi<unknown>(`/api/characters?novelId=${encodeURIComponent(novelId)}`);
-  const locationsApi = useApi<unknown>(`/api/locations?novelId=${encodeURIComponent(novelId)}`);
-  const worldApi = useApi<unknown>(`/api/world?novelId=${encodeURIComponent(novelId)}`);
-  const foreshadowsApi = useApi<unknown>(`/api/foreshadows?novelId=${encodeURIComponent(novelId)}`);
-  const chaptersApi = useApi<unknown>(`/api/chapters?view=summary&novelId=${encodeURIComponent(novelId)}`);
-  const volumesApi = useApi<unknown>(`/api/volumes?novelId=${encodeURIComponent(novelId)}`);
+  const toastApi = useToast();
+  const notify = toastApi.toast;
 
-  const characters = React.useMemo(() => toItems<Character>(charactersApi.data), [charactersApi.data]);
-  const locations = React.useMemo(() => toItems<Location>(locationsApi.data), [locationsApi.data]);
-  const world = React.useMemo(() => toItems<WorldSetting>(worldApi.data), [worldApi.data]);
-  const foreshadows = React.useMemo(() => toItems<Foreshadow>(foreshadowsApi.data), [foreshadowsApi.data]);
+  const orderResource = useApi<CodexOrder>(`/api/codex-order?novelId=${encodeURIComponent(novelId)}`);
+  const charactersRes = useApi<unknown>(`/api/characters?novelId=${encodeURIComponent(novelId)}`);
+  const locationsRes = useApi<unknown>(`/api/locations?novelId=${encodeURIComponent(novelId)}`);
+  const worldRes = useApi<unknown>(`/api/world?novelId=${encodeURIComponent(novelId)}`);
+  const foreshadowsRes = useApi<unknown>(`/api/foreshadows?novelId=${encodeURIComponent(novelId)}`);
+  const chaptersRes = useApi<unknown>(`/api/chapters?view=summary&novelId=${encodeURIComponent(novelId)}`);
+  const volumesRes = useApi<unknown>(`/api/volumes?novelId=${encodeURIComponent(novelId)}`);
+
+  const characters = React.useMemo(() => toItems<Character>(charactersRes.data), [charactersRes.data]);
+  const locations = React.useMemo(() => toItems<Location>(locationsRes.data), [locationsRes.data]);
+  const world = React.useMemo(() => toItems<WorldSetting>(worldRes.data), [worldRes.data]);
+  const foreshadows = React.useMemo(() => toItems<Foreshadow>(foreshadowsRes.data), [foreshadowsRes.data]);
+
   /** 编辑器需要全书章号的章节列表（chapter.orderIndex 只在卷内唯一） */
-  const editorChapters = React.useMemo(() => {
-    const chapters = toItems<Chapter>(chaptersApi.data);
-    const volumes = toItems<Volume>(volumesApi.data);
-    return reindexChaptersByVolume(sortChaptersByVolume(chapters, volumes), volumes);
-  }, [chaptersApi.data, volumesApi.data]);
+  const bookChapters = React.useMemo(() => {
+    const rows = toItems<Chapter>(chaptersRes.data);
+    const volumes = toItems<Volume>(volumesRes.data);
+    return reindexChaptersByVolume(sortChaptersByVolume(rows, volumes), volumes);
+  }, [chaptersRes.data, volumesRes.data]);
 
   const [query, setQuery] = React.useState("");
-  const [activeGroup, setActiveGroup] = React.useState("all");
-  const [collapsed, setCollapsed] = React.useState<Set<string>>(()=>new Set());
-  /** 设定大类里的地点、世界观、物品可以整组收起。 */
-  const [closedGroups, setClosedGroups] = React.useState<Set<string>>(() => new Set());
-  /** Items get their own group; branch toggles only count children shown in the same group. */
-  const parentIdsOf = React.useCallback((settings: { parentId: string | null }[]) => new Set(settings.map(s=>s.parentId).filter((id):id is string=>!!id)), []);
-  const [editing, setEditing] = React.useState<CodexEntry | null>(null);
-  const [creatingWorld, setCreatingWorld] = React.useState(false);
-  const [creatingCharacter, setCreatingCharacter] = React.useState(false);
-  const [creatingLocation, setCreatingLocation] = React.useState(false);
-  const [creatingForeshadow, setCreatingForeshadow] = React.useState(false);
-  /** 外部「打开某张卡」事件先到、数据后到：缓存请求，等 useApi 就绪后重试打开 */
-  const pendingCardRef = React.useRef<PendingCodexCard | null>(null);
+  const [scope, setScope] = React.useState("all");
+  const [collapsedIds, setCollapsedIds] = React.useState<Set<string>>(() => new Set());
+  const [foldedGroups, setFoldedGroups] = React.useState<Set<string>>(() => new Set());
+  const [compose, setCompose] = React.useState<Compose>(null);
+  const waitingRef = React.useRef<PendingCodexCard | null>(null);
 
-  const refreshAll = React.useCallback(() => {
-    void charactersApi.refresh();
-    void locationsApi.refresh();
-    void worldApi.refresh();
-    void foreshadowsApi.refresh();
-  }, [charactersApi.refresh, locationsApi.refresh, worldApi.refresh, foreshadowsApi.refresh]);
+  const dragRef = React.useRef<{ group: CodexGroup; id: string; parent: string | null } | null>(null);
+  const savingRef = React.useRef(false);
+  const [dropTarget, setDropTarget] = React.useState<{ id: string; after: boolean } | null>(null);
 
-  // 浮窗或资料助手保存设定后，同步刷新左栏列表
+  const refreshLists = React.useCallback(() => {
+    void charactersRes.refresh();
+    void locationsRes.refresh();
+    void worldRes.refresh();
+    void foreshadowsRes.refresh();
+  }, [charactersRes.refresh, locationsRes.refresh, worldRes.refresh, foreshadowsRes.refresh]);
+
   useDataChanged(() => {
-    void charactersApi.refresh();
-    void locationsApi.refresh();
-    void worldApi.refresh();
-    void foreshadowsApi.refresh();
+    void charactersRes.refresh();
+    void locationsRes.refresh();
+    void worldRes.refresh();
+    void foreshadowsRes.refresh();
   });
 
-  const keyword = query.trim().toLowerCase();
-  const filtered = React.useMemo(() => {
-    const pick = <T extends CodexEntry>(list: T[]): T[] => list.filter((entry) => entryMatches(entry, keyword));
+  const reorder = async (group: CodexGroup, id: string, anchor: string, after: boolean) => {
+    if (savingRef.current || id === anchor) return;
+    savingRef.current = true;
+    try {
+      const savedOrder = await apiPost<CodexOrder>("/api/codex-order", { novelId, group, id, anchor, after });
+      orderResource.setData(savedOrder);
+    } catch (error) {
+      notify({
+        title: tr("资料排序未保存"),
+        description: error instanceof Error ? error.message : undefined,
+        tone: "error",
+      });
+    } finally {
+      savingRef.current = false;
+    }
+  };
+
+  const needle = query.trim().toLowerCase();
+  const buckets = React.useMemo(() => {
+    const entriesOf = <T,>(list: T[], kind: EntryKind) =>
+      list.map((data) => ({ kind, data }) as unknown as CodexItem);
+    const keep = (items: CodexItem[]) => items.filter((item) => matchesNeedle(item, needle));
     return {
-      characters: pick(characters.map((data) => ({ kind: "character" as const, data }))),
-      locations: pick(locations.map((data) => ({ kind: "location" as const, data }))),
-      world: pick(world.filter((data) => data.category !== "item").map((data) => ({ kind: "world" as const, data }))),
-      items: pick(world.filter((data) => data.category === "item").map((data) => ({ kind: "world" as const, data }))),
-      foreshadows: pick(foreshadows.map((data) => ({ kind: "foreshadow" as const, data }))),
+      characters: keep(entriesOf(characters, "character")),
+      locations: keep(entriesOf(locations, "location")),
+      world: keep(entriesOf(world.filter((w) => w.category !== "item"), "world")),
+      items: keep(entriesOf(world.filter((w) => w.category === "item"), "world")),
+      foreshadows: keep(entriesOf(foreshadows, "foreshadow")),
     };
-  }, [characters, locations, world, foreshadows, keyword]);
+  }, [characters, locations, world, foreshadows, needle]);
 
-  const loading = charactersApi.loading || locationsApi.loading || worldApi.loading || foreshadowsApi.loading;
-  /** 三份设定数据是否都已加载结束（事件到达时用来决定「缓存等重试」还是「放弃」） */
-  const settledRef = React.useRef(false);
-  settledRef.current = !loading;
-  const total = characters.length + locations.length + world.length + foreshadows.length;
-  const itemTotal = world.filter((data) => data.category === "item").length;
-  const loreKeys = new Set(["locations", "world", "items"]);
-  const showsGroup = (key: string) => activeGroup === "all" || activeGroup === key || (activeGroup === "lore" && loreKeys.has(key));
-  const matched = (showsGroup("characters") ? filtered.characters.length : 0) + (showsGroup("locations") ? filtered.locations.length : 0) + (showsGroup("world") ? filtered.world.length : 0) + (showsGroup("items") ? filtered.items.length : 0) + (showsGroup("foreshadows") ? filtered.foreshadows.length : 0);
+  const pendingData = charactersRes.loading || locationsRes.loading || worldRes.loading || foreshadowsRes.loading;
+  const settledRef = React.useRef(!pendingData);
+  settledRef.current = !pendingData;
+
+  const itemTotal = world.filter((w) => w.category === "item").length;
+  const grandTotal = characters.length + locations.length + world.length + foreshadows.length;
   const loreTotal = locations.length + world.length;
+  const visibleGroup = (key: string) => scope === "all" || scope === key || (scope === "lore" && LORE_GROUPS.has(key));
+  const matchedCount =
+    (visibleGroup("characters") ? buckets.characters.length : 0) +
+    (visibleGroup("locations") ? buckets.locations.length : 0) +
+    (visibleGroup("world") ? buckets.world.length : 0) +
+    (visibleGroup("items") ? buckets.items.length : 0) +
+    (visibleGroup("foreshadows") ? buckets.foreshadows.length : 0);
 
-  const groups: { key: CodexGroup; title: string; icon: React.ReactNode; entries: CodexEntry[]; total: number }[] = [
-    { key: "characters", title: tr("角色"), icon: <User className="size-3.5" />, entries: filtered.characters, total: characters.length },
-    { key: "locations", title: tr("地点"), icon: <MapPinned className="size-3.5" />, entries: filtered.locations, total: locations.length },
-    { key: "world", title: tr("世界观"), icon: <MapPin className="size-3.5" />, entries: filtered.world, total: world.length - itemTotal },
-    { key: "items", title: tr("物品"), icon: <Package className="size-3.5" />, entries: filtered.items, total: itemTotal },
-    { key: "foreshadows", title: tr("伏笔"), icon: <ScrollText className="size-3.5" />, entries: filtered.foreshadows, total: foreshadows.length },
+  const kinds: Array<{ key: CodexGroup; title: string; icon: React.ReactNode; entries: CodexItem[]; count: number }> = [
+    { key: "characters", title: tr("角色"), icon: <User className="size-3.5" />, entries: buckets.characters, count: characters.length },
+    { key: "locations", title: tr("地点"), icon: <MapPinned className="size-3.5" />, entries: buckets.locations, count: locations.length },
+    { key: "world", title: tr("世界观"), icon: <MapPin className="size-3.5" />, entries: buckets.world, count: world.length - itemTotal },
+    { key: "items", title: tr("物品"), icon: <Package className="size-3.5" />, entries: buckets.items, count: itemTotal },
+    { key: "foreshadows", title: tr("伏笔"), icon: <ScrollText className="size-3.5" />, entries: buckets.foreshadows, count: foreshadows.length },
   ];
 
-  const openCreate = (kind: CodexEntry["kind"]) => {
-    setEditing(null);
-    setCreatingWorld(kind === "world");
-    setCreatingCharacter(kind === "character");
-    setCreatingLocation(kind === "location");
-    setCreatingForeshadow(kind === "foreshadow");
-  };
+  const filterTabs = [
+    { id: "all", text: tr("全部"), number: grandTotal },
+    { id: "characters", text: tr("角色"), number: characters.length },
+    { id: "lore", text: tr("设定"), number: loreTotal },
+    { id: "foreshadows", text: tr("伏笔"), number: foreshadows.length },
+  ];
 
-  const closeEditor = () => {
-    setEditing(null);
-    setCreatingWorld(false);
-    setCreatingCharacter(false);
-    setCreatingLocation(false);
-    setCreatingForeshadow(false);
-  };
+  const lookup = React.useMemo(() => {
+    const byId = <T extends { id: string }>(list: T[]) => new Map(list.map((item) => [item.id, item]));
+    return {
+      character: byId(characters),
+      location: byId(locations),
+      world: byId(world),
+      foreshadow: byId(foreshadows),
+    };
+  }, [characters, locations, world, foreshadows]);
 
-  const handleSaved = (entry: CodexEntry) => {
-    refreshAll();
-    setCreatingWorld(false);
-    setCreatingCharacter(false);
-    setCreatingLocation(false);
-    setCreatingForeshadow(false);
-    setEditing(entry);
-  };
-
-  const handleDeleted = () => {
-    refreshAll();
-    setEditing(null);
-    setCreatingWorld(false);
-    setCreatingCharacter(false);
-    setCreatingLocation(false);
-    setCreatingForeshadow(false);
-  };
-
-  const findEntry = React.useCallback(
-    (kind: string | undefined, id: string): CodexEntry | null => {
+  const locate = React.useCallback(
+    (kind: string | undefined, id: string): CodexItem | null => {
       if (kind === "character") {
-        const found = characters.find((item) => item.id === id);
-        return found ? { kind: "character", data: found } : null;
+        const hit = lookup.character.get(id);
+        return hit ? { kind: "character", data: hit } : null;
       }
       if (kind === "location") {
-        const found = locations.find((item) => item.id === id);
-        return found ? { kind: "location", data: found } : null;
+        const hit = lookup.location.get(id);
+        return hit ? { kind: "location", data: hit } : null;
       }
       if (kind === "world") {
-        const found = world.find((item) => item.id === id);
-        return found ? { kind: "world", data: found } : null;
+        const hit = lookup.world.get(id);
+        return hit ? { kind: "world", data: hit } : null;
       }
       if (kind === "foreshadow") {
-        const found = foreshadows.find((item) => item.id === id);
-        return found ? { kind: "foreshadow", data: found } : null;
+        const hit = lookup.foreshadow.get(id);
+        return hit ? { kind: "foreshadow", data: hit } : null;
       }
       return null;
     },
-    [characters, locations, world, foreshadows],
+    [lookup],
   );
 
-  const openEntry = React.useCallback((entry: CodexEntry) => {
-    setEditing(entry);
-    setCreatingWorld(false);
-    setCreatingCharacter(false);
-    setCreatingLocation(false);
-    setCreatingForeshadow(false);
-  }, []);
-
-  /** 数据就绪时打开卡片；找不到返回 false（可能只是还没加载完） */
-  const tryOpenCard = React.useCallback(
-    (detail: { kind?: string; id?: string }): boolean => {
-      if (!detail?.id) return false;
-      const entry = findEntry(detail.kind, detail.id);
-      if (!entry) return false;
-      openEntry(entry);
+  const focusCard = React.useCallback(
+    (kind: string | undefined, id: string | undefined): boolean => {
+      if (!id) return false;
+      const record = locate(kind, id);
+      if (!record) return false;
+      setCompose({ kind: record.kind, record });
       return true;
     },
-    [findEntry, openEntry],
+    [locate],
   );
 
-  // CodexPanel 可能晚于事件挂载（切页签才预热）：挂载时取一次命令面板留下的暂存
+  const startCreate = (kind: EntryKind) => setCompose({ kind, record: null });
+  const dismissEditor = () => setCompose(null);
+  const afterSaved = (kind: EntryKind, data: CodexItem["data"]) => {
+    refreshLists();
+    setCompose({ kind, record: { kind, data } as CodexItem });
+  };
+  const afterDeleted = () => {
+    refreshLists();
+    setCompose(null);
+  };
+
   React.useEffect(() => {
-    const pending = takePendingCodexCard();
-    if (!pending || pending.novelId !== novelId) return;
-    pendingCardRef.current = pending;
-    if (tryOpenCard(pending)) pendingCardRef.current = null;
-    // 只取一次；数据未就绪时的重试交给下面的 effect
+    const queued = pullQueuedCard();
+    if (!queued || queued.novelId !== novelId) return;
+    waitingRef.current = queued;
+    if (focusCard(queued.kind, queued.id)) waitingRef.current = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** 命令面板（⌘K）等外部入口：直接打开某张卡；数据没加载完时缓存，加载完再开 */
   React.useEffect(() => {
-    const openCard = (event: Event) => {
+    const onOpenRequest = (event: Event) => {
       const detail = (event as CustomEvent<{ kind?: string; id?: string }>).detail;
-      // 事件本身已送达，清掉派发前的暂存，避免之后再重复打开
-      takePendingCodexCard();
-      if (!detail?.id) return;
-      if (detail.kind !== "character" && detail.kind !== "world" && detail.kind !== "location" && detail.kind !== "foreshadow") return;
-      if (tryOpenCard(detail)) {
-        pendingCardRef.current = null;
+      pullQueuedCard();
+      if (!detail?.id || !detail.kind || !KNOWN_KINDS.has(detail.kind)) return;
+      if (focusCard(detail.kind, detail.id)) {
+        waitingRef.current = null;
         return;
       }
-      // 数据还没加载完：先记下，等 useApi 返回后重试；数据已就绪仍找不到就放弃（卡片可能已删除）
-      pendingCardRef.current = settledRef.current ? null : { novelId, kind: detail.kind, id: detail.id };
+      waitingRef.current = settledRef.current
+        ? null
+        : { novelId, kind: detail.kind as EntryKind, id: detail.id };
     };
-    window.addEventListener("yanfield:open-card", openCard);
-    return () => window.removeEventListener("yanfield:open-card", openCard);
-  }, [novelId, tryOpenCard]);
+    window.addEventListener("yanfield:open-card", onOpenRequest);
+    return () => window.removeEventListener("yanfield:open-card", onOpenRequest);
+  }, [novelId, focusCard]);
 
-  // 数据加载 / refresh 完成后，补开之前缓存的卡片
   React.useEffect(() => {
-    const pending = pendingCardRef.current;
-    if (!pending) return;
-    if (tryOpenCard(pending)) {
-      pendingCardRef.current = null;
+    const waiting = waitingRef.current;
+    if (!waiting) return;
+    if (focusCard(waiting.kind, waiting.id)) {
+      waitingRef.current = null;
       return;
     }
-    if (settledRef.current) pendingCardRef.current = null;
-  }, [tryOpenCard, charactersApi.loading, locationsApi.loading, worldApi.loading, foreshadowsApi.loading]);
+    if (settledRef.current) waitingRef.current = null;
+  }, [focusCard, charactersRes.loading, locationsRes.loading, worldRes.loading, foreshadowsRes.loading]);
+
+  const displayNameFor = (record: CodexItem) => labelOf(record);
+  const hasAnything = grandTotal > 0;
 
   return (
-    <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
-      {/* 头部：搜索 + 一个「新建」入口，分类交给下面一行筛 */}
-      <div className="shrink-0 space-y-2 border-b border-line px-2.5 py-2">
-        <div className="flex items-center gap-1.5">
+    <div className="w-full min-w-0 h-full min-h-0 flex-col flex">
+      <div className="border-b border-line px-2.5 py-2 shrink-0 space-y-2">
+        <div className="items-center gap-1.5 flex">
           <div className="min-w-0 flex-1">
             <Input
               value={query}
@@ -327,7 +412,14 @@ export function CodexPanel({ novelId }: CodexPanelProps) {
               className="h-8 text-[12px]"
             />
           </div>
-          <Button variant="ghost" size="sm" className="h-8 shrink-0 px-2 text-[12px]" onClick={() => openReferenceWindow({ id: "codex:all", kind: "codex", novelId, title: tr("资料包") })}>{tr("撕离")}</Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-8 shrink-0 px-2 text-[12px]"
+            onClick={() => openReferenceWindow({ id: "codex:all", kind: "codex", novelId, title: tr("资料包") })}
+          >
+            {tr("撕离")}
+          </Button>
           <Dropdown
             trigger={
               <Button variant="secondary" size="sm" className="h-8 shrink-0 gap-1 px-2 text-[12px]">
@@ -336,40 +428,48 @@ export function CodexPanel({ novelId }: CodexPanelProps) {
               </Button>
             }
             items={[
-              { label: tr("角色"), icon: <User className="size-3.5" />, onSelect: () => openCreate("character") },
-              { label: tr("地点"), icon: <MapPinned className="size-3.5" />, onSelect: () => openCreate("location") },
-              { label: tr("设定"), icon: <MapPin className="size-3.5" />, onSelect: () => openCreate("world") },
-              { label: tr("伏笔"), icon: <ScrollText className="size-3.5" />, onSelect: () => openCreate("foreshadow") },
+              { label: tr("角色"), icon: <User className="size-3.5" />, onSelect: () => startCreate("character") },
+              { label: tr("地点"), icon: <MapPinned className="size-3.5" />, onSelect: () => startCreate("location") },
+              { label: tr("设定"), icon: <MapPin className="size-3.5" />, onSelect: () => startCreate("world") },
+              { label: tr("伏笔"), icon: <ScrollText className="size-3.5" />, onSelect: () => startCreate("foreshadow") },
             ]}
           />
         </div>
         <div className="flex flex-wrap gap-1 rounded-md bg-surface-2 p-1" role="group" aria-label={tr("资料分类")}>
-          {([
-            { key: "all", title: tr("全部"), total },
-            { key: "characters", title: tr("角色"), total: characters.length },
-            { key: "lore", title: tr("设定"), total: loreTotal },
-            { key: "foreshadows", title: tr("伏笔"), total: foreshadows.length },
-          ]).map((filter) => (
-            <button key={filter.key} type="button" aria-pressed={activeGroup===filter.key}
-              onClick={()=>setActiveGroup(filter.key)}
-              className={cn("flex flex-[1_0_auto] items-center justify-center gap-1 whitespace-nowrap rounded px-1 py-1.5 text-[11px] transition-colors",activeGroup===filter.key?"bg-surface text-ink shadow-sm":"text-ink-3 hover:text-ink")}>
-              {filter.title}<span className="text-[10px] tabular-nums text-ink-4">{filter.total}</span>
-            </button>
-          ))}
+          {filterTabs.map((tab) => {
+            const selected = scope === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => setScope(tab.id)}
+                className={cn(
+                  "flex flex-[1_0_auto] items-center justify-center gap-1 whitespace-nowrap rounded px-1 py-1.5 text-[11px] transition-colors",
+                  selected ? "bg-surface text-ink shadow-sm" : "text-ink-3 hover:text-ink",
+                )}
+              >
+                {tab.text}
+                <span className="text-[10px] tabular-nums text-ink-4">{tab.number}</span>
+              </button>
+            );
+          })}
         </div>
-        {keyword ? (
-          <p className="px-1 text-[11px] tabular-nums text-ink-3">{tr("{matched} / {total} 条", { matched, total })}</p>
+        {needle ? (
+          <p className="px-1 text-[11px] tabular-nums text-ink-3">
+            {tr("{matched} / {total} 条", { matched: matchedCount, total: grandTotal })}
+          </p>
         ) : null}
       </div>
 
-      <div key={activeGroup} className="scroll-thin min-h-0 flex-1 overflow-y-auto px-1.5 py-2">
-        {loading && total === 0 ? (
+      <div key={scope} className="scroll-thin min-h-0 flex-1 overflow-y-auto px-1.5 py-2">
+        {pendingData && !hasAnything ? (
           <div className="space-y-1.5 px-1 py-1">
             {Array.from({ length: 8 }).map((_, index) => (
               <Skeleton key={index} className="h-11 w-full" />
             ))}
           </div>
-        ) : total === 0 ? (
+        ) : !hasAnything ? (
           <div className="px-2 py-6">
             <EmptyState
               icon={<ScrollText className="size-5" />}
@@ -377,192 +477,288 @@ export function CodexPanel({ novelId }: CodexPanelProps) {
               description={tr("点右上角「新建」选类型，打开一张卡。整段材料可以用「交给助手」交给右侧输入框。")}
             />
           </div>
-        ) : matched === 0 ? (
-          <p className="px-2 py-6 text-center text-[12px] text-ink-3">{query.trim() ? tr("没有匹配“{query}”的资料", { query: query.trim() }) : tr("此分类还没有资料")}</p>
+        ) : matchedCount === 0 ? (
+          <p className="px-2 py-6 text-center text-[12px] text-ink-3">
+            {query.trim()
+              ? tr("没有匹配“{query}”的资料", { query: query.trim() })
+              : tr("此分类还没有资料")}
+          </p>
         ) : (
           <div className="space-y-3">
-            {groups.filter((group) => showsGroup(group.key)).map((group) => {
-              const entries = orderCodexEntries(group.entries, orderApi.data?.[group.key] ?? [], entry => entry.data.id);
-              const entryById = new Map(entries.map((entry) => [entry.data.id, entry]));
-              const parentOf = (entry: CodexEntry) => {
-                const parent = "parentId" in entry.data ? entry.data.parentId : null;
-                return parent && entryById.has(parent) ? parent : null;
-              };
-              const siblingsByParent = new Map<string | null, CodexEntry[]>();
-              for (const entry of entries) {
-                const parent = parentOf(entry);
-                const siblings = siblingsByParent.get(parent) ?? [];
-                siblings.push(entry);
-                siblingsByParent.set(parent, siblings);
-              }
-              const tree = (group.key === "world" || group.key === "items" || group.key === "locations") && !keyword;
-              const groupSettings = tree
-                ? entries.flatMap((entry) => entry.kind === "world" || entry.kind === "location" ? [entry.data] : [])
-                : [];
-              const parentIds = parentIdsOf(groupSettings);
-              const groupClosed = !keyword && closedGroups.has(group.key);
-              return group.entries.length === 0 ? null : (
-                <section key={group.key} aria-label={group.title}>
-                  <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[11px] font-semibold tracking-wide text-ink-3">
-                      <button
-                        type="button"
-                        disabled={Boolean(keyword)}
-                        aria-expanded={!groupClosed}
-                        aria-label={groupClosed ? tr("展开{title}", { title: group.title }) : tr("收起{title}", { title: group.title })}
-                        onClick={() => setClosedGroups((prev) => {
-                          const next = new Set(prev);
-                          if (next.has(group.key)) next.delete(group.key);
-                          else next.add(group.key);
-                          return next;
-                        })}
-                        className="flex min-w-0 flex-1 items-center gap-1.5 rounded text-left hover:text-ink focus-visible:outline-accent"
-                      >
-                        <ChevronRight className={cn("size-3.5 shrink-0 transition-transform", !groupClosed && "rotate-90")} />
-                        {group.icon}
-                        <span>{group.title}</span>
-                        <span className="tabular-nums">{group.entries.length}</span>
-                      </button>
-                    {tree && !groupClosed && parentIds.size>0 ? <span className="ml-auto flex gap-2 font-normal tracking-normal">
-                      <button type="button" onClick={()=>setCollapsed(prev=>{const next=new Set(prev);parentIds.forEach(id=>next.delete(id));return next;})} className="hover:text-accent">{tr("全部展开")}</button>
-                      <button type="button" onClick={()=>setCollapsed(prev=>new Set([...prev,...parentIds]))} className="hover:text-accent">{tr("全部收起")}</button>
-                    </span> : null}
-                  </div>
-                  {groupClosed ? null : <div className={tree ? "pl-3" : undefined}>
-                    {(tree
-                      ? worldRows(groupSettings, collapsed).map(({ setting, depth }) => ({
-                          entry: entryById.get(setting.id)!,
-                          depth,
-                        }))
-                      : entries.map((entry) => ({ entry, depth: 0 }))
-                    ).map(({ entry, depth }) => {
-                      const branch = (entry.kind === "world" || entry.kind === "location") && parentIds.has(entry.data.id);
-                      const folded=collapsed.has(entry.data.id);
-                      const title = entryTitle(entry);
-                      const id = entry.data.id;
-                      const parent = parentOf(entry);
-                      const siblings = siblingsByParent.get(parent) ?? [];
-                      const sortable = !keyword && siblings.length > 1;
-                      const acceptsDrop = () => sortable && drag.current?.group === group.key && drag.current.parent === parent && drag.current.id !== id;
-                      const importance = entry.kind === "world"
-                        ? (entry.data.category === "item" || entry.data.importance !== "medium" ? entry.data.importance : null)
-                        : entry.kind === "location" && entry.data.importance !== "medium"
-                          ? entry.data.importance
-                          : null;
-                      return (
-                        <div key={`${entry.kind}:${entry.data.id}`} className={cn("group/card relative flex min-w-0 items-start",
-                          drop?.id === id && (drop.after ? "after:absolute after:inset-x-0 after:bottom-0 after:border-b-2 after:border-accent" : "before:absolute before:inset-x-0 before:top-0 before:border-t-2 before:border-accent"))}
-                          onDragOver={event => {
-                            if (!acceptsDrop()) return;
-                            event.preventDefault();
-                            event.dataTransfer.dropEffect = "move";
-                            const bounds = event.currentTarget.getBoundingClientRect();
-                            const after = event.clientY > bounds.top + bounds.height / 2;
-                            setDrop(current => current?.id === id && current.after === after ? current : { id, after });
-                          }}
-                          onDrop={event => {
-                            if (!acceptsDrop() || !drag.current) return;
-                            event.preventDefault();
-                            const bounds = event.currentTarget.getBoundingClientRect();
-                            void moveEntry(group.key, drag.current.id, id, event.clientY > bounds.top + bounds.height / 2);
-                            drag.current = null;
-                            setDrop(null);
-                          }}
-                          onDragLeave={event => {
-                            if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
-                              setDrop(current => current?.id === id ? null : current);
-                            }
-                          }}
-                          style={{ marginInlineStart: Math.min(depth, 6) * 10 }}>
-                          {branch?<button type="button" aria-label={folded ? tr("展开{title}", { title }) : tr("收起{title}", { title })} aria-expanded={!folded}
-                            className="mt-1 flex size-5 shrink-0 items-center justify-center rounded text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-accent"
-                            onClick={()=>setCollapsed(prev=>{const next=new Set(prev);if(next.has(entry.data.id))next.delete(entry.data.id);else next.add(entry.data.id);return next;})}>
-                            <ChevronRight className={cn("size-3.5 transition-transform",!folded&&"rotate-90")}/>
-                          </button>:<span className="w-5 shrink-0"/>}
-                        <button
-                          type="button"
-                          onClick={() => setEditing(entry)}
-                          className="block w-full min-w-0 rounded px-2 py-1.5 text-left hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <span className="shrink-0 text-ink-3">{branch?(folded?<Folder className="size-3.5"/>:<FolderOpen className="size-3.5"/>):group.icon}</span>
-                            <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{title}</span>
-                            {importance?<span title={tr("重要程度：{level}", { level: tr(WORLD_IMPORTANCE_LABEL[importance]) })} className={cn("shrink-0 rounded px-1 text-[10px] leading-4",importance==="high"?"bg-accent/10 text-accent":importance==="low"?"bg-surface-2 text-ink-4":"bg-jade/10 text-jade")}>{tr("重要 · {level}", { level: tr(WORLD_IMPORTANCE_LABEL[importance]) })}</span>:null}
+            {kinds
+              .filter((group) => visibleGroup(group.key))
+              .map((group) => {
+                if (group.entries.length === 0) return null;
+                const ordered = orderCodexEntries(
+                  group.entries,
+                  orderResource.data?.[group.key] ?? [],
+                  (entry) => entry.data.id,
+                );
+                const idIndex = new Map(ordered.map((entry) => [entry.data.id, entry]));
+                const parentOf = (entry: CodexItem) => {
+                  const parent = parentIdOf(entry);
+                  return parent && idIndex.has(parent) ? parent : null;
+                };
+                const siblingBuckets = new Map<string | null, CodexItem[]>();
+                for (const entry of ordered) {
+                  const parent = parentOf(entry);
+                  const list = siblingBuckets.get(parent) ?? [];
+                  list.push(entry);
+                  siblingBuckets.set(parent, list);
+                }
+                const nested = (group.key === "world" || group.key === "items" || group.key === "locations") && !needle;
+                const treeSettings = nested
+                  ? ordered.flatMap((entry) =>
+                      entry.kind === "world" || entry.kind === "location" ? [entry.data] : [],
+                    )
+                  : [];
+                const parents = new Set(
+                  treeSettings.map((setting) => setting.parentId).filter((id): id is string => Boolean(id)),
+                );
+                const isFolded = !needle && foldedGroups.has(group.key);
+                const rows: Array<{ entry: CodexItem; depth: number }> = nested
+                  ? worldRows(treeSettings, collapsedIds).map(({ setting, depth }) => ({
+                      entry: idIndex.get(setting.id)!,
+                      depth,
+                    }))
+                  : ordered.map((entry) => ({ entry, depth: 0 }));
+
+                return (
+                  <section key={group.key} aria-label={group.title}>
+                    <CodexGroupHeader
+                      icon={group.icon}
+                      title={group.title}
+                      count={group.entries.length}
+                      collapsed={isFolded}
+                      locked={Boolean(needle)}
+                      onToggle={() => setFoldedGroups((prev) => toggleId(prev, group.key))}
+                      treeActions={
+                        nested && !isFolded && parents.size > 0 ? (
+                          <span className="ml-auto flex gap-2 font-normal tracking-normal">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCollapsedIds((prev) => {
+                                  const next = new Set(prev);
+                                  parents.forEach((id) => next.delete(id));
+                                  return next;
+                                })
+                              }
+                              className="hover:text-accent"
+                            >
+                              {tr("全部展开")}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCollapsedIds((prev) => new Set([...prev, ...parents]))}
+                              className="hover:text-accent"
+                            >
+                              {tr("全部收起")}
+                            </button>
                           </span>
-                          {entryBlurb(entry) ? <span className="mt-0.5 block truncate pl-[22px] text-[11px] leading-5 text-ink-3">
-                            {entryBlurb(entry)}
-                          </span> : null}
-                        </button>
-                        {sortable ? <button type="button" draggable
-                          aria-label={tr("调整“{title}”的顺序", { title })}
-                          title={tr("拖动排序，也可按上或下方向键")}
-                          className="mt-1 flex size-5 shrink-0 cursor-grab items-center justify-center rounded text-ink-3 opacity-50 hover:bg-surface-2 hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-accent active:cursor-grabbing"
-                          onDragStart={event => {
-                            drag.current = { group: group.key, id, parent };
-                            event.dataTransfer.effectAllowed = "move";
-                            event.dataTransfer.setData("text/plain", title);
-                          }}
-                          onDragEnd={() => { drag.current = null; setDrop(null); }}
-                          onKeyDown={event => {
-                            if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-                            event.preventDefault();
-                            const after = event.key === "ArrowDown";
-                            const anchor = siblings[siblings.findIndex(item => item.data.id === id) + (after ? 1 : -1)];
-                            if (anchor) void moveEntry(group.key, id, anchor.data.id, after);
-                          }}
-                        ><GripVertical className="size-3.5" aria-hidden /></button> : null}
-                        </div>
-                      );
-                    })}
-                  </div>}
-                </section>
-              );
-            })}
+                        ) : null
+                      }
+                    />
+                    {isFolded ? null : (
+                      <div className={nested ? "pl-3" : undefined}>
+                        {rows.map(({ entry, depth }) => {
+                          const id = entry.data.id;
+                          const title = displayNameFor(entry);
+                          const parent = parentOf(entry);
+                          const siblings = siblingBuckets.get(parent) ?? [];
+                          const branch =
+                            (entry.kind === "world" || entry.kind === "location") && parents.has(entry.data.id);
+                          const folded = collapsedIds.has(id);
+                          const sortable = !needle && siblings.length > 1;
+                          const acceptsDrop = () =>
+                            sortable &&
+                            dragRef.current?.group === group.key &&
+                            dragRef.current.parent === parent &&
+                            dragRef.current.id !== id;
+                          const importance = importanceOf(entry);
+                          const blurb = blurbOf(entry);
+                          const dropClass =
+                            dropTarget?.id === id
+                              ? dropTarget.after
+                                ? "after:absolute after:inset-x-0 after:bottom-0 after:border-b-2 after:border-accent"
+                                : "before:absolute before:inset-x-0 before:top-0 before:border-t-2 before:border-accent"
+                              : null;
+
+                          return (
+                            <div
+                              key={`${entry.kind}:${id}`}
+                              className={cn(
+                                "group/card relative flex min-w-0 items-start",
+                                dropClass,
+                              )}
+                              onDragOver={(event) => {
+                                if (!acceptsDrop()) return;
+                                event.preventDefault();
+                                event.dataTransfer.dropEffect = "move";
+                                const box = event.currentTarget.getBoundingClientRect();
+                                const after = event.clientY > box.top + box.height / 2;
+                                setDropTarget((current) =>
+                                  current?.id === id && current.after === after ? current : { id, after },
+                                );
+                              }}
+                              onDrop={(event) => {
+                                if (!acceptsDrop() || !dragRef.current) return;
+                                event.preventDefault();
+                                const box = event.currentTarget.getBoundingClientRect();
+                                void reorder(
+                                  group.key,
+                                  dragRef.current.id,
+                                  id,
+                                  event.clientY > box.top + box.height / 2,
+                                );
+                                dragRef.current = null;
+                                setDropTarget(null);
+                              }}
+                              onDragLeave={(event) => {
+                                if (
+                                  !(event.relatedTarget instanceof Node) ||
+                                  !event.currentTarget.contains(event.relatedTarget)
+                                ) {
+                                  setDropTarget((current) => (current?.id === id ? null : current));
+                                }
+                              }}
+                              style={{ marginInlineStart: Math.min(depth, 6) * 10 }}
+                            >
+                              {branch ? (
+                                <button
+                                  type="button"
+                                  aria-label={folded ? tr("展开{title}", { title }) : tr("收起{title}", { title })}
+                                  aria-expanded={!folded}
+                                  className="mt-1 flex size-5 shrink-0 items-center justify-center rounded text-ink-3 hover:bg-surface-2 hover:text-ink focus-visible:outline-accent"
+                                  onClick={() => setCollapsedIds((prev) => toggleId(prev, id))}
+                                >
+                                  <ChevronRight
+                                    className={cn("size-3.5 transition-transform", !folded && "rotate-90")}
+                                  />
+                                </button>
+                              ) : (
+                                <span className="w-5 shrink-0" />
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setCompose({ kind: entry.kind, record: entry })}
+                                className="block w-full min-w-0 rounded px-2 py-1.5 text-left hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <span className="shrink-0 text-ink-3">
+                                    {branch ? (
+                                      folded ? (
+                                        <Folder className="size-3.5" />
+                                      ) : (
+                                        <FolderOpen className="size-3.5" />
+                                      )
+                                    ) : (
+                                      group.icon
+                                    )}
+                                  </span>
+                                  <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">
+                                    {title}
+                                  </span>
+                                  {importance ? (
+                                    <span
+                                      title={tr("重要程度：{level}", { level: tr(WORLD_IMPORTANCE_LABEL[importance]) })}
+                                      className={cn(
+                                        "shrink-0 rounded px-1 text-[10px] leading-4",
+                                        IMPORTANCE_CLASS[importance],
+                                      )}
+                                    >
+                                      {tr("重要 · {level}", { level: tr(WORLD_IMPORTANCE_LABEL[importance]) })}
+                                    </span>
+                                  ) : null}
+                                </span>
+                                {blurb ? (
+                                  <span className="mt-0.5 block truncate pl-[22px] text-[11px] leading-5 text-ink-3">
+                                    {blurb}
+                                  </span>
+                                ) : null}
+                              </button>
+                              {sortable ? (
+                                <button
+                                  type="button"
+                                  draggable
+                                  aria-label={tr("调整“{title}”的顺序", { title })}
+                                  title={tr("拖动排序，也可按上或下方向键")}
+                                  className="mt-1 flex size-5 shrink-0 cursor-grab items-center justify-center rounded text-ink-3 opacity-50 hover:bg-surface-2 hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-accent active:cursor-grabbing"
+                                  onDragStart={(event) => {
+                                    dragRef.current = { group: group.key, id, parent };
+                                    event.dataTransfer.effectAllowed = "move";
+                                    event.dataTransfer.setData("text/plain", title);
+                                  }}
+                                  onDragEnd={() => {
+                                    dragRef.current = null;
+                                    setDropTarget(null);
+                                  }}
+                                  onKeyDown={(event) => {
+                                    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                                    event.preventDefault();
+                                    const down = event.key === "ArrowDown";
+                                    const position = siblings.findIndex((item) => item.data.id === id);
+                                    const anchor = siblings[position + (down ? 1 : -1)];
+                                    if (anchor) void reorder(group.key, id, anchor.data.id, down);
+                                  }}
+                                >
+                                  <GripVertical className="size-3.5" aria-hidden />
+                                </button>
+                              ) : null}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
           </div>
         )}
       </div>
 
       <CharacterEditor
-        open={creatingCharacter || editing?.kind === "character"}
+        open={compose?.kind === "character"}
         novelId={novelId}
-        character={editing?.kind === "character" ? editing.data : null}
+        character={compose?.record?.kind === "character" ? compose.record.data : null}
         characters={characters}
-        chapters={editorChapters}
-        onClose={closeEditor}
-        onSaved={(saved) => handleSaved({ kind: "character", data: saved })}
-        onDeleted={handleDeleted}
+        chapters={bookChapters}
+        onClose={dismissEditor}
+        onSaved={(saved) => afterSaved("character", saved)}
+        onDeleted={afterDeleted}
         presentation="float"
       />
       <WorldEditor
-        open={creatingWorld || editing?.kind === "world"}
+        open={compose?.kind === "world"}
         novelId={novelId}
-        setting={editing?.kind === "world" ? editing.data : null}
+        setting={compose?.record?.kind === "world" ? compose.record.data : null}
         settings={world}
-        chapters={editorChapters}
-        onClose={closeEditor}
-        onSaved={(saved) => handleSaved({ kind: "world", data: saved })}
-        onDeleted={handleDeleted}
+        chapters={bookChapters}
+        onClose={dismissEditor}
+        onSaved={(saved) => afterSaved("world", saved)}
+        onDeleted={afterDeleted}
         presentation="float"
         defaultCategory="rule"
       />
       <LocationEditor
-        open={creatingLocation || editing?.kind === "location"}
+        open={compose?.kind === "location"}
         novelId={novelId}
-        place={editing?.kind === "location" ? editing.data : null}
+        place={compose?.record?.kind === "location" ? compose.record.data : null}
         places={locations}
-        chapters={editorChapters}
-        onClose={closeEditor}
-        onSaved={(saved) => handleSaved({ kind: "location", data: saved })}
-        onDeleted={handleDeleted}
+        chapters={bookChapters}
+        onClose={dismissEditor}
+        onSaved={(saved) => afterSaved("location", saved)}
+        onDeleted={afterDeleted}
         presentation="float"
       />
       <ForeshadowEditor
-        open={creatingForeshadow || editing?.kind === "foreshadow"}
+        open={compose?.kind === "foreshadow"}
         novelId={novelId}
-        foreshadow={editing?.kind === "foreshadow" ? editing.data : null}
-        chapters={editorChapters}
-        onClose={closeEditor}
-        onSaved={(saved) => handleSaved({ kind: "foreshadow", data: saved })}
-        onDeleted={handleDeleted}
+        foreshadow={compose?.record?.kind === "foreshadow" ? compose.record.data : null}
+        chapters={bookChapters}
+        onClose={dismissEditor}
+        onSaved={(saved) => afterSaved("foreshadow", saved)}
+        onDeleted={afterDeleted}
         presentation="float"
       />
     </div>

@@ -1,680 +1,532 @@
 "use client";
 
 import * as React from "react";
-import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
-  FileText,
-  FolderOpen,
-  FolderPlus,
-  GripVertical,
-  MoreHorizontal,
-  Pencil,
-  Plus,
-  Trash2,
-  Upload,
-} from "lucide-react";
-import {
-  Button,
-  ConfirmDialog,
-  Dropdown,
-  EmptyState,
-  IconButton,
-  Skeleton,
-  type DropdownItem,
-} from "@/components/ui/kit";
-import { cn, formatWords } from "@/lib/ui/cn";
-import { useLocalStorageState } from "@/lib/ui/hooks";
-import { CHAPTER_STATUS_LABEL, type Chapter, type MemoryChapterState } from "@/lib/types";
-import { sameListOrderIndex } from "@/lib/editor/reorder";
-import { volumeWordCount, type NovelTree, type TreeActions, type TreeVolume } from "@/lib/editor/types";
 import { STATUS_DOT_CLASS } from "./StatusMenu";
 import { PromptDialog } from "./PromptDialog";
 import { ImportDialog } from "@/components/import/ImportDialog";
 import { useT } from "@/lib/i18n";
+import { sameListOrderIndex } from "@/lib/editor/reorder";
+import { volumeWordCount, type NovelTree, type TreeActions, type TreeVolume } from "@/lib/editor/types";
+import { cn, formatWords } from "@/lib/ui/cn";
+import { useLocalStorageState } from "@/lib/ui/hooks";
+import { Button, ConfirmDialog, Dropdown, EmptyState, IconButton, Skeleton, type DropdownItem } from "@/components/ui/kit";
+import { CHAPTER_STATUS_LABEL, type Chapter, type MemoryChapterState } from "@/lib/types";
+import {
+  Upload,
+  Trash2,
+  Plus,
+  Pencil,
+  MoreHorizontal,
+  GripVertical,
+  FolderPlus,
+  FolderOpen,
+  FileText,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+} from "lucide-react";
 
-export type ChapterMemoryStateMap = Record<string, { state: MemoryChapterState; dirtyReason?: string | null }>;
+export type ChapterMemoryStateMap = Record<
+  string,
+  { state: MemoryChapterState; dirtyReason?: string | null }
+>;
 
 interface ChapterTreeProps {
-  novelId: string;
-  tree: NovelTree | null;
-  loading: boolean;
-  currentChapterId: string | null;
-  /** 当前章节所属的卷：卷行高亮用 */
-  currentVolumeId?: string | null;
   actions: TreeActions;
   onSelectChapter: (chapterId: string) => void;
+  novelId: string;
+  currentVolumeId?: string | null;
+  currentChapterId: string | null;
+  tree: NovelTree | null;
+  loading: boolean;
   memoryStates?: ChapterMemoryStateMap;
   onOpenMemoryReview?: (chapterId: string) => void;
 }
 
-type PromptState =
-  | { kind: "create-volume" }
-  | { kind: "rename-volume"; volume: TreeVolume }
-  | { kind: "create-chapter"; volume: TreeVolume | null }
-  | { kind: "rename-chapter"; chapter: Chapter };
+type PromptIntent =
+  | { mode: "addVolume" }
+  | { mode: "nameVolume"; vol: TreeVolume }
+  | { mode: "addChapter"; vol: TreeVolume | null }
+  | { mode: "nameChapter"; chap: Chapter };
 
-type ConfirmState =
-  | { kind: "delete-volume"; volume: TreeVolume }
-  | { kind: "delete-chapter"; chapter: Chapter };
+type ConfirmIntent =
+  | { mode: "removeVolume"; vol: TreeVolume }
+  | { mode: "removeChapter"; chap: Chapter };
 
 type DragPayload =
-  | { kind: "volume"; id: string }
-  | { kind: "chapter"; id: string; volumeId: string | null };
+  | { type: "volume"; id: string }
+  | { type: "chapter"; id: string; volumeId: string | null };
 
-type DropTarget =
-  | { kind: "volume"; insertAt: number }
-  | { kind: "chapter"; volumeId: string | null; insertAt: number };
+type DropPoint =
+  | { type: "volume"; insertAt: number }
+  | { type: "chapter"; volumeId: string | null; insertAt: number };
 
 /** 触屏没有 HTML5 拖拽，用指针下的 data-drop 行计算插入点。 */
-function dropFromPoint(
+type SpanPointer = React.PointerEvent<HTMLSpanElement>;
+
+type RowDragEvent = React.DragEvent;
+
+function resolveTouchTarget(
   x: number,
   y: number,
-  drag: DragPayload | null,
+  dragged: DragPayload | null,
   origin?: Element | null,
-): DropTarget | null {
-  if (!drag || typeof document === "undefined") return null;
+): DropPoint | null {
+  if (!dragged || typeof document === "undefined") return null;
   // 目录树挂在 shadow root 里：document.elementFromPoint 只会返回 shadow host，
   // 必须先在事件节点所属的 root 上取元素，否则触屏拖拽永远命中不到 [data-drop] 行。
-  const root = origin?.getRootNode?.() as Document | ShadowRoot | undefined;
-  const hit = root && typeof (root as ShadowRoot).elementFromPoint === "function"
-    ? (root as ShadowRoot).elementFromPoint(x, y)
-    : document.elementFromPoint(x, y);
-  const row = hit?.closest("[data-drop]");
-  if (!(row instanceof HTMLElement)) return null;
-  const index = Number(row.dataset.index ?? "0");
-  const rect = row.getBoundingClientRect();
-  const after = y > rect.top + rect.height / 2;
-  const volumeId = row.dataset.volumeId ? row.dataset.volumeId : null;
-  if (drag.kind === "volume") {
-    if (row.dataset.drop !== "volume") return null;
-    return { kind: "volume", insertAt: index + (after ? 1 : 0) };
+  const scope = origin?.getRootNode?.() as Document | ShadowRoot | undefined;
+  const landed =
+    scope && typeof (scope as ShadowRoot).elementFromPoint === "function"
+      ? (scope as ShadowRoot).elementFromPoint(x, y)
+      : document.elementFromPoint(x, y);
+  const marker = landed?.closest("[data-drop]");
+  if (!(marker instanceof HTMLElement)) return null;
+  const slot = Number(marker.dataset.slot ?? "0");
+  const bounds = marker.getBoundingClientRect();
+  const belowMid = y > bounds.top + bounds.height / 2;
+  const volumeId = marker.dataset.volumeId ? marker.dataset.volumeId : null;
+
+  if (dragged.type === "volume") {
+    if (marker.dataset.drop !== "volume") return null;
+    return { type: "volume", insertAt: slot + (belowMid ? 1 : 0) };
   }
-  if (row.dataset.append === "1") {
-    return { kind: "chapter", volumeId, insertAt: index };
+  if (marker.dataset.append === "1") return { type: "chapter", volumeId: volumeId, insertAt: slot };
+  switch (marker.dataset.drop) {
+    case "volume":
+      return { type: "chapter", volumeId: volumeId, insertAt: Number(marker.dataset.count ?? "0") };
+    case "chapter":
+      return { type: "chapter", volumeId: volumeId, insertAt: slot + (belowMid ? 1 : 0) };
+    default:
+      return null;
   }
-  if (row.dataset.drop === "volume") {
-    return { kind: "chapter", volumeId, insertAt: Number(row.dataset.count ?? "0") };
+}
+
+function CommitReasonBadge({
+  memory,
+  onOpen,
+}: {
+  memory: ChapterMemoryStateMap[string];
+  onOpen: () => void;
+}) {
+  const translator = useT();
+  if (memory.state === "pending_review") {
+    return (
+      <button type="button" onClick={(ev) => { ev.stopPropagation(); onOpen(); }}
+        title={translator("有待审阅的记忆状态提案，点击查看")}
+        className='shrink-0 hover:bg-accent/20 transition-colors text-accent leading-none font-medium text-[9.5px] py-0.5 px-1.5 bg-accent-soft border-accent/35 border rounded-full'>
+        {translator("待审")}
+      </button>
+    );
   }
-  if (row.dataset.drop === "chapter") {
-    return { kind: "chapter", volumeId, insertAt: index + (after ? 1 : 0) };
+  if (memory.state === "extracting") {
+    const label = translator("正在抽取本章记忆状态…");
+    return <span title={label} aria-label={label} className='animate-pulse shrink-0 size-1.5 bg-accent rounded-full' />;
+  }
+  if (memory.state === "dirty") {
+    const title =
+      memory.dirtyReason === "upstream_cascade"
+        ? translator("上游实体状态已变更，建议重新抽取")
+        : memory.dirtyReason === "chapter_reordered"
+          ? translator("章节顺序已变动，建议重新抽取")
+          : translator("正文已修改，待抽取状态");
+    return <span title={title} aria-label={title} className='shrink-0 size-1.5 bg-gold rounded-full' />;
   }
   return null;
 }
 
 /** 左栏「目录」：卷/章树 + 增删改移 + 折叠 + 状态点 */
 export function ChapterTree({
-  novelId,
-  tree,
-  loading,
-  currentChapterId,
-  currentVolumeId = null,
-  actions,
-  onSelectChapter,
-  memoryStates,
-  onOpenMemoryReview,
+  novelId: bookId,
+  tree: toc,
+  loading: pending,
+  currentChapterId: focusChapterId,
+  currentVolumeId: focusVolumeId = null,
+  actions: treeOps,
+  onSelectChapter: jumpToChapter,
+  memoryStates: chapterMemory,
+  onOpenMemoryReview: openMemoryReview,
 }: ChapterTreeProps) {
-  const tr = useT();
-  const [collapsed, setCollapsed] = useLocalStorageState<Record<string, boolean>>(
-    `yanfield:editor:collapsed:${novelId}`,
+  const translator = useT();
+  const [foldedMap, setFoldedMap] = useLocalStorageState<Record<string, boolean>>(
+    `yanfield:editor:collapsed:${bookId}`,
     {},
   );
-  /** 目录倒序：只影响显示顺序，拖动与上下移在倒序下停用（保存后的 order_index 仍是正序） */
-  const [descending, setDescending] = useLocalStorageState<boolean>(`yanfield:editor:toc-desc:${novelId}`, false);
-  const [prompt, setPrompt] = React.useState<PromptState | null>(null);
-  const [confirm, setConfirm] = React.useState<ConfirmState | null>(null);
-  const [importOpen, setImportOpen] = React.useState(false);
-  const [busy, setBusy] = React.useState(false);
-  const [drop, setDrop] = React.useState<DropTarget | null>(null);
-  const [draggingId, setDraggingId] = React.useState<string | null>(null);
-  const activeRef = React.useRef<HTMLButtonElement | null>(null);
-  const dragRef = React.useRef<DragPayload | null>(null);
-  const dropRef = React.useRef<DropTarget | null>(null);
+  const [reversedOrder, setReversedOrder] = useLocalStorageState<boolean>(
+    `yanfield:editor:toc-desc:${bookId}`,
+    false,
+  );
 
-  const rememberDrop = (next: DropTarget): void => {
-    dropRef.current = next;
-    setDrop((prev) => {
+  const [promptIntent, setPromptIntent] = React.useState<PromptIntent | null>(null);
+  const [confirmIntent, setConfirmIntent] = React.useState<ConfirmIntent | null>(null);
+  const [importVisible, setImportVisible] = React.useState(false);
+  const [working, setBusy] = React.useState(false);
+  const [targetPoint, setTargetPoint] = React.useState<DropPoint | null>(null);
+  const [movingId, setMovingId] = React.useState<string | null>(null);
+  const activeButtonRef = React.useRef<HTMLButtonElement | null>(null);
+  const draggedRef = React.useRef<DragPayload | null>(null);
+  const targetRef = React.useRef<DropPoint | null>(null);
+
+  const storeDrop = (next: DropPoint): void => {
+    targetRef.current = next;
+    setTargetPoint((prev) => {
       if (!prev) return next;
-      if (prev.kind !== next.kind || prev.insertAt !== next.insertAt) return next;
-      if (prev.kind === "chapter" && next.kind === "chapter" && prev.volumeId !== next.volumeId) return next;
+      if (prev.type !== next.type || prev.insertAt !== next.insertAt) return next;
+      if (prev.type === "chapter" && next.type === "chapter" && prev.volumeId !== next.volumeId) return next;
       return prev;
     });
   };
 
-  const beginDrag = (event: React.DragEvent, payload: DragPayload, label: string): void => {
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", label);
-    dragRef.current = payload;
-    setDraggingId(payload.id);
+  const beginDrag = (ev: RowDragEvent, dragged: DragPayload, caption: string): void => {
+    ev.dataTransfer.effectAllowed = "move";
+    ev.dataTransfer.setData("text/plain", caption);
+    draggedRef.current = dragged;
+    setMovingId(dragged.id);
   };
 
-  const endDrag = (): void => {
-    dragRef.current = null;
-    dropRef.current = null;
-    setDraggingId(null);
-    setDrop(null);
+  const resetDrag = (): void => {
+    draggedRef.current = null;
+    targetRef.current = null;
+    setMovingId(null);
+    setTargetPoint(null);
   };
 
-  const dropVolumeAt = (insertAt: number): void => {
-    const drag = dragRef.current;
-    if (!drag || drag.kind !== "volume") return;
-    const from = volumes.findIndex((volume) => volume.id === drag.id);
-    const orderIndex = sameListOrderIndex(from, insertAt);
-    endDrag();
-    if (orderIndex === null) return;
-    void actions.moveVolume(drag.id, orderIndex);
+  const stacks = toc?.volumes ?? [];
+  const looseRows = toc?.looseChapters ?? [];
+
+  const dropOnVolume = (slot: number): void => {
+    const dragged = draggedRef.current;
+    if (!dragged || dragged.type !== "volume") return;
+    const from = stacks.findIndex((vol) => vol.id === dragged.id);
+    const target = sameListOrderIndex(from, slot);
+    resetDrag();
+    if (target !== null) void treeOps.moveVolume(dragged.id, target);
   };
 
-  const dropChapterAt = (volumeId: string | null, insertAt: number): void => {
-    const drag = dragRef.current;
-    if (!drag || drag.kind !== "chapter") return;
-    const siblings =
-      drag.volumeId === null
-        ? looseChapters
-        : (volumes.find((volume) => volume.id === drag.volumeId)?.chapters ?? []);
-    const from = siblings.findIndex((chapter) => chapter.id === drag.id);
-    const orderIndex =
-      drag.volumeId === volumeId ? sameListOrderIndex(from, insertAt) : Math.max(0, insertAt);
-    endDrag();
-    if (orderIndex === null) return;
-    if (volumeId) setCollapsed((prev) => ({ ...prev, [volumeId]: false }));
-    void actions.moveChapter(drag.id, { volumeId, orderIndex });
+  const dropOnChapter = (volumeId: string | null, slot: number): void => {
+    const dragged = draggedRef.current;
+    if (!dragged || dragged.type !== "chapter") return;
+    const sourceList =
+      dragged.volumeId === null
+        ? looseRows
+        : (stacks.find((vol) => vol.id === dragged.volumeId)?.chapters ?? []);
+    const from = sourceList.findIndex((chap) => chap.id === dragged.id);
+    const target =
+      dragged.volumeId === volumeId ? sameListOrderIndex(from, slot) : Math.max(0, slot);
+    resetDrag();
+    if (target === null) return;
+    if (volumeId) setFoldedMap((prev) => ({ ...prev, [volumeId]: false }));
+    void treeOps.moveChapter(dragged.id, { volumeId, orderIndex: target });
   };
 
-  const finishTouchDrop = (): void => {
-    const drag = dragRef.current;
-    const target = dropRef.current;
-    if (!drag || !target) {
-      endDrag();
-      return;
-    }
-    if (drag.kind === "volume" && target.kind === "volume") {
-      dropVolumeAt(target.insertAt);
-      return;
-    }
-    if (drag.kind === "chapter" && target.kind === "chapter") {
-      dropChapterAt(target.volumeId, target.insertAt);
-      return;
-    }
-    endDrag();
+  const finishPointerDrop = (): void => {
+    const dragged = draggedRef.current;
+    const target = targetRef.current;
+    if (!dragged || !target) return resetDrag();
+    if (dragged.type === "volume" && target.type === "volume") return dropOnVolume(target.insertAt);
+    if (dragged.type === "chapter" && target.type === "chapter") return dropOnChapter(target.volumeId, target.insertAt);
+    resetDrag();
   };
 
-  const touchGrip = (payload: DragPayload) => ({
-    onPointerDown: (event: React.PointerEvent<HTMLSpanElement>) => {
-      if (event.pointerType === "mouse") return;
-      event.preventDefault();
-      event.currentTarget.setPointerCapture(event.pointerId);
-      dragRef.current = payload;
-      setDraggingId(payload.id);
+  const pointerGrip = (dragged: DragPayload) => ({
+    onPointerDown: (ev: SpanPointer) => {
+      if (ev.pointerType === "mouse") return;
+      ev.preventDefault();
+      ev.currentTarget.setPointerCapture(ev.pointerId);
+      draggedRef.current = dragged;
+      setMovingId(dragged.id);
     },
-    onPointerMove: (event: React.PointerEvent<HTMLSpanElement>) => {
-      if (event.pointerType === "mouse" || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
-      const next = dropFromPoint(event.clientX, event.clientY, dragRef.current, event.currentTarget);
-      if (next) rememberDrop(next);
+    onPointerMove: (ev: SpanPointer) => {
+      if (ev.pointerType === "mouse" || !ev.currentTarget.hasPointerCapture(ev.pointerId)) return;
+      const next = resolveTouchTarget(ev.clientX, ev.clientY, draggedRef.current, ev.currentTarget);
+      if (next) storeDrop(next);
     },
-    onPointerUp: (event: React.PointerEvent<HTMLSpanElement>) => {
-      if (event.pointerType === "mouse") return;
-      finishTouchDrop();
+    onPointerUp: (ev: SpanPointer) => {
+      if (ev.pointerType === "mouse") return;
+      finishPointerDrop();
     },
-    onPointerCancel: (event: React.PointerEvent<HTMLSpanElement>) => {
-      if (event.pointerType === "mouse") return;
-      endDrag();
+    onPointerCancel: (ev: SpanPointer) => {
+      if (ev.pointerType === "mouse") return;
+      resetDrag();
     },
   });
 
-  const volumes = tree?.volumes ?? [];
-  const looseChapters = tree?.looseChapters ?? [];
-  const totalChapters = volumes.reduce((sum, volume) => sum + volume.chapters.length, 0) + looseChapters.length;
-  const isEmpty = !loading && totalChapters === 0 && volumes.length === 0;
-
-  // 当前章节滚进可视区（切章/树刷新后）
-  React.useEffect(() => {
-    activeRef.current?.scrollIntoView({ block: "nearest" });
-  }, [currentChapterId]);
-
-  const toggleVolume = (volumeId: string): void => {
-    setCollapsed((prev) => ({ ...prev, [volumeId]: !prev[volumeId] }));
-  };
-
-  /** 章节上移/下移：以同级列表索引为目标 orderIndex */
-  const moveChapter = async (chapter: Chapter, direction: -1 | 1): Promise<void> => {
-    const siblings =
-      chapter.volumeId === null
-        ? looseChapters
-        : (volumes.find((volume) => volume.id === chapter.volumeId)?.chapters ?? []);
-    const index = siblings.findIndex((item) => item.id === chapter.id);
-    const target = index + direction;
-    if (index < 0 || target < 0 || target >= siblings.length) return;
-    await actions.moveChapter(chapter.id, { volumeId: chapter.volumeId, orderIndex: target });
-  };
-
-  /** 卷上移/下移 */
-  const moveVolume = async (volume: TreeVolume, direction: -1 | 1): Promise<void> => {
-    const index = volumes.findIndex((item) => item.id === volume.id);
-    const target = index + direction;
-    if (index < 0 || target < 0 || target >= volumes.length) return;
-    await actions.moveVolume(volume.id, target);
-  };
-
-  /** 跨卷移动：追加到目标卷末尾（或未分卷末尾） */
-  const moveToVolume = async (chapter: Chapter, target: TreeVolume | null): Promise<void> => {
-    const orderIndex = target ? target.chapters.length : looseChapters.length;
-    await actions.moveChapter(chapter.id, { volumeId: target ? target.id : null, orderIndex });
-  };
-
-  const submitPrompt = async (value: string): Promise<boolean> => {
-    if (!prompt) return false;
-    switch (prompt.kind) {
-      case "create-volume":
-        return actions.createVolume(value);
-      case "rename-volume":
-        return actions.renameVolume(prompt.volume.id, value);
-      case "create-chapter": {
-        const chapterId = await actions.createChapter({ volumeId: prompt.volume?.id ?? null, title: value });
-        if (chapterId) onSelectChapter(chapterId);
-        return chapterId !== null;
+  const chapterHandlersFor = (volumeKey: string | null, slot: number, midpoint: boolean, orderGuarded = true) => ({
+    onDragOver: (ev: RowDragEvent) => {
+      if ((orderGuarded && reversedOrder) || draggedRef.current?.type !== "chapter") return;
+      ev.preventDefault();
+      let nextSlot = slot;
+      if (midpoint) {
+        const box = ev.currentTarget.getBoundingClientRect();
+        nextSlot += ev.clientY > box.top + box.height / 2 ? 1 : 0;
       }
-      case "rename-chapter":
-        return actions.renameChapter(prompt.chapter.id, value);
-    }
+      storeDrop({ type: "chapter", volumeId: volumeKey, insertAt: nextSlot });
+    },
+    onDrop: (ev: RowDragEvent) => {
+      if ((orderGuarded && reversedOrder) || draggedRef.current?.type !== "chapter") return;
+      ev.preventDefault();
+      let nextSlot = slot;
+      if (midpoint) {
+        const box = ev.currentTarget.getBoundingClientRect();
+        nextSlot += ev.clientY > box.top + box.height / 2 ? 1 : 0;
+      }
+      dropOnChapter(volumeKey, nextSlot);
+    },
+  });
+
+  const volumeHandlersFor = (vol: TreeVolume, slot: number) => ({
+    onDragOver: (ev: RowDragEvent) => {
+      const moved = draggedRef.current;
+      if (reversedOrder || !moved) return;
+      ev.preventDefault();
+      if (moved.type === "volume") {
+        const box = ev.currentTarget.getBoundingClientRect();
+        storeDrop({ type: "volume", insertAt: slot + (ev.clientY > box.top + box.height / 2 ? 1 : 0) });
+      } else {
+        storeDrop({ type: "chapter", volumeId: vol.id, insertAt: vol.chapters.length });
+      }
+    },
+    onDrop: (ev: RowDragEvent) => {
+      const moved = draggedRef.current;
+      if (reversedOrder || !moved) return;
+      ev.preventDefault();
+      if (moved.type === "volume") {
+        const box = ev.currentTarget.getBoundingClientRect();
+        dropOnVolume(slot + (ev.clientY > box.top + box.height / 2 ? 1 : 0));
+      } else {
+        dropOnChapter(vol.id, vol.chapters.length);
+      }
+    },
+  });
+
+  const allChapterCount =
+    stacks.reduce((sum, vol) => sum + vol.chapters.length, 0) + looseRows.length;
+  const nothingYet = !pending && allChapterCount === 0 && stacks.length === 0;
+
+  React.useEffect(() => {
+    activeButtonRef.current?.scrollIntoView({ block: "nearest" });
+  }, [focusChapterId]);
+
+  const flipVolume = (volumeId: string): void => {
+    setFoldedMap((prev) => ({ ...prev, [volumeId]: !prev[volumeId] }));
   };
 
-  const submitDelete = async (): Promise<void> => {
-    if (!confirm || busy) return;
+  const shiftChapter = async (chap: Chapter, step: -1 | 1): Promise<void> => {
+    const peers =
+      chap.volumeId === null
+        ? looseRows
+        : (stacks.find((vol) => vol.id === chap.volumeId)?.chapters ?? []);
+    const pos = peers.findIndex((entry) => entry.id === chap.id);
+    const dest = pos + step;
+    if (pos < 0 || dest < 0 || dest >= peers.length) return;
+    await treeOps.moveChapter(chap.id, { volumeId: chap.volumeId, orderIndex: dest });
+  };
+
+  const shiftVolume = async (vol: TreeVolume, step: -1 | 1): Promise<void> => {
+    const pos = stacks.findIndex((entry) => entry.id === vol.id);
+    const dest = pos + step;
+    if (pos < 0 || dest < 0 || dest >= stacks.length) return;
+    await treeOps.moveVolume(vol.id, dest);
+  };
+
+  const relocateChapter = async (chap: Chapter, destination: TreeVolume | null): Promise<void> => {
+    const orderIndex = destination ? destination.chapters.length : looseRows.length;
+    await treeOps.moveChapter(chap.id, { volumeId: destination ? destination.id : null, orderIndex });
+  };
+
+  const runPrompt = async (inputText: string): Promise<boolean> => {
+    if (!promptIntent) return false;
+    if (promptIntent.mode === "addVolume") return treeOps.createVolume(inputText);
+    if (promptIntent.mode === "nameVolume") return treeOps.renameVolume(promptIntent.vol.id, inputText);
+    if (promptIntent.mode === "nameChapter") return treeOps.renameChapter(promptIntent.chap.id, inputText);
+    const createdId = await treeOps.createChapter({ volumeId: promptIntent.vol?.id ?? null, title: inputText });
+    if (createdId) jumpToChapter(createdId);
+    return createdId !== null;
+  };
+
+  const runConfirmedDelete = async (): Promise<void> => {
+    if (!confirmIntent || working) return;
     setBusy(true);
     try {
       const ok =
-        confirm.kind === "delete-volume"
-          ? await actions.deleteVolume(confirm.volume.id)
-          : await actions.deleteChapter(confirm.chapter.id);
-      if (ok) setConfirm(null);
+        confirmIntent.mode === "removeVolume"
+          ? await treeOps.deleteVolume(confirmIntent.vol.id)
+          : await treeOps.deleteChapter(confirmIntent.chap.id);
+      if (ok) setConfirmIntent(null);
     } finally {
       setBusy(false);
     }
   };
 
-  const promptMeta = React.useMemo(() => {
-    if (!prompt) return { title: "", label: "", placeholder: "", initialValue: "" };
-    switch (prompt.kind) {
-      case "create-volume":
-        return { title: tr("新建卷"), label: tr("卷名"), placeholder: tr("如：第一卷 · 落雪"), initialValue: "" };
-      case "rename-volume":
-        return { title: tr("重命名卷"), label: tr("卷名"), placeholder: "", initialValue: prompt.volume.title };
-      case "create-chapter":
+  const promptSpec = React.useMemo(() => {
+    if (!promptIntent) return { headline: "", field: "", hint: "", seed: "" };
+    switch (promptIntent.mode) {
+      case "addVolume":
+        return { headline: translator("新建卷"), field: translator("卷名"), hint: translator("如：第一卷 · 落雪"), seed: "" };
+      case "nameVolume":
+        return { headline: translator("重命名卷"), field: translator("卷名"), hint: "", seed: promptIntent.vol.title };
+      case "addChapter":
         return {
-          title: prompt.volume ? tr("在“{title}”新建章节", { title: prompt.volume.title }) : tr("新建章节"),
-          label: tr("章节名"),
-          placeholder: tr("如：第一章 · 风起"),
-          initialValue: "",
+          headline: promptIntent.vol
+            ? translator("在“{title}”新建章节", { title: promptIntent.vol.title })
+            : translator("新建章节"),
+          field: translator("章节名"),
+          hint: translator("如：第一章 · 风起"),
+          seed: "",
         };
-      case "rename-chapter":
-        return { title: tr("重命名章节"), label: tr("章节名"), placeholder: "", initialValue: prompt.chapter.title };
+      default:
+        return { headline: translator("重命名章节"), field: translator("章节名"), hint: "", seed: promptIntent.chap.title };
     }
-  }, [prompt, tr]);
+  }, [promptIntent, translator]);
 
-  /** 章节行下拉菜单 */
-  const chapterMenuItems = (chapter: Chapter, siblings: Chapter[], index: number): DropdownItem[] => {
-    const items: DropdownItem[] = [
-      {
-        label: tr("重命名"),
-        icon: <Pencil className="size-3.5" />,
-        onSelect: () => setPrompt({ kind: "rename-chapter", chapter }),
-      },
-      {
-        label: tr("上移"),
-        icon: <ArrowUp className="size-3.5" />,
-        disabled: descending || index <= 0,
-        onSelect: () => void moveChapter(chapter, -1),
-      },
-      {
-        label: tr("下移"),
-        icon: <ArrowDown className="size-3.5" />,
-        disabled: descending || index < 0 || index >= siblings.length - 1,
-        onSelect: () => void moveChapter(chapter, 1),
-      },
-    ];
-
-    // 跨卷移动：列出其它卷 + 未分卷
-    const otherTargets: { label: string; target: TreeVolume | null }[] = [];
-    for (const volume of volumes) {
-      if (volume.id !== chapter.volumeId) otherTargets.push({ label: tr("移入“{title}”", { title: volume.title }), target: volume });
-    }
-    if (chapter.volumeId !== null) otherTargets.push({ label: tr("移出到未分卷"), target: null });
-    if (otherTargets.length > 0) {
-      items.push({ separator: true });
-      for (const item of otherTargets) {
-        items.push({ label: item.label, onSelect: () => void moveToVolume(chapter, item.target) });
+  const buildChapterMenu = React.useCallback(
+    (chap: Chapter, peers: Chapter[], slot: number): DropdownItem[] => {
+      const list: DropdownItem[] = [
+        { label: translator("重命名"), icon: <Pencil className='size-3.5' />, onSelect: () => setPromptIntent({ mode: "nameChapter", chap }) },
+        { label: translator("上移"), icon: <ArrowUp className='size-3.5' />, disabled: reversedOrder || slot <= 0, onSelect: () => void shiftChapter(chap, -1) },
+        { label: translator("下移"), icon: <ArrowDown className='size-3.5' />, disabled: reversedOrder || slot < 0 || slot >= peers.length - 1, onSelect: () => void shiftChapter(chap, 1) },
+      ];
+      const transferTargets: Array<{ label: string; target: TreeVolume | null }> = [];
+      stacks.forEach((vol) => {
+        if (vol.id !== chap.volumeId) {
+          transferTargets.push({ label: translator("移入“{title}”", { title: vol.title }), target: vol });
+        }
+      });
+      if (chap.volumeId !== null) transferTargets.push({ label: translator("移出到未分卷"), target: null });
+      if (transferTargets.length > 0) {
+        list.push({ separator: true });
+        transferTargets.forEach((entry) => list.push({ label: entry.label, onSelect: () => void relocateChapter(chap, entry.target) }));
       }
-    }
+      list.push({ separator: true });
+      list.push({
+        label: translator("删除章节"),
+        icon: <Trash2 className='size-3.5' />,
+        danger: true,
+        onSelect: () => setConfirmIntent({ mode: "removeChapter", chap }),
+      });
+      return list;
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [treeOps, looseRows, reversedOrder, stacks, translator],
+  );
 
-    items.push({ separator: true });
-    items.push({
-      label: tr("删除章节"),
-      icon: <Trash2 className="size-3.5" />,
-      danger: true,
-      onSelect: () => setConfirm({ kind: "delete-chapter", chapter }),
-    });
-    return items;
-  };
-
-  const renderChapterRow = (chapter: Chapter, siblings: Chapter[], index: number): React.ReactNode => {
-    const active = chapter.id === currentChapterId;
-    const showLine = !descending && drop?.kind === "chapter" && drop.volumeId === chapter.volumeId && drop.insertAt === index;
+  const paintChapterRow = (chap: Chapter, peers: Chapter[], slot: number): React.ReactNode => {
+    const selected = chap.id === focusChapterId;
+    const insertionLine = !reversedOrder && targetPoint?.type === "chapter" && targetPoint.volumeId === chap.volumeId && targetPoint.insertAt === slot;
+    const memory = chapterMemory?.[chap.id];
     return (
-      <div
-        key={chapter.id}
-        data-drop="chapter"
-        data-index={index}
-        data-volume-id={chapter.volumeId ?? ""}
-        onDragOver={(event) => {
-          if (descending) return;
-          if (dragRef.current?.kind !== "chapter") return;
-          event.preventDefault();
-          const rect = event.currentTarget.getBoundingClientRect();
-          const insertAt = index + (event.clientY > rect.top + rect.height / 2 ? 1 : 0);
-          rememberDrop({ kind: "chapter", volumeId: chapter.volumeId, insertAt });
-        }}
-        onDrop={(event) => {
-          if (descending) return;
-          if (dragRef.current?.kind !== "chapter") return;
-          event.preventDefault();
-          const rect = event.currentTarget.getBoundingClientRect();
-          const insertAt = index + (event.clientY > rect.top + rect.height / 2 ? 1 : 0);
-          dropChapterAt(chapter.volumeId, insertAt);
-        }}
-        className={cn(
-          "group flex items-center gap-0.5 rounded-sm pr-0.5 transition-colors duration-150 motion-reduce:transition-none",
-          active ? "bg-accent-soft" : "hover:bg-surface-2",
-          showLine && "shadow-[inset_0_2px_0_0_var(--color-accent)]",
-          draggingId === chapter.id && "opacity-50",
-        )}
-      >
-        {descending ? (
-          <span className="flex items-center px-0.5 text-ink-4/40" aria-hidden>
-            <GripVertical className="size-3.5" />
-          </span>
+      <div key={chap.id} data-drop="chapter" data-index={slot} data-volume-id={chap.volumeId ?? ""}
+        {...chapterHandlersFor(chap.volumeId, slot, true)}
+        className={cn("motion-reduce:transition-none duration-150 transition-colors pr-0.5 rounded-sm gap-0.5 items-center flex group",
+          selected ? "bg-accent-soft" : "hover:bg-surface-2",
+          insertionLine && "shadow-[inset_0_2px_0_0_var(--color-accent)]",
+          movingId === chap.id && "opacity-50")}>
+        {reversedOrder ? (
+          <span className='text-ink-4/40 px-0.5 items-center flex' aria-hidden><GripVertical className='size-3.5' /></span>
         ) : (
-          <span
-            draggable
-            aria-label={tr("拖动调整章节顺序")}
-            title={tr("拖动排序，也可拖到别的卷")}
-            onDragStart={(event) => beginDrag(event, { kind: "chapter", id: chapter.id, volumeId: chapter.volumeId }, chapter.title)}
-            onDragEnd={endDrag}
-            {...touchGrip({ kind: "chapter", id: chapter.id, volumeId: chapter.volumeId })}
-            className="flex cursor-grab touch-none items-center px-0.5 text-ink-4 active:cursor-grabbing"
-          >
-            <GripVertical className="size-3.5" />
+          <span draggable aria-label={translator("拖动调整章节顺序")} title={translator("拖动排序，也可拖到别的卷")}
+            onDragStart={(ev) => beginDrag(ev, { type: "chapter", id: chap.id, volumeId: chap.volumeId }, chap.title)}
+            onDragEnd={resetDrag}
+            {...pointerGrip({ type: "chapter", id: chap.id, volumeId: chap.volumeId })}
+            className='active:cursor-grabbing text-ink-4 px-0.5 items-center touch-none cursor-grab flex'>
+            <GripVertical className='size-3.5' />
           </span>
         )}
-        <button
-          type="button"
-          ref={active ? activeRef : undefined}
-          onClick={() => onSelectChapter(chapter.id)}
-          onDoubleClick={() => setPrompt({ kind: "rename-chapter", chapter })}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-sm px-1 py-[7px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-          title={tr("{title} · {status} · 双击重命名", {
-            title: chapter.title || tr("未命名章节"),
-            status: tr(CHAPTER_STATUS_LABEL[chapter.status]),
-          })}
-        >
-          <span
-            className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT_CLASS[chapter.status])}
-            aria-hidden
-          />
-          <span
-            className={cn(
-              "min-w-0 truncate text-[12px] leading-5",
-              active ? "font-medium text-accent" : "text-ink-2",
-            )}
-          >
-            {chapter.title || tr("未命名章节")}
+        <button type="button" ref={selected ? activeButtonRef : undefined}
+          onClick={() => jumpToChapter(chap.id)}
+          onDoubleClick={() => setPromptIntent({ mode: "nameChapter", chap })}
+          title={translator("{title} · {status} · 双击重命名", { title: chap.title || translator("未命名章节"), status: translator(CHAPTER_STATUS_LABEL[chap.status]) })}
+          className='focus-visible:ring-accent/40 focus-visible:ring-2 focus-visible:outline-none text-left py-[7px] px-1 rounded-sm gap-2 items-center flex-1 min-w-0 flex'>
+          <span className={cn("rounded-full shrink-0 size-1.5", STATUS_DOT_CLASS[chap.status])} aria-hidden />
+          <span className={cn("leading-5 text-[12px] truncate min-w-0", selected ? "text-accent font-medium" : "text-ink-2")}>
+            {chap.title || translator("未命名章节")}
           </span>
         </button>
-        {(() => {
-          const mem = memoryStates?.[chapter.id];
-          if (!mem) return null;
-          if (mem.state === "pending_review") {
-            return (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (onOpenMemoryReview) onOpenMemoryReview(chapter.id);
-                  else onSelectChapter(chapter.id);
-                }}
-                title={tr("有待审阅的记忆状态提案，点击查看")}
-                className="shrink-0 rounded-full border border-accent/35 bg-accent-soft px-1.5 py-0.5 text-[9.5px] font-medium leading-none text-accent transition-colors hover:bg-accent/20"
-              >
-                {tr("待审")}
-              </button>
-            );
-          }
-          if (mem.state === "extracting") {
-            return (
-              <span
-                title={tr("正在抽取本章记忆状态…")}
-                className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent"
-                aria-label={tr("正在抽取本章记忆状态…")}
-              />
-            );
-          }
-          if (mem.state === "dirty") {
-            const reasonTitle =
-              mem.dirtyReason === "upstream_cascade"
-                ? tr("上游实体状态已变更，建议重新抽取")
-                : mem.dirtyReason === "chapter_reordered"
-                  ? tr("章节顺序已变动，建议重新抽取")
-                  : tr("正文已修改，待抽取状态");
-            return (
-              <span
-                title={reasonTitle}
-                className="size-1.5 shrink-0 rounded-full bg-gold"
-                aria-label={reasonTitle}
-              />
-            );
-          }
-          return null;
-        })()}
-        <span className="shrink-0 pl-0.5 pr-1 text-[10.5px] tabular-nums text-ink-4">
-          {chapter.wordCount > 0 ? formatWords(chapter.wordCount) : ""}
-        </span>
-        {/* 「⋯」菜单常显：避免 hover 才出现导致点不中/被布局变化顶走 */}
-        <div className="shrink-0">
-          <Dropdown
-            align="end"
-            width={196}
-            items={chapterMenuItems(chapter, siblings, index)}
-            trigger={
-              <IconButton label={tr("章节操作")} size="sm" className="text-ink-4">
-                <MoreHorizontal className="size-3.5" />
-              </IconButton>
-            }
-          />
+        {memory ? (
+          <CommitReasonBadge memory={memory}
+            onOpen={() => { if (openMemoryReview) openMemoryReview(chap.id); else jumpToChapter(chap.id); }} />
+        ) : null}
+        <span className='text-ink-4 tabular-nums text-[10.5px] pr-1 pl-0.5 shrink-0'>{chap.wordCount > 0 ? formatWords(chap.wordCount) : ""}</span>
+        <div className='shrink-0'>
+          <Dropdown align="end" width={196} items={buildChapterMenu(chap, peers, slot)}
+            trigger={<IconButton label={translator("章节操作")} size="sm" className='text-ink-4'><MoreHorizontal className='size-3.5' /></IconButton>} />
         </div>
       </div>
     );
   };
 
-  const renderVolume = (volume: TreeVolume, index: number): React.ReactNode => {
-    const isCollapsed = collapsed[volume.id] ?? false;
-    const isCurrentVolume = volume.id === currentVolumeId;
-    const chapterList = descending ? [...volume.chapters].reverse() : volume.chapters;
-    const items: DropdownItem[] = [
-      {
-        label: tr("新建章节"),
-        icon: <FileText className="size-3.5" />,
-        onSelect: () => setPrompt({ kind: "create-chapter", volume }),
-      },
-      {
-        label: tr("重命名"),
-        icon: <Pencil className="size-3.5" />,
-        onSelect: () => setPrompt({ kind: "rename-volume", volume }),
-      },
+  const paintVolume = (vol: TreeVolume, slot: number): React.ReactNode => {
+    const folded = foldedMap[vol.id] ?? false;
+    const selectedVolume = vol.id === focusVolumeId;
+    const arrangedChapters = reversedOrder ? [...vol.chapters].reverse() : vol.chapters;
+    const words = volumeWordCount(vol) > 0 ? formatWords(volumeWordCount(vol)) : "—";
+    const menu: DropdownItem[] = [
+      { label: translator("新建章节"), icon: <FileText className='size-3.5' />, onSelect: () => setPromptIntent({ mode: "addChapter", vol }) },
+      { label: translator("重命名"), icon: <Pencil className='size-3.5' />, onSelect: () => setPromptIntent({ mode: "nameVolume", vol }) },
       { separator: true },
-      {
-        label: tr("上移"),
-        icon: <ArrowUp className="size-3.5" />,
-        disabled: descending || index <= 0,
-        onSelect: () => void moveVolume(volume, -1),
-      },
-      {
-        label: tr("下移"),
-        icon: <ArrowDown className="size-3.5" />,
-        disabled: descending || index >= volumes.length - 1,
-        onSelect: () => void moveVolume(volume, 1),
-      },
+      { label: translator("上移"), icon: <ArrowUp className='size-3.5' />, disabled: reversedOrder || slot <= 0, onSelect: () => void shiftVolume(vol, -1) },
+      { label: translator("下移"), icon: <ArrowDown className='size-3.5' />, disabled: reversedOrder || slot >= stacks.length - 1, onSelect: () => void shiftVolume(vol, 1) },
       { separator: true },
-      {
-        label: tr("删除卷"),
-        icon: <Trash2 className="size-3.5" />,
-        danger: true,
-        onSelect: () => setConfirm({ kind: "delete-volume", volume }),
-      },
+      { label: translator("删除卷"), icon: <Trash2 className='size-3.5' />, danger: true, onSelect: () => setConfirmIntent({ mode: "removeVolume", vol }) },
     ];
+    const lineShown = targetPoint?.type === "volume" && targetPoint.insertAt === slot;
 
-    const volumeLine = drop?.kind === "volume" && drop.insertAt === index;
     return (
-      <div key={volume.id} className="mb-1">
-        <div
-          onDragOver={(event) => {
-            if (descending) return;
-            const drag = dragRef.current;
-            if (!drag) return;
-            event.preventDefault();
-            if (drag.kind === "volume") {
-              const rect = event.currentTarget.getBoundingClientRect();
-              const insertAt = index + (event.clientY > rect.top + rect.height / 2 ? 1 : 0);
-              rememberDrop({ kind: "volume", insertAt });
-              return;
-            }
-            rememberDrop({ kind: "chapter", volumeId: volume.id, insertAt: volume.chapters.length });
-          }}
-          onDrop={(event) => {
-            if (descending) return;
-            const drag = dragRef.current;
-            if (!drag) return;
-            event.preventDefault();
-            if (drag.kind === "volume") {
-              const rect = event.currentTarget.getBoundingClientRect();
-              const insertAt = index + (event.clientY > rect.top + rect.height / 2 ? 1 : 0);
-              dropVolumeAt(insertAt);
-              return;
-            }
-            dropChapterAt(volume.id, volume.chapters.length);
-          }}
-          data-drop="volume"
-          data-index={index}
-          data-volume-id={volume.id}
-          data-count={volume.chapters.length}
-          className={cn(
-            "group flex items-center gap-0.5 rounded-sm pr-0.5 transition-colors duration-150 motion-reduce:transition-none",
-            isCurrentVolume ? "bg-surface-2" : "hover:bg-surface-2",
-            volumeLine && "shadow-[inset_0_2px_0_0_var(--color-accent)]",
-            draggingId === volume.id && "opacity-50",
-          )}
-        >
-          {descending ? (
-            <span className="flex items-center pl-0.5 text-ink-4/40" aria-hidden>
-              <GripVertical className="size-3.5" />
-            </span>
+      <div key={vol.id} className='mb-1'>
+        <div data-drop="volume" data-index={slot} data-volume-id={vol.id} data-count={vol.chapters.length}
+          {...volumeHandlersFor(vol, slot)}
+          className={cn("motion-reduce:transition-none duration-150 transition-colors pr-0.5 rounded-sm gap-0.5 items-center flex group",
+            selectedVolume ? "bg-surface-2" : "hover:bg-surface-2",
+            lineShown && "shadow-[inset_0_2px_0_0_var(--color-accent)]",
+            movingId === vol.id && "opacity-50")}>
+          {reversedOrder ? (
+            <span className='text-ink-4/40 pl-0.5 items-center flex' aria-hidden><GripVertical className='size-3.5' /></span>
           ) : (
-            <span
-              draggable
-              aria-label={tr("拖动调整卷顺序")}
-              title={tr("拖动调整卷的顺序")}
-              onDragStart={(event) => beginDrag(event, { kind: "volume", id: volume.id }, volume.title)}
-              onDragEnd={endDrag}
-              {...touchGrip({ kind: "volume", id: volume.id })}
-              className="flex cursor-grab touch-none items-center pl-0.5 text-ink-4 active:cursor-grabbing"
-            >
-              <GripVertical className="size-3.5" />
+            <span draggable aria-label={translator("拖动调整卷顺序")} title={translator("拖动调整卷的顺序")}
+              onDragStart={(ev) => beginDrag(ev, { type: "volume", id: vol.id }, vol.title)}
+              onDragEnd={resetDrag}
+              {...pointerGrip({ type: "volume", id: vol.id })}
+              className='active:cursor-grabbing text-ink-4 pl-0.5 items-center touch-none cursor-grab flex'>
+              <GripVertical className='size-3.5' />
             </span>
           )}
-          <button
-            type="button"
-            onClick={(event) => {
-              if (event.detail > 1) {
-                toggleVolume(volume.id);
-                setPrompt({ kind: "rename-volume", volume });
-                return;
-              }
-              toggleVolume(volume.id);
+          <button type="button"
+            onClick={(ev) => {
+              flipVolume(vol.id);
+              if (ev.detail > 1) setPromptIntent({ mode: "nameVolume", vol });
             }}
-            aria-expanded={!isCollapsed}
-            aria-current={isCurrentVolume ? "true" : undefined}
-            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-sm px-1 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-            title={tr("单击展开，双击重命名")}
-          >
-            <span
-              className={cn(
-                "shrink-0 text-ink-4 transition-transform duration-150 motion-reduce:transition-none",
-                isCollapsed ? "-rotate-90" : "rotate-0",
-              )}
-              aria-hidden
-            >
-              <svg viewBox="0 0 16 16" className="size-3" fill="currentColor">
-                <path d="M4 6l4 4 4-4H4z" />
-              </svg>
+            aria-expanded={!folded} aria-current={selectedVolume ? "true" : undefined}
+            title={translator("单击展开，双击重命名")}
+            className='focus-visible:ring-accent/40 focus-visible:ring-2 focus-visible:outline-none text-left py-2 px-1 rounded-sm gap-1.5 items-center flex-1 min-w-0 flex'>
+            <span aria-hidden className={cn("motion-reduce:transition-none duration-150 transition-transform text-ink-4 shrink-0", folded ? "-rotate-90" : "rotate-0")}>
+              <svg viewBox="0 0 16 16" className='size-3' fill="currentColor"><path d="4-4H4z 4 6l4 M4" /></svg>
             </span>
-            <span
-              className={cn(
-                "min-w-0 truncate text-[13px] font-semibold tracking-wide",
-                isCurrentVolume ? "text-ink" : "text-ink-2",
-              )}
-            >
-              {volume.title}
+            <span className={cn("tracking-wide font-semibold text-[13px] truncate min-w-0", selectedVolume ? "text-ink" : "text-ink-2")}>
+              {vol.title}
             </span>
-            <span className="ml-auto shrink-0 pl-1 text-[10.5px] tabular-nums text-ink-4">
-              {tr("{n} 章 · {words}", {
-                n: volume.chapters.length,
-                words: volumeWordCount(volume) > 0 ? formatWords(volumeWordCount(volume)) : "—",
-                count: volume.chapters.length,
-              })}
+            <span className='text-ink-4 tabular-nums text-[10.5px] pl-1 shrink-0 ml-auto'>
+              {translator("{n} 章 · {words}", { n: vol.chapters.length, words, count: vol.chapters.length })}
             </span>
           </button>
-          <div className="shrink-0">
-            <Dropdown
-              align="end"
-              width={188}
-              items={items}
-              trigger={
-                <IconButton label={tr("卷操作")} size="sm" className="text-ink-4">
-                  <MoreHorizontal className="size-3.5" />
-                </IconButton>
-              }
-            />
+          <div className='shrink-0'>
+            <Dropdown align="end" width={188} items={menu}
+              trigger={<IconButton label={translator("卷操作")} size="sm" className='text-ink-4'><MoreHorizontal className='size-3.5' /></IconButton>} />
           </div>
         </div>
-        {isCollapsed ? null : (
-          <div className="mt-1 space-y-0.5 border-l border-line/70 pl-1.5">
-            {volume.chapters.length === 0 ? (
-              <button
-                type="button"
-                onClick={() => setPrompt({ kind: "create-chapter", volume })}
-                onDragOver={(event) => {
-                  if (dragRef.current?.kind !== "chapter") return;
-                  event.preventDefault();
-                  rememberDrop({ kind: "chapter", volumeId: volume.id, insertAt: 0 });
-                }}
-                onDrop={(event) => {
-                  if (dragRef.current?.kind !== "chapter") return;
-                  event.preventDefault();
-                  dropChapterAt(volume.id, 0);
-                }}
-                data-drop="chapter"
-                data-append="1"
-                data-index={0}
-                data-volume-id={volume.id}
-                className="w-full rounded-sm px-2 py-1 text-left text-[11.5px] text-ink-4 transition-colors hover:bg-surface-2 hover:text-ink-3"
-              >
-                {tr("拖到这里，或新建第一章")}
+        {folded ? null : (
+          <div className='pl-1.5 border-line/70 border-l space-y-0.5 mt-1'>
+            {vol.chapters.length === 0 ? (
+              <button type="button" data-drop="chapter" data-append="1" data-index={0} data-volume-id={vol.id}
+                onClick={() => setPromptIntent({ mode: "addChapter", vol })}
+                {...chapterHandlersFor(vol.id, 0, false, false)}
+                className='hover:text-ink-3 hover:bg-surface-2 transition-colors text-ink-4 text-[11.5px] text-left py-1 px-2 rounded-sm w-full'>
+                {translator("拖到这里，或新建第一章")}
               </button>
             ) : (
-              chapterList.map((chapter, chapterIndex) => renderChapterRow(chapter, chapterList, chapterIndex))
+              arrangedChapters.map((chap, chapterIndex) => paintChapterRow(chap, arrangedChapters, chapterIndex))
             )}
-            {drop?.kind === "chapter" && drop.volumeId === volume.id && drop.insertAt === volume.chapters.length ? (
-              <div className="mx-2 h-0.5 rounded-full bg-accent" />
+            {targetPoint?.type === "chapter" && targetPoint.volumeId === vol.id && targetPoint.insertAt === vol.chapters.length ? (
+              <div className='bg-accent rounded-full h-0.5 mx-2' />
             ) : null}
           </div>
         )}
@@ -682,131 +534,73 @@ export function ChapterTree({
     );
   };
 
+  const arrangedStacks = reversedOrder ? [...stacks].reverse() : stacks;
+  const arrangedLoose = reversedOrder ? [...looseRows].reverse() : looseRows;
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      {/* 目录工具条 */}
-      <div className="flex flex-wrap items-center gap-0.5 border-b border-line px-2 py-1.5">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="whitespace-nowrap"
-          icon={<FolderPlus className="size-3.5" />}
-          onClick={() => setPrompt({ kind: "create-volume" })}
-        >
-          {tr("新建卷")}
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="whitespace-nowrap"
-          icon={<Plus className="size-3.5" />}
-          onClick={() => setPrompt({ kind: "create-chapter", volume: null })}
-        >
-          {tr("新建章")}
-        </Button>
-        <IconButton label={tr("导入书稿")} size="sm" onClick={() => setImportOpen(true)} data-yf-import-entry="chapter-tree">
-          <Upload className="size-3.5" />
+    <div className='flex-col min-h-0 h-full flex'>
+      <div className='py-1.5 px-2 border-line border-b gap-0.5 items-center flex-wrap flex'>
+        <Button variant="ghost" size="sm" className='whitespace-nowrap' icon={<FolderPlus className='size-3.5' />}
+          onClick={() => setPromptIntent({ mode: "addVolume" })}>{translator("新建卷")}</Button>
+        <Button variant="ghost" size="sm" className='whitespace-nowrap' icon={<Plus className='size-3.5' />}
+          onClick={() => setPromptIntent({ mode: "addChapter", vol: null })}>{translator("新建章")}</Button>
+        <IconButton label={translator("导入书稿")} size="sm" onClick={() => setImportVisible(true)} data-yf-import-entry="chapter-tree">
+          <Upload className='size-3.5' />
         </IconButton>
-        <div className="ml-auto flex items-center">
-          <Button
-            variant="ghost"
-            size="sm"
-            className={cn("whitespace-nowrap", descending && "text-accent")}
-            icon={<ArrowUpDown className="size-3.5" />}
-            title={tr("切换正序/倒序")}
-            onClick={() => setDescending((value) => !value)}
-          >
-            {tr(descending ? "正序" : "倒序")}
-          </Button>
+        <div className='items-center flex ml-auto'>
+          <Button variant="ghost" size="sm" className={cn("whitespace-nowrap", reversedOrder && "text-accent")}
+            icon={<ArrowUpDown className='size-3.5' />} title={translator("切换正序/倒序")}
+            onClick={() => setReversedOrder((inputText) => !inputText)}>{translator(reversedOrder ? "正序" : "倒序")}</Button>
         </div>
       </div>
 
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-1.5 py-2">
-        {loading ? (
-          <div className="space-y-1.5 px-1 py-1">
-            {Array.from({ length: 6 }).map((_, index) => (
-              <Skeleton key={index} className="h-6 w-full" />
-            ))}
+      <div className='py-2 px-1.5 overflow-y-auto flex-1 min-h-0 scroll-thin'>
+        {pending ? (
+          <div className='py-1 px-1 space-y-1.5'>
+            {[0, 1, 2, 3, 4, 5].map((slot) => <Skeleton key={slot} className='w-full h-6' />)}
           </div>
-        ) : isEmpty ? (
-          <div className="px-2 py-6">
-            <EmptyState
-              icon={<FolderPlus className="size-5" />}
-              title={tr("还没有章节")}
-              description={tr("先建一卷来组织篇幅，或直接写第一章。")}
+        ) : nothingYet ? (
+          <div className='py-6 px-2'>
+            <EmptyState icon={<FolderPlus className='size-5' />} title={translator("还没有章节")}
+              description={translator("先建一卷来组织篇幅，或直接写第一章。")}
               action={
-                <div className="flex flex-wrap items-center justify-center gap-2 [&>button]:shrink-0 [&>button]:whitespace-nowrap">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    icon={<Plus className="size-3.5" />}
-                    onClick={() => setPrompt({ kind: "create-chapter", volume: null })}
-                  >
-                    {tr("写第一章")}
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={() => setPrompt({ kind: "create-volume" })}>
-                    {tr("先建卷")}
-                  </Button>
+                <div className='[&>button]:whitespace-nowrap [&>button]:shrink-0 gap-2 justify-center items-center flex-wrap flex'>
+                  <Button variant="primary" size="sm" icon={<Plus className='size-3.5' />}
+                    onClick={() => setPromptIntent({ mode: "addChapter", vol: null })}>{translator("写第一章")}</Button>
+                  <Button variant="ghost" size="sm" onClick={() => setPromptIntent({ mode: "addVolume" })}>{translator("先建卷")}</Button>
                 </div>
-              }
-            />
+              } />
           </div>
         ) : (
           <>
-            {(descending ? [...volumes].reverse() : volumes).map((volume, index) => renderVolume(volume, index))}
-            {drop?.kind === "volume" && drop.insertAt === volumes.length ? (
-              <div className="mx-2 mb-1 h-0.5 rounded-full bg-accent" />
+            {arrangedStacks.map((vol, slot) => paintVolume(vol, slot))}
+            {targetPoint?.type === "volume" && targetPoint.insertAt === stacks.length ? (
+              <div className='bg-accent rounded-full h-0.5 mb-1 mx-2' />
             ) : null}
-            {looseChapters.length > 0 ? (
-              <div className="mb-1 mt-2">
-                <div
-                  onDragOver={(event) => {
-                    if (dragRef.current?.kind !== "chapter") return;
-                    event.preventDefault();
-                    rememberDrop({ kind: "chapter", volumeId: null, insertAt: looseChapters.length });
-                  }}
-                  onDrop={(event) => {
-                    if (dragRef.current?.kind !== "chapter") return;
-                    event.preventDefault();
-                    dropChapterAt(null, looseChapters.length);
-                  }}
-                  data-drop="chapter"
-                  data-append="1"
-                  data-index={looseChapters.length}
-                  data-volume-id=""
-                  className="group flex items-center gap-0.5 rounded-sm pr-0.5 hover:bg-surface-2"
-                >
-                  <button
-                    type="button"
-                    onClick={() => toggleVolume("__loose__")}
-                    aria-expanded={!(collapsed["__loose__"] ?? false)}
-                    className="flex min-w-0 flex-1 items-center gap-1.5 rounded-sm px-1.5 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-                  >
-                    <FolderOpen className="size-3 shrink-0 text-ink-4" aria-hidden />
-                    <span className="truncate text-[13px] font-semibold tracking-wide text-ink-2">
-                      {tr("未分卷")}
-                    </span>
-                    <span className="ml-auto shrink-0 pl-1 text-[10.5px] tabular-nums text-ink-4">
-                      {tr("{n} 章", { n: looseChapters.length, count: looseChapters.length })}
+            {looseRows.length > 0 ? (
+              <div className='mt-2 mb-1'>
+                <div data-drop="chapter" data-append="1" data-index={looseRows.length} data-volume-id=""
+                  {...chapterHandlersFor(null, looseRows.length, false, false)}
+                  className='hover:bg-surface-2 pr-0.5 rounded-sm gap-0.5 items-center flex group'>
+                  <button type="button" onClick={() => flipVolume("__loose__")} aria-expanded={!(foldedMap["__loose__"] ?? false)}
+                    className='focus-visible:ring-accent/40 focus-visible:ring-2 focus-visible:outline-none text-left py-2 px-1.5 rounded-sm gap-1.5 items-center flex-1 min-w-0 flex'>
+                    <FolderOpen className='text-ink-4 shrink-0 size-3' aria-hidden />
+                    <span className='text-ink-2 tracking-wide font-semibold text-[13px] truncate'>{translator("未分卷")}</span>
+                    <span className='text-ink-4 tabular-nums text-[10.5px] pl-1 shrink-0 ml-auto'>
+                      {translator("{n} 章", { n: looseRows.length, count: looseRows.length })}
                     </span>
                   </button>
-                  <div className="shrink-0">
-                    <IconButton
-                      label={tr("新建章节")}
-                      size="sm"
-                      onClick={() => setPrompt({ kind: "create-chapter", volume: null })}
-                    >
-                      <Plus className="size-3.5" />
+                  <div className='shrink-0'>
+                    <IconButton label={translator("新建章节")} size="sm" onClick={() => setPromptIntent({ mode: "addChapter", vol: null })}>
+                      <Plus className='size-3.5' />
                     </IconButton>
                   </div>
                 </div>
-                {collapsed["__loose__"] ? null : (
-                  <div className="mt-1 space-y-0.5 border-l border-line/70 pl-1.5">
-                    {(descending ? [...looseChapters].reverse() : looseChapters).map((chapter, chapterIndex) =>
-                      renderChapterRow(chapter, descending ? [...looseChapters].reverse() : looseChapters, chapterIndex),
-                    )}
-                    {drop?.kind === "chapter" && drop.volumeId === null && drop.insertAt === looseChapters.length ? (
-                      <div className="mx-2 h-0.5 rounded-full bg-accent" />
+                {foldedMap["__loose__"] ? null : (
+                  <div className='pl-1.5 border-line/70 border-l space-y-0.5 mt-1'>
+                    {arrangedLoose.map((chap, chapterIndex) => paintChapterRow(chap, arrangedLoose, chapterIndex))}
+                    {targetPoint?.type === "chapter" && targetPoint.volumeId === null && targetPoint.insertAt === looseRows.length ? (
+                      <div className='bg-accent rounded-full h-0.5 mx-2' />
                     ) : null}
                   </div>
                 )}
@@ -816,51 +610,30 @@ export function ChapterTree({
         )}
       </div>
 
-      {/* 新建 / 重命名弹窗 */}
-      <ImportDialog
-        open={importOpen}
-        onClose={() => setImportOpen(false)}
-        lockedNovelId={novelId}
-        defaultTargetMode="existing"
+      <ImportDialog open={importVisible} onClose={() => setImportVisible(false)} lockedNovelId={bookId} defaultTargetMode="existing"
         onImported={(result) => {
-          setImportOpen(false);
-          void actions.refresh().then(() => {
+          setImportVisible(false);
+          void treeOps.refresh().then(() => {
             const first = result.chapterIds[0];
-            if (first) void onSelectChapter(first);
+            if (first) void jumpToChapter(first);
           });
-        }}
-      />
+        }} />
 
-      <PromptDialog
-        open={prompt !== null}
-        title={promptMeta.title}
-        label={promptMeta.label}
-        placeholder={promptMeta.placeholder}
-        initialValue={promptMeta.initialValue}
-        confirmText={prompt?.kind === "rename-chapter" || prompt?.kind === "rename-volume" ? tr("保存") : tr("创建")}
-        onClose={() => setPrompt(null)}
-        onSubmit={submitPrompt}
-      />
+      <PromptDialog open={promptIntent !== null} title={promptSpec.headline} label={promptSpec.field} placeholder={promptSpec.hint}
+        initialValue={promptSpec.seed}
+        confirmText={promptIntent?.mode === "nameChapter" || promptIntent?.mode === "nameVolume" ? translator("保存") : translator("创建")}
+        onClose={() => setPromptIntent(null)} onSubmit={runPrompt} />
 
-      {/* 删除确认 */}
-      <ConfirmDialog
-        open={confirm !== null}
-        title={confirm?.kind === "delete-volume" ? tr("删除这一卷？") : tr("删除这一章？")}
-        description={
-          confirm?.kind === "delete-volume"
-            ? tr("卷“{title}”和它的卷纲会被删除。卷里的章节会移到“未分卷”，正文还在。", { title: confirm.volume.title })
-            : confirm?.kind === "delete-chapter"
-              ? tr("章节“{title}”的正文、章纲与版本历史将一起删除。", { title: confirm.chapter.title })
-              : undefined
-        }
-        confirmText={tr("删除")}
-        danger
-        loading={busy}
-        onConfirm={() => void submitDelete()}
-        onClose={() => {
-          if (!busy) setConfirm(null);
-        }}
-      />
+      <ConfirmDialog open={confirmIntent !== null}
+        title={confirmIntent?.mode === "removeVolume" ? translator("删除这一卷？") : translator("删除这一章？")}
+        description={confirmIntent?.mode === "removeVolume"
+          ? translator("卷“{title}”和它的卷纲会被删除。卷里的章节会移到“未分卷”，正文还在。", { title: confirmIntent.vol.title })
+          : confirmIntent?.mode === "removeChapter"
+            ? translator("章节“{title}”的正文、章纲与版本历史将一起删除。", { title: confirmIntent.chap.title })
+            : undefined}
+        confirmText={translator("删除")} danger loading={working}
+        onConfirm={() => void runConfirmedDelete()}
+        onClose={() => { if (!working) setConfirmIntent(null); }} />
     </div>
   );
 }
