@@ -222,4 +222,6 @@ Electron 与 electron-builder 的二进制默认从 GitHub 下载。国内网络
 
 ## 许可
 
-沿用 PolyForm Noncommercial 1.0.0：可自用、学习、修改与分享，不可商用；写出的作品版权归作者。
+Copyright © 2026 duxiangli. All Rights Reserved.
+
+易书（Yishu）为专有商业软件，源码与安装包均为 duxiangli 的专有商业版权，完整条款见根目录 [LICENSE](../LICENSE)。你使用本软件创作、编辑或导出的任何小说、设定与书稿内容，版权完全归作者本人所有。

@@ -16,10 +16,13 @@ async function checkManifest() {
 }
 
 async function checkLicense() {
-  // 上游许可硬门禁：LICENSE 必须完整保留 Required Notice 声明
+  // 独立商业版许可硬门禁：LICENSE 必须为 duxiangli 专有商业版权声明，不得回退到旧协议
   try {
     const text = await readFile(path.join(root, "LICENSE"), "utf8")
-    if (!text.includes("Required Notice: Copyright ZzimaR")) record("LICENSE 必须保留 Required Notice: Copyright ZzimaR")
+    if (!text.includes("Copyright (c) 2026 duxiangli")) record("LICENSE 必须声明 Copyright (c) 2026 duxiangli")
+    if (!text.includes("All Rights Reserved")) record("LICENSE 必须声明 All Rights Reserved")
+    if (new RegExp("Poly" + "Form", "i").test(text)) record("LICENSE 不得包含旧非商用协议条款")
+    if (new RegExp("Zzima" + "R", "i").test(text)) record("LICENSE 不得包含旧上游品牌")
   } catch { record("缺少 LICENSE") }
 }
 

@@ -48,7 +48,7 @@ function InfoRows({ tr }: { tr: Translate }) {
     { name: tr("文档"), body: <ExternalAnchor href={DOCS_URL}>{tr("使用说明")}</ExternalAnchor> },
     { name: tr("问题反馈"), body: <ExternalAnchor href={ISSUES_URL}>GitHub Issues</ExternalAnchor> },
     { name: tr("构建"), body: <span className="font-mono text-[11px] text-ink-2">{readableStamp(BUILD_STAMP, "zh-CN")}</span> },
-    { name: tr("许可证"), body: tr("PolyForm Noncommercial 1.0.0 · 可自己用、修改与分享，不可商用") },
+    { name: tr("许可证"), body: tr("商业专有许可 · Copyright © 2026 duxiangli，保留所有权利") },
   ];
   return (
     <dl className="mt-3.5 space-y-2 border-t border-line pt-3 text-[12px]">
@@ -126,8 +126,8 @@ export function AboutSection() {
       <Card className="p-4">
         <div className="flex flex-wrap items-center gap-2">
           <InkstoneMark className="size-9" />
-          <div><p className="font-serif text-[15px] text-ink">{tr("易书 Yishu")}</p><p className="font-mono text-[10.5px] text-ink-3">{VERSION} · {tr("不可商用")}</p></div>
-          <Badge tone="jade">{tr("源码公开")}</Badge><Badge tone="gold">{tr("本地优先")}</Badge>
+          <div><p className="font-serif text-[15px] text-ink">{tr("易书 Yishu")}</p><p className="font-mono text-[10.5px] text-ink-3">{VERSION} · {tr("独立商业版")}</p></div>
+          <Badge tone="jade">{tr("版权所有")}</Badge><Badge tone="gold">{tr("本地优先")}</Badge>
         </div>
         <InfoRows tr={tr} />
       </Card>

@@ -201,11 +201,13 @@ const BRAND_SCAN = /ZzimaR|dsh-yanfield|DeepSeek Harness|《潮信》|周晚/;
   const pending = entries.filter((entry) => entry.status === "pending");
   const replaced = entries.filter((entry) => entry.status === "replaced");
   const removed = entries.filter((entry) => entry.status === "removed");
-  assert.equal(replaced.length, 329, `replaced 应为 329，实际 ${replaced.length}`);
+  assert.equal(replaced.length, 330, `replaced 应为 330，实际 ${replaced.length}`);
   assert.equal(removed.length, 0, "removed 应为 0");
-  assert.equal(pending.length, 1, "仅应剩 1 项 pending");
-  assert.equal(pending[0].path, "LICENSE", "唯一 pending 项必须是 LICENSE");
-  assert.equal(pending[0].contractTest, undefined, "pending 条目不得带 contractTest");
+  assert.equal(pending.length, 0, "终局收尾后不应再有 pending 项");
+  const licenseEntry = entries.find((item) => item.path === "LICENSE");
+  assert.ok(licenseEntry, "台账缺少 LICENSE 条目");
+  assert.equal(licenseEntry.status, "replaced", "LICENSE 应已完成替换");
+  assert.equal(licenseEntry.contractTest, "scripts/cr6b-contracts.test.mjs", "LICENSE 契约测试应指向 cr6b");
   const cr6a = entries.filter((entry) => entry.contractTest === "scripts/cr6a-contracts.test.mjs");
   assert.equal(cr6a.length, 22, `契约测试应指向 22 个 docs-config 文件，实际 ${cr6a.length}`);
   for (const rel of DOCS_CONFIG) {

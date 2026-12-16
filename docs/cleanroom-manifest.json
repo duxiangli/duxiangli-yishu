@@ -53,7 +53,8 @@
     {
       "path": "LICENSE",
       "phase": "docs-config",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr6b-contracts.test.mjs"
     },
     {
       "path": "README.en.md",

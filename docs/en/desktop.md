@@ -223,4 +223,6 @@ Electron and electron-builder download binaries from GitHub by default. For rest
 
 ## License
 
-PolyForm Noncommercial 1.0.0 still applies: personal use, study, modification, and sharing are allowed; commercial use is not. Copyright to the author's manuscripts remains with the author.
+Copyright © 2026 duxiangli. All Rights Reserved.
+
+Yishu is proprietary commercial software; its source code and installers are the proprietary property of duxiangli. Full terms are in the root [LICENSE](../LICENSE) file. Any novels, notes, or manuscripts you create, edit, or export with Yishu remain entirely the property of you, the author.

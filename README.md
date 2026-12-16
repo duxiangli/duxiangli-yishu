@@ -129,4 +129,6 @@ English docs: [README.en.md](README.en.md) · [docs/en/](docs/en/features.md)
 
 ## 许可
 
-当前许可条款见根目录 [LICENSE](LICENSE)；使用、修改与分发请遵循该文件中的条款。用它写出来的小说，版权归作者。
+Copyright © 2026 duxiangli. All Rights Reserved.
+
+易书（Yishu）采用专有商业许可，源码与分发包均为 duxiangli 的专有商业版权；详细条款见根目录 [LICENSE](LICENSE)。你使用本软件创作、编辑或导出的任何小说、设定与书稿内容，其版权完全归作者本人所有。

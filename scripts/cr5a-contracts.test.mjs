@@ -678,10 +678,12 @@ const h = React.createElement;
   assert.ok(icon.includes("易书 Yishu"), "icon.svg 应为易书 Yishu 原创图标");
   assert.doesNotMatch(icon, /Yanfield|砚田/);
 
-  // check.mjs：必须保留 LICENSE Required Notice 硬门禁
+  // check.mjs：独立商业版 LICENSE 版权硬门禁
   const checkSrc = readText("scripts/check.mjs");
   assert.ok(checkSrc.includes('path.join(root, "LICENSE")'), "check.mjs 必须读取 LICENSE");
-  assert.ok(checkSrc.includes("Required Notice: Copyright ZzimaR"), "check.mjs 必须校验 Required Notice");
+  assert.ok(checkSrc.includes("Copyright (c) 2026 duxiangli"), "check.mjs 必须校验 duxiangli 版权声明");
+  assert.ok(checkSrc.includes("All Rights Reserved"), "check.mjs 必须校验 All Rights Reserved");
+  assert.equal(/ZzimaR/.test(checkSrc), false, "check.mjs 不得残留旧上游品牌");
   assert.match(checkSrc, /process\.exit\(1\)/, "校验失败必须非零退出");
   assert.ok(checkSrc.includes("package.json"), "check.mjs 必须校验根 package.json");
   assert.ok(checkSrc.includes("i18n/en"), "check.mjs 必须校验英文词典重复键");

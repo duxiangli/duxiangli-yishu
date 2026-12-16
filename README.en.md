@@ -129,4 +129,6 @@ Docs index: [Architecture](docs/en/architecture.md) · [Features](docs/en/featur
 
 ## License
 
-See the root [LICENSE](LICENSE) file for the current license terms; use, modification, and distribution must follow it. Novels you write with Yishu belong to their authors.
+Copyright © 2026 duxiangli. All Rights Reserved.
+
+Yishu is proprietary commercial software; its source code and distribution packages are the proprietary property of duxiangli. See the root [LICENSE](LICENSE) file for full terms. Any novels, notes, or manuscripts you create, edit, or export with Yishu remain entirely the property of you, the author.
