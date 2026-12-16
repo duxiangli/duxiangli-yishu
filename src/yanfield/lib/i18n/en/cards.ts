@@ -210,7 +210,7 @@ export const cards: Record<string, TranslateValue> = {
   "谁在这里": "Who is here",
   "平时谁在、谁说了算。没有角色卡也可以先写名字。": "Who is normally present and who calls the shots. Names are enough even without character cards.",
   "常驻": "Regulars",
-  "账房周晚常年守在石阶上。孙掌柜只在午后来。": "Bookkeeper Zhou Wan is always on the stone steps. Manager Sun only appears in the afternoon.",
+  "账房陆知白常年守在石阶上。掌柜只在午后来。": "Bookkeeper Lu Zhibai keeps watch on the stone steps year-round. The steward only drops by in the afternoon.",
   "规矩与危险": "Rules and danger",
   "进得去吗，什么不能做，哪里会出事。": "How to get in, what's forbidden, and where trouble tends to start.",
   "此地规矩": "House rules",

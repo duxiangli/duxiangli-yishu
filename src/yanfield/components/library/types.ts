@@ -1,24 +1,14 @@
 import type { Novel } from "@/lib/types";
 
-/** GET /api/novels 的列表项：契约保证附带汇总字段，这里仍设为可选以便容错。 */
+/** 书架列表项：契约保证含汇总字段，仍保持可选以便容错。 */
 export interface NovelListItem extends Novel {
-  volumeCount?: number;
-  chapterCount?: number;
-  wordCount?: number;
-  doneChapters?: number;
-  lastChapterId?: string | null;
+  volumeCount?: number; chapterCount?: number; wordCount?: number; doneChapters?: number; lastChapterId?: string | null;
 }
 
-export interface NovelListResponse {
-  items: NovelListItem[];
-}
+export interface NovelListResponse { items: NovelListItem[]; }
 
 export interface NovelMeta {
-  volumeCount: number;
-  chapterCount: number;
-  wordCount: number;
-  doneChapters: number;
-  lastChapterId: string | null;
+  volumeCount: number; chapterCount: number; wordCount: number; doneChapters: number; lastChapterId: string | null;
 }
 
 export type SortKey = "recent" | "created" | "words" | "title";

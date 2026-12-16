@@ -650,17 +650,23 @@
     {
       "path": "src/yanfield/app/editor/[novelId]/layout.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/app/editor/[novelId]/loading.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/app/editor/[novelId]/page.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/app/globals.css",
@@ -672,27 +678,37 @@
     {
       "path": "src/yanfield/app/library/page.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/app/novel/[novelId]/archives/page.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/app/novel/[novelId]/bible/page.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/app/novel/[novelId]/outline/page.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/app/novel/[novelId]/page.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/app/settings/page.tsx",
@@ -847,17 +863,23 @@
     {
       "path": "src/yanfield/components/archives/ArchiveDetail.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/archives/ArchiveEditor.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/archives/extract.ts",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/brand/InkstoneMark.tsx",
@@ -869,37 +891,51 @@
     {
       "path": "src/yanfield/components/cards/CardEditorDocument.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/cards/CharacterEditor.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/cards/ForeshadowEditor.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/cards/LocationEditor.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/cards/MaterialPreview.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/cards/RelationsEditor.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/cards/WorldEditor.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/diff/DiffBlockView.tsx",
@@ -1071,47 +1107,65 @@
     {
       "path": "src/yanfield/components/library/CoverPicker.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/library/CreateNovelDialog.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/library/EditNovelDialog.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/library/LibraryToolbar.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/library/NovelCard.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/library/NovelGrid.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/library/OverviewSections.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/library/types.ts",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/library/utils.ts",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5b-contracts.test.mjs",
+      "replacedAt": "2026-12-16T05:09:36.319Z"
     },
     {
       "path": "src/yanfield/components/outline/BlueprintEditor.tsx",

@@ -14,7 +14,7 @@ interface EditorPageProps {
  */
 export default function EditorPage({ params, searchParams }: EditorPageProps) {
   const { novelId } = React.use(params);
-  const search = React.use(searchParams);
-  const chapterId = Array.isArray(search.chapterId) ? search.chapterId[0] : search.chapterId;
+  const { chapterId: rawChapterId } = React.use(searchParams);
+  const chapterId = Array.isArray(rawChapterId) ? rawChapterId[0] : rawChapterId;
   return <EditorWorkbench key={novelId} novelId={novelId} initialChapterId={chapterId?.trim() || null} />;
 }
