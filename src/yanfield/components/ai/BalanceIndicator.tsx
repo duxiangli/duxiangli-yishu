@@ -1,143 +1,123 @@
 "use client";
 
-/**
- * AI 面板底栏的「账户余额」小按钮：
- * - 只对当前生效的 DeepSeek 官方服务显示；离线演示 / 未配置模型时整个组件隐藏；
- * - 点击 POST /api/providers/:id/balance 查询（GET 也由同一路由暴露，这里用 POST 与设置页一致）；
- * - 首次显示「余额」，点击后显示「余额 ¥12.34」；再次点击刷新；
- * - 加载中显示「查询中…」，失败显示「查询失败」并把具体原因放进 title；
- * - 窄栏里用 text-[10.5px] + truncate，避免撑破输入区底栏。
- */
-
 import * as React from "react";
 import { Wallet } from "lucide-react";
 import { apiPost } from "@/lib/client/api";
 import { providerShowsBalance, type ProviderBalance } from "@/lib/ai/balance";
 import type { ProviderConfig } from "@/lib/types";
-import { useT, type Translate } from "@/lib/i18n";
+import { type Translate, useT } from "@/lib/i18n";
 import { cn } from "@/lib/ui/cn";
 
-type BalanceState =
-  | { status: "idle" }
-  | { status: "loading" }
-  | { status: "ready"; value: ProviderBalance }
-  | { status: "error"; message: string };
+type QueryState =
+  | { phase: "idle" | "loading" }
+  | { phase: "ready"; snapshot: ProviderBalance }
+  | { phase: "error"; reason: string };
 
-function primaryBalance(value: ProviderBalance): ProviderBalance["balances"][number] | null {
-  return value.balances.find((item) => item.currency === "CNY") ?? value.balances[0] ?? null;
+const CURRENCY_GLYPH: Record<"CNY" | "USD", string> = { CNY: "¥", USD: "$" };
+
+function leadingBalance(payload: ProviderBalance): ProviderBalance["balances"][number] | null {
+  const cny = payload.balances.find((row) => row.currency === "CNY");
+  return cny ?? payload.balances[0] ?? null;
 }
 
-function formatMoney(currency: "CNY" | "USD", amount: string): string {
-  const sign = currency === "CNY" ? "¥" : "$";
-  const numeric = Number(amount);
-  return `${sign}${Number.isFinite(numeric) ? numeric.toFixed(2) : amount}`;
+function displayAmount(currency: "CNY" | "USD", raw: string): string {
+  const value = Number(raw);
+  const digits = Number.isFinite(value) ? value.toFixed(2) : raw;
+  return `${CURRENCY_GLYPH[currency]}${digits}`;
 }
 
-function buildTitle(value: ProviderBalance, tr: Translate): string {
-  const lines = value.balances.map((item) =>
+function tooltipLines(payload: ProviderBalance, tr: Translate): string {
+  const statusLine = payload.isAvailable ? tr("DeepSeek 账户可用") : tr("DeepSeek 账户不可用（余额不足）");
+  const detailLines = payload.balances.map((row) =>
     tr("{currency}：余额 {total}（赠送 {granted} · 充值 {toppedUp}）", {
-      currency: item.currency === "CNY" ? tr("人民币") : tr("美元"),
-      total: item.total,
-      granted: item.granted,
-      toppedUp: item.toppedUp,
+      currency: row.currency === "CNY" ? tr("人民币") : tr("美元"),
+      total: row.total, granted: row.granted, toppedUp: row.toppedUp,
     }),
   );
-  return [
-    value.isAvailable ? tr("DeepSeek 账户可用") : tr("DeepSeek 账户不可用（余额不足）"),
-    ...lines,
-    tr("查询于 {time}", { time: new Date(value.fetchedAt).toLocaleString() }),
-    tr("点击刷新余额"),
-  ].join("\n");
+  const stamp = new Date(payload.fetchedAt).toLocaleString();
+  const tail = [tr("查询于 {time}", { time: stamp }), tr("点击刷新余额")];
+  return [statusLine, ...detailLines, ...tail].join("\n");
 }
 
-/** 官方地址用 API Key 查；harness 通道用 DSH 已登录账号查（见 lib/ai/balance.ts）。 */
-function supportsProviderBalance(provider: ProviderConfig): boolean {
-  return providerShowsBalance(provider);
+function useBalanceQuery(provider: ProviderConfig | null, tr: Translate) {
+  const [queryState, setQueryState] = React.useState<QueryState>({ phase: "idle" });
+  const live = React.useRef(true);
+  const requestNumber = React.useRef(0);
+  const providerId = provider?.id ?? "";
+  const eligible = provider !== null && providerShowsBalance(provider);
+
+  React.useEffect(() => {
+    live.current = true;
+    return function cancelAlive() { live.current = false; };
+  }, []);
+
+  React.useEffect(() => {
+    requestNumber.current += 1;
+    setQueryState({ phase: "idle" });
+  }, [providerId]);
+
+  const run = React.useCallback(async () => {
+    if (!eligible || !providerId) return;
+    const ticket = requestNumber.current + 1;
+    requestNumber.current = ticket;
+    setQueryState((previous) => (previous.phase === "loading" ? previous : { phase: "loading" }));
+    try {
+      const snapshot = await apiPost<ProviderBalance>(`/api/providers/${encodeURIComponent(providerId)}/balance`);
+      if (live.current && ticket === requestNumber.current) setQueryState({ phase: "ready", snapshot });
+    } catch (failure) {
+      if (!live.current || ticket !== requestNumber.current) return;
+      const reason = failure instanceof Error ? failure.message : tr("余额查询失败，请稍后重试");
+      setQueryState({ phase: "error", reason });
+    }
+  }, [eligible, providerId, tr]);
+
+  return { queryState, eligible, run };
 }
 
-export interface BalanceIndicatorProps {
-  /** 当前对话实际生效的 Provider；非 DeepSeek 官方服务或为空时组件不渲染。 */
-  provider: ProviderConfig | null;
-  className?: string;
+export interface BalanceIndicatorProps { provider: ProviderConfig | null; className?: string; }
+
+function describeButton(queryState: QueryState, tr: Translate): { text: string; tooltip: string; busy: boolean } {
+  if (queryState.phase === "loading") {
+    return { text: tr("查询中…"), tooltip: tr("正在查询 DeepSeek 账户余额…"), busy: true };
+  }
+  if (queryState.phase === "error") {
+    return {
+      text: tr("查询失败"),
+      tooltip: tr("{message}（点击重试）", { message: queryState.reason }),
+      busy: false,
+    };
+  }
+  if (queryState.phase === "ready") {
+    const row = leadingBalance(queryState.snapshot);
+    const text = row ? tr("余额 {amount}", { amount: displayAmount(row.currency, row.total) }) : tr("余额");
+    return { text, tooltip: tooltipLines(queryState.snapshot, tr), busy: false };
+  }
+  return { text: tr("余额"), tooltip: tr("查询 DeepSeek 账户余额（点击查询）"), busy: false };
 }
 
 export function BalanceIndicator({ provider, className }: BalanceIndicatorProps) {
   const tr = useT();
-  const [state, setState] = React.useState<BalanceState>({ status: "idle" });
-  const aliveRef = React.useRef(true);
-  const requestRef = React.useRef(0);
-
-  React.useEffect(() => {
-    aliveRef.current = true;
-    return () => {
-      aliveRef.current = false;
-    };
-  }, []);
-
-  React.useEffect(() => {
-    requestRef.current += 1;
-    setState({ status: "idle" });
-  }, [provider?.id]);
-
-  const providerId = provider?.id ?? null;
-  // 指向兼容中转时隐藏按钮，避免点了才报错。
-  const supported = Boolean(provider && supportsProviderBalance(provider));
-
-  const query = React.useCallback(async () => {
-    if (!providerId || !supported) return;
-    const requestId = ++requestRef.current;
-    setState((current) => (current.status === "loading" ? current : { status: "loading" }));
-    try {
-      const value = await apiPost<ProviderBalance>(
-        `/api/providers/${encodeURIComponent(providerId)}/balance`,
-      );
-      if (aliveRef.current && requestId === requestRef.current) setState({ status: "ready", value });
-    } catch (error) {
-      if (aliveRef.current && requestId === requestRef.current) {
-        setState({
-          status: "error",
-          message: error instanceof Error ? error.message : tr("余额查询失败，请稍后重试"),
-        });
-      }
-    }
-  }, [providerId, supported, tr]);
-
-  if (!provider || !supported) return null;
-
-  const balance = state.status === "ready" ? primaryBalance(state.value) : null;
-  const busy = state.status === "loading";
-  const label = busy
-    ? tr("查询中…")
-    : state.status === "error"
-      ? tr("查询失败")
-      : balance
-        ? tr("余额 {amount}", { amount: formatMoney(balance.currency, balance.total) })
-        : tr("余额");
-  const title = busy
-    ? tr("正在查询 DeepSeek 账户余额…")
-    : state.status === "error"
-      ? tr("{message}（点击重试）", { message: state.message })
-      : state.status === "ready"
-        ? buildTitle(state.value, tr)
-        : tr("查询 DeepSeek 账户余额（点击查询）");
+  const { queryState, eligible, run } = useBalanceQuery(provider, tr);
+  if (!provider || !eligible) return null;
+  const view = describeButton(queryState, tr);
 
   return (
     <button
       type="button"
       data-testid="balance-indicator"
-      aria-label={busy ? tr("正在查询 DeepSeek 账户余额") : tr("查询 DeepSeek 账户余额")}
-      aria-busy={busy}
-      title={title}
-      onClick={() => void query()}
+      aria-label={view.busy ? tr("正在查询 DeepSeek 账户余额") : tr("查询 DeepSeek 账户余额")}
+      aria-busy={view.busy}
+      title={view.tooltip}
+      onClick={() => void run()}
       className={cn(
-        "flex h-6 max-w-[9.5rem] shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 text-[10.5px] tabular-nums transition-colors",
-        state.status === "error" ? "text-danger hover:bg-danger/10" : "text-ink-3 hover:bg-surface-2 hover:text-ink",
-        busy && "opacity-70",
+        'transition-colors tabular-nums text-[10.5px] px-1 rounded whitespace-nowrap gap-1 items-center shrink-0 max-w-[9.5rem] h-6 flex',
+        queryState.phase === "error" ? 'text-danger hover:bg-danger/10' : 'hover:text-ink hover:bg-surface-2 text-ink-3',
+        view.busy && "opacity-70",
         className,
       )}
     >
-      <Wallet className="size-3 shrink-0" strokeWidth={1.5} aria-hidden />
-      <span className="truncate">{label}</span>
+      <Wallet className='shrink-0 size-3' strokeWidth={1.5} aria-hidden />
+      <span className='truncate'>{view.text}</span>
     </button>
   );
 }

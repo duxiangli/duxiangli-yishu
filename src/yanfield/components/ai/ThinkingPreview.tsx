@@ -1,56 +1,74 @@
-"use client"
+"use client";
 
-import * as React from "react"
-import { ChevronDown, PenTool } from "lucide-react"
-import { useT } from "@/lib/i18n"
+import * as React from "react";
+import { ChevronDown, PenTool } from "lucide-react";
+import { useT } from "@/lib/i18n";
+
+function syncScrollToEnd(node: HTMLDivElement | null) {
+  if (node) node.scrollTop = node.scrollHeight;
+}
 
 export function ThinkingPreview({
-  text, active = false, completed = "", live = active,
-}: { text: string; active?: boolean; completed?: string; live?: boolean }) {
-  const tr = useT()
-  const preview = React.useRef<HTMLDivElement>(null)
-  const fullText = [completed.trim(), text.trim()].filter(Boolean).join("\n\n")
-  const showPreview = live && Boolean(fullText)
-  const label = active
-    ? (fullText ? tr("思考中…") : tr("正在处理任务"))
-    : tr("思考过程")
+  text,
+  active = false,
+  completed = "",
+  live = active,
+}: {
+  text: string;
+  active?: boolean;
+  completed?: string;
+  live?: boolean;
+}) {
+  const tr = useT();
+  const scrollerRef = React.useRef<HTMLDivElement>(null);
+  const merged = [completed.trim(), text.trim()].filter((part) => part.length > 0).join("\n\n");
+  const previewing = live && merged.length > 0;
+  const caption = active ? (merged ? tr("思考中…") : tr("正在处理任务")) : tr("思考过程");
+  const penClass = active
+    ? 'motion-safe:animate-[thinking-pen_1.8s_ease-in-out_infinite] text-accent origin-bottom-left shrink-0 size-3'
+    : 'shrink-0 size-3';
 
   React.useLayoutEffect(() => {
-    const viewport = preview.current
-    if (viewport) viewport.scrollTop = viewport.scrollHeight
-  }, [fullText, showPreview])
+    syncScrollToEnd(scrollerRef.current);
+  }, [merged, previewing]);
 
   React.useLayoutEffect(() => {
-    const viewport = preview.current
-    if (!viewport || typeof ResizeObserver === "undefined") return
-    const observer = new ResizeObserver(() => { viewport.scrollTop = viewport.scrollHeight })
-    observer.observe(viewport)
-    return () => observer.disconnect()
-  }, [showPreview])
+    const node = scrollerRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const watcher = new ResizeObserver(() => syncScrollToEnd(node));
+    watcher.observe(node);
+    return () => watcher.disconnect();
+  }, [previewing]);
 
-  if (!active && !fullText) return null
+  if (!active && !merged) return null;
 
-  return <div className="min-w-0 text-ink-3">
-    <details className="group/thought min-w-0">
-      <summary
-        aria-disabled={!fullText}
-        onClick={event => { if (!fullText) event.preventDefault() }}
-        className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm text-[11px] hover:text-ink-2 focus-visible:outline-accent aria-disabled:cursor-default [&::-webkit-details-marker]:hidden"
-      >
-        <PenTool aria-hidden className={active
-          ? "size-3 shrink-0 origin-bottom-left text-accent motion-safe:animate-[thinking-pen_1.8s_ease-in-out_infinite]"
-          : "size-3 shrink-0"} />
-        <span aria-live="polite">{label}</span>
-        {fullText && <ChevronDown aria-hidden className="size-3 shrink-0 group-open/thought:rotate-180" />}
-      </summary>
-      {fullText && <div
-        ref={showPreview ? preview : undefined}
-        className={showPreview
-          ? "mt-1 max-h-[3lh] overflow-hidden whitespace-pre-wrap break-words pl-[18px] text-[12px] leading-relaxed [overflow-wrap:anywhere]"
-          : "scroll-thin mt-1 max-h-56 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-line bg-surface-2 px-2.5 py-2 text-[12px] leading-relaxed [overflow-wrap:anywhere]"}
-      >
-        {fullText}
-      </div>}
-    </details>
-  </div>
+  return (
+    <div className='text-ink-3 min-w-0'>
+      <details className='min-w-0 group/thought'>
+        <summary
+          aria-disabled={!merged}
+          onClick={(event) => {
+            if (!merged) event.preventDefault();
+          }}
+          className='[&::-webkit-details-marker]:hidden aria-disabled:cursor-default focus-visible:outline-accent hover:text-ink-2 text-[11px] rounded-sm gap-1.5 items-center list-none cursor-penClass w-fit flex'
+        >
+          <PenTool aria-hidden className={penClass} />
+          <span aria-live="polite">{caption}</span>
+          {merged ? <ChevronDown aria-hidden className='group-open/thought:rotate-180 shrink-0 size-3' /> : null}
+        </summary>
+        {merged ? (
+          <div
+            ref={previewing ? scrollerRef : undefined}
+            className={
+              previewing
+                ? '[overflow-wrap:anywhere] leading-relaxed text-[12px] pl-[18px] break-words whitespace-pre-wrap overflow-hidden max-h-[3lh] mt-1'
+                : '[overflow-wrap:anywhere] leading-relaxed text-[12px] py-2 px-2.5 bg-surface-2 border-line border rounded-md break-words whitespace-pre-wrap overflow-y-auto max-h-56 mt-1 scroll-thin'
+            }
+          >
+            {merged}
+          </div>
+        ) : null}
+      </details>
+    </div>
+  );
 }

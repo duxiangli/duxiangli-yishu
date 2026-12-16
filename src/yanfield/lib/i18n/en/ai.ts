@@ -301,7 +301,7 @@ export const ai: Record<string, TranslateValue> = {
   "已复制": "Copied",
   "已复制到剪贴板": "Copied to clipboard",
   "已复制调试信息": "Debug info copied",
-  "已接上 DeepSeek Harness，但还没选择模型。去设置里拉取或填写模型 ID。": "DeepSeek Harness is linked, but no model chosen. Fetch the list or type a model ID in Settings.",
+  "已接上宿主托管模型服务，但还没选择模型。去设置里拉取或填写模型 ID。": "A host-managed model service is connected, but no model is chosen yet. Fetch the list or enter a model ID in Settings.",
   "已截断": "Truncated",
   "已清除文风": "Style cleared",
   "已删除": "Deleted",
