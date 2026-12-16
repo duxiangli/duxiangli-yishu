@@ -1,9 +1,10 @@
-/** 落地页共享文案常量：外链统一在此维护，方便后续替换为真实仓库地址。 */
+/** 落地页共享链接与版本常量：外链集中在此维护。 */
 import { version } from "@/package.json";
 
-export const GITHUB_URL = "https://github.com/duxiangli/duxiangli-yishu";
-export const DOCS_URL = `${GITHUB_URL}#readme`;
-export const ISSUES_URL = `${GITHUB_URL}/issues`;
+const REPO = "https://github.com/duxiangli/duxiangli-yishu";
+export const GITHUB_URL = REPO;
+export const DOCS_URL = `${REPO}#readme`;
+export const ISSUES_URL = `${REPO}/issues`;
 export const VERSION = `v${version}`;
 
 export const NAV_LINKS = [

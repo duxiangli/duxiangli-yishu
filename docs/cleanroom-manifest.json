@@ -60,22 +60,30 @@
     {
       "path": "client/app.css",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "client/app.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "client/shims/link.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "client/shims/navigation.ts",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "docs/ai-and-cost.md",
@@ -130,7 +138,9 @@
     {
       "path": "icon.svg",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "package-lock.json",
@@ -145,22 +155,30 @@
     {
       "path": "scripts/agent-live.mjs",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "scripts/build.mjs",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "scripts/check-i18n.mjs",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "scripts/check.mjs",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "src/http.ts",
@@ -647,7 +665,9 @@
     {
       "path": "src/yanfield/app/globals.css",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "src/yanfield/app/library/page.tsx",
@@ -842,7 +862,9 @@
     {
       "path": "src/yanfield/components/brand/InkstoneMark.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "src/yanfield/components/cards/CardEditorDocument.tsx",
@@ -882,22 +904,30 @@
     {
       "path": "src/yanfield/components/diff/DiffBlockView.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "src/yanfield/components/diff/DiffReview.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "src/yanfield/components/diff/InlineDiffText.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "src/yanfield/components/diff/index.ts",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "src/yanfield/components/editor/AgentReview.tsx",
@@ -1027,12 +1057,16 @@
     {
       "path": "src/yanfield/components/landing/constants.ts",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "src/yanfield/components/layout/AppShell.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "src/yanfield/components/library/CoverPicker.tsx",
@@ -1207,12 +1241,16 @@
     {
       "path": "src/yanfield/components/ui/LinkPendingIcon.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "src/yanfield/components/ui/kit.tsx",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     },
     {
       "path": "src/yanfield/lib/ai/agent-display.ts",
@@ -1998,7 +2036,9 @@
     {
       "path": "src/yanfield/package.json",
       "phase": "CR-5",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr5a-contracts.test.mjs",
+      "replacedAt": "2026-12-16T04:12:35.896Z"
     }
   ]
 }

@@ -6,10 +6,11 @@ import { LoaderCircle } from "lucide-react";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/ui/cn";
 
-/** 放在 <Link> 内部：导航进行中时把图标换成转圈。 */
+const SPIN = "animate-spin";
+
+/** 放在 <Link> 内部使用：路由切换进行中时用转圈替代原图标。 */
 export function LinkPendingIcon({ children, className }: { children: React.ReactNode; className?: string }) {
-  const tr = useT();
   const { pending } = useLinkStatus();
-  if (!pending) return <>{children}</>;
-  return <LoaderCircle className={cn("animate-spin", className)} aria-label={tr("正在打开")} />;
+  const tr = useT();
+  return pending ? <LoaderCircle aria-label={tr("正在打开")} className={cn(SPIN, className)} /> : <>{children}</>;
 }
