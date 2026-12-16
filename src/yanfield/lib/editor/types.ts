@@ -1,104 +1,91 @@
 import type { Chapter, ChapterStatus, Novel, Volume } from "@/lib/types";
 
-/** 带章节列表的卷（对应 GET /api/novels/[id]/tree 的 volumes 字段） */
-export interface TreeVolume extends Volume {
-  chapters: Chapter[];
-}
+/** 目录树中的卷节点。 */
+export type TreeVolume = Volume & { chapters: Chapter[] };
 
-/** 编辑器目录树数据：卷 → 章 + 未分卷章节 */
-export interface NovelTree {
-  novel: Novel;
-  volumes: TreeVolume[];
-  looseChapters: Chapter[];
-}
+/** 编辑器左栏的目录数据。 */
+export type NovelTree = { looseChapters: Chapter[]; volumes: TreeVolume[]; novel: Novel };
 
-/** 左栏标签页 */
-export type EditorTab = "toc" | "outline" | "archives";
+/** 左栏可切换的标签页。 */
+export type EditorTab =
+  | "toc"
+  | "outline"
+  | "archives";
 
-/**
- * 保存状态机：
- * - idle  当前没有改动（或刚切章）
- * - dirty 有改动、等待自动保存
- * - saving 正在请求 PATCH
- * - saved 最近一次保存成功
- * - error 保存失败，改动仍在本地
- */
-export type SaveState = "idle" | "dirty" | "saving" | "saved" | "error";
+/** 章节保存状态：空闲 / 待保存 / 保存中 / 已保存 / 失败。 */
+export type SaveState =
+  | "idle"
+  | "dirty"
+  | "saving"
+  | "saved"
+  | "error";
 
-/** 当前选区信息（同时广播给 AI 面板） */
-export interface SelectionInfo {
-  text: string;
-  from: number;
-  to: number;
-  empty: boolean;
-}
+/** 编辑器当前选区摘要，同时用于向 AI 面板广播。 */
+export type SelectionInfo = { text: string; from: number; to: number; empty: boolean };
 
-/** PATCH /api/chapters/[id] 允许携带的字段 */
-export interface ChapterPatch {
-  title?: string;
-  content?: string;
-  summary?: string;
-  status?: ChapterStatus;
-  wordCount?: number;
-  notes?: string;
-}
+/** 更新章节时的正文内容字段。 */
+type ChapterContentFields = { title?: string; content?: string; summary?: string };
 
-/** 章节移动目标（上下移、跨卷移动共用） */
-export interface MoveTarget {
-  volumeId: string | null;
-  orderIndex: number;
-}
+/** 更新章节时的状态与元信息字段。 */
+type ChapterMetaFields = { status?: ChapterStatus; wordCount?: number; notes?: string };
 
-/**
- * 目录操作集：由 useNovelTree 提供并注入给左栏组件。
- * 返回 boolean 表示是否成功（失败已在 hook 内 toast 过），便于调用方决定是否关弹窗。
- */
+/** 章节 PATCH 可提交的可选字段。 */
+export type ChapterPatch = ChapterContentFields & ChapterMetaFields;
+
+/** 章节移动的落点。 */
+export type MoveTarget = { volumeId: string | null; orderIndex: number };
+
+/** 目录操作集合，由 useNovelTree 注入。每个写操作返回是否成功。 */
 export interface TreeActions {
-  createVolume: (title: string) => Promise<boolean>;
-  renameVolume: (volumeId: string, title: string) => Promise<boolean>;
-  deleteVolume: (volumeId: string) => Promise<boolean>;
-  moveVolume: (volumeId: string, orderIndex: number) => Promise<boolean>;
-  createChapter: (input: { volumeId: string | null; title: string }) => Promise<string | null>;
-  renameChapter: (chapterId: string, title: string) => Promise<boolean>;
-  deleteChapter: (chapterId: string) => Promise<boolean>;
-  moveChapter: (chapterId: string, target: MoveTarget) => Promise<boolean>;
-  /** 本地乐观更新某个章节（保存成功后同步 tree，避免整树重新拉取） */
-  patchChapterLocal: (chapterId: string, patch: Partial<Chapter>) => void;
-  refresh: () => Promise<void>;
+  createVolume(title: string): Promise<boolean>;
+  renameVolume(volumeId: string, title: string): Promise<boolean>;
+  deleteVolume(volumeId: string): Promise<boolean>;
+  moveVolume(volumeId: string, orderIndex: number): Promise<boolean>;
+  createChapter(input: { volumeId: string | null; title: string }): Promise<string | null>;
+  renameChapter(chapterId: string, title: string): Promise<boolean>;
+  deleteChapter(chapterId: string): Promise<boolean>;
+  moveChapter(chapterId: string, target: MoveTarget): Promise<boolean>;
+  /** 本地乐观更新单个章节，避免整树重拉 */
+  patchChapterLocal(chapterId: string, patch: Partial<Chapter>): void;
+  refresh(): Promise<void>;
 }
 
-/** 树内全部章节（按卷序 + 卷内序展平） */
+/** 展平目录树内的全部章节（卷序 + 卷内序，未分卷章节最后）。 */
 export function flattenChapters(tree: NovelTree | null): Chapter[] {
-  if (!tree) return [];
-  const result: Chapter[] = [];
-  for (const volume of tree.volumes) result.push(...volume.chapters);
-  result.push(...tree.looseChapters);
-  return result;
+  if (tree === null) return [];
+  const collected: Chapter[] = [];
+  tree.volumes.forEach((volume) => {
+    volume.chapters.forEach((chapter) => collected.push(chapter));
+  });
+  return collected.concat(tree.looseChapters);
 }
 
-/** 在树里找章节 */
+/** 按 id 查找章节：先查各卷，再查未分卷。 */
 export function findChapter(tree: NovelTree | null, chapterId: string | null): Chapter | null {
-  if (!tree || !chapterId) return null;
-  for (const volume of tree.volumes) {
-    const found = volume.chapters.find((chapter) => chapter.id === chapterId);
-    if (found) return found;
-  }
-  return tree.looseChapters.find((chapter) => chapter.id === chapterId) ?? null;
-}
-
-/** 章节所属卷（未分卷返回 null） */
-export function findVolumeOfChapter(
-  tree: NovelTree | null,
-  chapterId: string | null,
-): TreeVolume | null {
-  if (!tree || !chapterId) return null;
-  for (const volume of tree.volumes) {
-    if (volume.chapters.some((chapter) => chapter.id === chapterId)) return volume;
+  if (tree === null || chapterId === null) return null;
+  const groups: Chapter[][] = tree.volumes.map((volume) => volume.chapters);
+  groups.push(tree.looseChapters);
+  for (const group of groups) {
+    const match = group.find((chapter) => chapter.id === chapterId);
+    if (match !== undefined) return match;
   }
   return null;
 }
 
-/** 卷/未分卷分组的总字数 */
+/** 返回章节所在的卷；未分卷章节返回 null。 */
+export function findVolumeOfChapter(
+  tree: NovelTree | null,
+  chapterId: string | null,
+): TreeVolume | null {
+  if (tree === null || chapterId === null) return null;
+  return tree.volumes.find((volume) =>
+    volume.chapters.some((chapter) => chapter.id === chapterId),
+  ) ?? null;
+}
+
+/** 计算一卷（含未分卷分组）的总字数。 */
 export function volumeWordCount(volume: TreeVolume): number {
-  return volume.chapters.reduce((sum, chapter) => sum + (chapter.wordCount || 0), 0);
+  let sum = 0;
+  for (const chapter of volume.chapters) sum += chapter.wordCount || 0;
+  return sum;
 }

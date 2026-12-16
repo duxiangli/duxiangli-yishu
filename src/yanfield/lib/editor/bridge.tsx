@@ -1,57 +1,58 @@
 "use client";
 
 /**
- * 编辑器桥：让 AI 面板 / 工具栏在不直接依赖 Tiptap 实例的情况下操作正文。
- * 编辑器组件里创建 bridge 并注入 Provider；其余面板用 useEditorBridge()。
+ * 编辑器桥：把正文操作能力抽象为 EditorBridge，供 AI 面板与工具栏复用，
+ * 无需直接持有 Tiptap 实例。编辑器组件通过 Provider 注入，其余面板用 useEditorBridge 获取。
  */
 import * as React from "react";
+import type { Chapter } from "@/lib/types";
+import type { SelectionReference } from "./selection-reference";
+
+type SelectionRange = Pick<SelectionReference, "from" | "to" | "startLine" | "endLine">;
 
 export interface EditorBridge {
-  getHtml(): string;
+  /* ---- 读取 ---- */
+  getHtml(): string; getSelectionText(): string;
+  getSelectionRange?(): SelectionRange | undefined;
+  /* ---- 写入 ---- */
+  insertText(text: string): void; insertInlineText?(text: string): boolean;
+  replaceSelection(text: string): void; appendText(text: string): void;
+  insertHtml?(html: string): void; setHtml?(html: string): void;
+  /* ---- 生命周期与状态同步 ---- */
+  focus(): void;
   getChapterId?(): string | null;
   flush?(): Promise<void>;
-  syncSaved?(chapter: import("@/lib/types").Chapter): void;
+  syncSaved?(chapter: Chapter): void;
   setReadOnly?(locked: boolean): void;
-  getSelectionText(): string;
-  getSelectionRange?(): Pick<import("./selection-reference").SelectionReference, "from" | "to" | "startLine" | "endLine"> | undefined;
-  /** 在光标处插入（续写用） */
-  insertText(text: string): void;
-  /** 在光标末尾安全插入纯文本（若当前有选区先折叠到选区末尾，绝不覆盖选区也不拆段） */
-  insertInlineText?(text: string): boolean;
-  replaceSelection(text: string): void;
-  appendText(text: string): void;
-  focus(): void;
-  /** 以 HTML 形式在光标处插入（拆成多段时用） */
-  insertHtml?(html: string): void;
-  /** 替换整章正文（应用 AI 全文改写时用；调用方需自行确认） */
-  setHtml?(html: string): void;
 }
 
-const EditorBridgeContext = React.createContext<EditorBridge | null>(null);
+const BridgeContext = React.createContext<EditorBridge | null>(null);
 
-export function EditorBridgeProvider({ children, value }: { children: React.ReactNode; value: EditorBridge | null }) {
-  return <EditorBridgeContext.Provider value={value}>{children}</EditorBridgeContext.Provider>;
+interface EditorBridgeProviderProps {
+  children: React.ReactNode;
+  value: EditorBridge | null;
+}
+
+export function EditorBridgeProvider({ children, value }: EditorBridgeProviderProps) {
+  return <BridgeContext.Provider value={value}>{children}</BridgeContext.Provider>;
 }
 
 export function useEditorBridge(): EditorBridge | null {
-  return React.useContext(EditorBridgeContext);
+  return React.useContext<EditorBridge | null>(BridgeContext);
 }
 
-/** 把纯文本或简单 markdown 段落转成 Tiptap 可插入的 HTML 片段 */
+function encodeParagraph(raw: string): string {
+  const escaped = raw.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const bolded = escaped.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  return bolded.replace(/\n/g, "<br>");
+}
+
+/** 把纯文本或轻量 markdown 转为可插入编辑器的段落 HTML。 */
 export function textToInsertHtml(text: string): string {
   const normalized = (text ?? "").replace(/\r\n/g, "\n").trim();
-  if (!normalized) return "";
-  if (/^\s*</.test(normalized)) return normalized;
-  return normalized
-    .split(/\n{2,}/)
-    .map((paragraph) => {
-      const escaped = paragraph
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-        .replace(/\n/g, "<br>");
-      return `<p>${escaped}</p>`;
-    })
-    .join("");
+  if (normalized === "") return "";
+  if (normalized.charAt(0) === "<") return normalized;
+  return normalized.split(/\n{2,}/).reduce((html, paragraph) => {
+    return html + "<p>" + encodeParagraph(paragraph) + "</p>";
+  }, "");
 }

@@ -1,22 +1,31 @@
-/** 多个保存请求共享同一队列，直到保存期间新增的修改也写入完成。 */
-export function createSaveQueue(hasPending: () => boolean, saveNext: () => Promise<void>): () => Promise<void> {
-  let inFlight: Promise<void> | null = null;
+/**
+ * 多个保存调用共享同一个串行队列：一次排干期间只要还有待保存改动
+ * （包括保存过程中新产生的改动），就继续写，直到全部落库或抛出错误。
+ */
+export function createSaveQueue(
+  hasPending: () => boolean,
+  saveNext: () => Promise<void>,
+): () => Promise<void> {
+  let running: Promise<void> | null = null;
+
+  const drain = async (): Promise<void> => {
+    while (hasPending()) await saveNext();
+  };
 
   return async () => {
-    while (inFlight || hasPending()) {
-      if (inFlight) {
-        await inFlight;
+    let completed = false;
+    while (!completed) {
+      if (running) {
+        await running;
         continue;
       }
-
-      const operation = (async () => {
-        while (hasPending()) await saveNext();
-      })();
-      inFlight = operation;
+      const current = drain();
+      running = current;
       try {
-        await operation;
+        await current;
+        completed = true;
       } finally {
-        if (inFlight === operation) inFlight = null;
+        if (running === current) running = null;
       }
     }
   };

@@ -2,54 +2,72 @@ import type { ChapterDraft } from "./useChapterDraft";
 
 type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
-const KEY_PREFIX = "yanfield:editor:recovery:";
+const RECOVERY_PREFIX = "yanfield:editor:recovery:";
+const ALLOWED_STATUS: unknown[] = ["draft", "revising", "done"];
 
-function isChapterDraft(value: unknown, chapterId: string): value is ChapterDraft {
-  if (!value || typeof value !== "object") return false;
-  const draft = value as Record<string, unknown>;
-  return draft.chapterId === chapterId
-    && (draft.expectedUpdatedAt == null || typeof draft.expectedUpdatedAt === "string")
-    && typeof draft.title === "string"
-    && typeof draft.content === "string"
-    && typeof draft.summary === "string"
-    && (draft.status === "draft" || draft.status === "revising" || draft.status === "done")
-    && typeof draft.wordCount === "number"
-    && Number.isFinite(draft.wordCount);
+function invalidDraftFormat(): never {
+  throw new Error("临时草稿格式无效");
 }
 
+function looksLikeDraft(value: unknown, chapterId: string): value is ChapterDraft {
+  if (typeof value !== "object" || value === null) return false;
+  const row = value as Partial<Record<keyof ChapterDraft, unknown>>;
+  if (row.chapterId !== chapterId) return false;
+  if (row.expectedUpdatedAt !== undefined && row.expectedUpdatedAt !== null && typeof row.expectedUpdatedAt !== "string") {
+    return false;
+  }
+  if (typeof row.title !== "string" || typeof row.content !== "string" || typeof row.summary !== "string") {
+    return false;
+  }
+  if (!ALLOWED_STATUS.includes(row.status)) return false;
+  return typeof row.wordCount === "number" && Number.isFinite(row.wordCount);
+}
+
+/** 比较两份草稿的用户可见内容是否一致（不含版本戳）。 */
 export function sameChapterDraft(left: ChapterDraft, right: ChapterDraft): boolean {
-  return left.chapterId === right.chapterId
-    && left.title === right.title
-    && left.content === right.content
-    && left.summary === right.summary
-    && left.status === right.status
-    && left.wordCount === right.wordCount;
+  const checks: boolean[] = [
+    left.chapterId === right.chapterId,
+    left.title === right.title,
+    left.content === right.content,
+    left.summary === right.summary,
+    left.status === right.status,
+    left.wordCount === right.wordCount,
+  ];
+  return checks.every(Boolean);
 }
 
+/** 读取章节的浏览器临时草稿；不存在返回 null，损坏或结构非法则抛错。 */
 export function readRecoveryDraft(storage: DraftStorage, chapterId: string): ChapterDraft | null {
-  const raw = storage.getItem(KEY_PREFIX + chapterId);
-  if (raw === null) return null;
-  const value: unknown = JSON.parse(raw);
-  if (!value || typeof value !== "object" || !("version" in value) || value.version !== 1
-      || !("draft" in value) || !isChapterDraft(value.draft, chapterId)) {
-    throw new Error("临时草稿格式无效");
-  }
-  return value.draft;
+  const serialized = storage.getItem(RECOVERY_PREFIX + chapterId);
+  if (serialized === null) return null;
+  const parsed: unknown = JSON.parse(serialized);
+  if (typeof parsed !== "object" || parsed === null) invalidDraftFormat();
+  const envelope = parsed as { version?: unknown; draft?: unknown };
+  if (envelope.version !== 1) invalidDraftFormat();
+  if (!looksLikeDraft(envelope.draft, chapterId)) invalidDraftFormat();
+  return envelope.draft;
 }
 
+/** 写入章节的浏览器临时草稿（带版本信封）。 */
 export function writeRecoveryDraft(storage: DraftStorage, draft: ChapterDraft): void {
-  storage.setItem(KEY_PREFIX + draft.chapterId, JSON.stringify({ version: 1, draft }));
+  const envelope = { version: 1, draft };
+  storage.setItem(RECOVERY_PREFIX + draft.chapterId, JSON.stringify(envelope));
 }
 
+/** 仅当存储中的草稿与给定草稿内容一致时才移除。 */
 export function removeMatchingRecoveryDraft(storage: DraftStorage, draft: ChapterDraft): void {
-  const saved = readRecoveryDraft(storage, draft.chapterId);
-  if (saved && sameChapterDraft(saved, draft)) storage.removeItem(KEY_PREFIX + draft.chapterId);
+  const stored = readRecoveryDraft(storage, draft.chapterId);
+  if (stored !== null && sameChapterDraft(stored, draft)) {
+    storage.removeItem(RECOVERY_PREFIX + draft.chapterId);
+  }
 }
 
-/** A whole-workspace restore invalidates every browser recovery draft. */
+/** 整库恢复后清除所有浏览器临时草稿。 */
 export function clearRecoveryDrafts(storage: Pick<Storage, "length" | "key" | "removeItem">): void {
-  for (let index = storage.length - 1; index >= 0; index -= 1) {
+  const doomedKeys: string[] = [];
+  for (let index = 0; index < storage.length; index += 1) {
     const key = storage.key(index);
-    if (key?.startsWith(KEY_PREFIX)) storage.removeItem(key);
+    if (typeof key === "string" && key.startsWith(RECOVERY_PREFIX)) doomedKeys.push(key);
   }
+  doomedKeys.forEach((key) => storage.removeItem(key));
 }

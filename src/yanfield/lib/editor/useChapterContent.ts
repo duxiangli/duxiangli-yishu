@@ -1,35 +1,56 @@
 "use client";
 
 import * as React from "react";
-import { apiGet } from "@/lib/client/api";
+import * as api from "@/lib/client/api";
 import type { Chapter } from "@/lib/types";
 
-/** One body at a time; request identity also guards rapid A → B → A switches. */
+interface ContentRequest {
+  chapterId: string | null;
+  revision: number;
+}
+
+interface ContentSnapshot {
+  request: ContentRequest;
+  data?: Chapter;
+  error?: string;
+}
+
+/**
+ * 同一时刻只取一章正文；请求身份同时防范快速 A → B → A 切换时旧响应串台。
+ */
 export function useChapterContent(chapterId: string | null, initialChapter: Chapter | null = null) {
-  const [revision, retry] = React.useReducer((n: number) => n + 1, 0);
-  const request = React.useMemo(() => ({ chapterId, revision }), [chapterId, revision]);
-  const [result, setResult] = React.useState<{ request: typeof request; data?: Chapter; error?: string } | null>(null);
-  const seededInitialChapterIdRef = React.useRef<string | null>(null);
-  const seededRequestRef = React.useRef<typeof request | null>(null);
+  const [revision, refresh] = React.useReducer((attempt: number) => attempt + 1, 0);
+  const request = React.useMemo<ContentRequest>(() => ({ chapterId, revision }), [chapterId, revision]);
+  const [snapshot, setSnapshot] = React.useState<ContentSnapshot | null>(null);
+  const seededRequest = React.useRef<ContentRequest | null>(null);
+  const seededChapter = React.useRef<string | null>(null);
+
   React.useEffect(() => {
-    if (!request.chapterId) return;
-    if (initialChapter?.id === request.chapterId) {
-      if (seededRequestRef.current === request) return;
-      if (seededInitialChapterIdRef.current !== initialChapter.id) {
-        seededInitialChapterIdRef.current = initialChapter.id;
-        seededRequestRef.current = request;
-        setResult({ request, data: initialChapter });
+    const activeId = request.chapterId;
+    if (activeId === null) return;
+    if (initialChapter !== null && initialChapter.id === activeId) {
+      if (seededRequest.current === request) return;
+      if (seededChapter.current !== initialChapter.id) {
+        seededRequest.current = request;
+        seededChapter.current = initialChapter.id;
+        setSnapshot({ request, data: initialChapter });
         return;
       }
     }
-    const controller = new AbortController();
-    void apiGet<Chapter>(`/api/chapters/${request.chapterId}`, { signal: controller.signal }).then(data => {
-      if (!controller.signal.aborted) setResult({ request, data });
-    }).catch(error => {
-      if (!controller.signal.aborted) setResult({ request, error: error instanceof Error ? error.message : "正文加载失败" });
-    });
-    return () => controller.abort();
+    const cancellation = new AbortController();
+    const signal = cancellation.signal;
+    api.apiGet<Chapter>(`/api/chapters/${activeId}`, { signal })
+      .then((data) => {
+        if (!signal.aborted) setSnapshot({ request, data });
+      })
+      .catch((cause: unknown) => {
+        if (signal.aborted) return;
+        const message = cause instanceof Error ? cause.message : "正文加载失败";
+        setSnapshot({ request, error: message });
+      });
+    return () => cancellation.abort();
   }, [request, initialChapter]);
-  const current = result?.request === request ? result : null;
-  return { data: current?.data, error: current?.error, refresh: retry };
+
+  const visible = snapshot !== null && snapshot.request === request ? snapshot : null;
+  return { data: visible?.data, error: visible?.error, refresh };
 }

@@ -1,16 +1,14 @@
 /**
- * 接口返回形状兼容层。
- * 契约允许成功响应是「对象本身」或「{ items: [...] }」，这里统一成数组 / 单对象，
- * 既避免写 any，也让 UI 在接口返回形状略有差异时不至于崩溃。
+ * 接口响应形状兼容层。
+ * 成功响应可能是数组本身、`{ items: [...] }` 包装或单个对象，
+ * 这里统一成数组 / 单对象，避免 UI 因返回形态差异而崩溃。
  */
 
 export function toItems<T>(data: unknown): T[] {
   if (Array.isArray(data)) return data as T[];
-  if (data !== null && typeof data === "object" && "items" in data) {
-    const items = (data as { items: unknown }).items;
-    if (Array.isArray(items)) return items as T[];
-  }
-  return [];
+  if (typeof data !== "object" || data === null) return [];
+  const wrapped = (data as { items?: unknown }).items;
+  return Array.isArray(wrapped) ? (wrapped as T[]) : [];
 }
 
 export function toOne<T>(data: unknown): T | null {

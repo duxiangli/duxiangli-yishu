@@ -1650,112 +1650,156 @@
     {
       "path": "src/yanfield/lib/diff/blocks.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/agent-review.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/bridge.tsx",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/codex-order.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/draft-recovery.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/events.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/find-highlight.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/find.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/hand-off.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/inactive-selection.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/navigation.tsx",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/normalize.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/reorder.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/save-queue.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/selection-reference.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/settings.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/types.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/useChapterContent.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/useChapterDraft.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/useEditorBridgeValue.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/useNovelTree.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/editor/world-tree.ts",
       "phase": "CR-4",
-      "status": "pending"
+      "status": "replaced",
+      "contractTest": "scripts/cr4a-contracts.test.mjs",
+      "replacedAt": "2026-12-15T16:34:17.950Z"
     },
     {
       "path": "src/yanfield/lib/i18n/core.ts",

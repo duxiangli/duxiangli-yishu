@@ -1,60 +1,53 @@
 "use client";
 
 import * as React from "react";
-import { ApiError } from "@/lib/client/api";
+import * as api from "@/lib/client/api";
 import type { Chapter, ChapterStatus } from "@/lib/types";
-import { readRecoveryDraft, removeMatchingRecoveryDraft, sameChapterDraft, writeRecoveryDraft } from "./draft-recovery";
+import * as recovery from "./draft-recovery";
 import { createSaveQueue } from "./save-queue";
 import type { ChapterPatch, SaveState } from "./types";
 
-/** 当前章节的本地草稿（编辑器的唯一事实来源） */
+/** 当前章节的本地草稿，是编辑器的唯一事实来源。 */
 export interface ChapterDraft {
-  chapterId: string;
-  expectedUpdatedAt?: string | null;
-  title: string;
-  content: string;
-  summary: string;
-  status: ChapterStatus;
   wordCount: number;
+  status: ChapterStatus;
+  summary: string;
+  content: string;
+  title: string;
+  expectedUpdatedAt?: string | null;
+  chapterId: string;
 }
 
-function toDraft(chapter: Chapter): ChapterDraft {
-  return {
-    chapterId: chapter.id,
-    expectedUpdatedAt: chapter.updatedAt,
-    title: chapter.title,
-    content: chapter.content,
-    summary: chapter.summary,
-    status: chapter.status,
-    wordCount: chapter.wordCount,
-  };
-}
-
-interface UseChapterDraftOptions {
-  /** 当前选中章节；null 表示没有打开任何章节 */
+interface ChapterDraftHookOptions {
+  /** 当前打开章节；null 表示未打开任何章节 */
   chapter: Chapter | null;
-  /** 停止输入后多久自动保存（取 AppSettings.autoSaveDelayMs，默认 1200） */
-  delayMs?: number;
-  /** 是否自动保存（AppSettings.autoSave） */
-  autoSave?: boolean;
-  /** 真正落库的 PATCH，由调用方接 /api/chapters/[id] */
-  onPersist: (chapterId: string, patch: ChapterPatch, expectedUpdatedAt: string | null, baseline: ChapterDraft | null) => Promise<Chapter>;
-  /** 保存失败提示 */
-  onError?: (message: string) => void;
   /** 浏览器临时草稿不可用时的提示 */
   onRecoveryError?: (message: string) => void;
+  /** 保存失败提示 */
+  onError?: (message: string) => void;
+  /** 实际落库的 PATCH 请求 */
+  onPersist(
+    chapterId: string,
+    patch: ChapterPatch,
+    expectedUpdatedAt: string | null,
+    baseline: ChapterDraft | null,
+  ): Promise<Chapter>;
+  /** 是否启用自动保存 */
+  autoSave?: boolean;
+  /** 停止输入后延迟多久自动保存（毫秒，默认 1200） */
+  delayMs?: number;
 }
 
 export interface ChapterDraftApi {
+  recoveryDraft: ChapterDraft | null;
+  hasConflict: boolean;
   draft: ChapterDraft | null;
   saveState: SaveState;
   lastSavedAt: string | null;
-  /** 是否存在尚未落库的改动（用于离开页面提示） */
+  /** 是否存在尚未落库的改动（离开页面提示用） */
   hasUnsaved: boolean;
   hasUnsavedNow: () => boolean;
   getSavedRevision: (chapterId: string) => string | null;
-  recoveryDraft: ChapterDraft | null;
-  hasConflict: boolean;
   restoreRecovery: () => void;
   discardRecovery: (chapterId: string) => void;
   setTitle: (title: string) => void;
@@ -63,287 +56,342 @@ export interface ChapterDraftApi {
   setStatus: (status: ChapterStatus) => void;
   /** 立即保存（Ctrl/Cmd+S、切章前、离开页面时） */
   flush: () => Promise<void>;
-  /** 取消待执行的自动保存（卸载时用） */
+  /** 取消待执行的自动保存 */
   cancel: () => void;
   adoptSaved: (chapter: Chapter) => void;
 }
 
+const RECOVERY_COPY = {
+  stashFailed: "无法保存浏览器临时草稿，请留在写作台并复制正文后重试保存。",
+  cleanupFailed: "章节已保存，但无法清理浏览器临时草稿。",
+  restoreBlocked: "请先恢复或丢弃当前章节的临时草稿。",
+  readFailed: "无法读取浏览器临时草稿，请确认浏览器存储可用。",
+  discardFailed: "无法移除浏览器临时草稿，请检查浏览器存储后重试。",
+} as const;
+
+function snapshotOf(chapter: Chapter): ChapterDraft {
+  return {
+    wordCount: chapter.wordCount,
+    status: chapter.status,
+    summary: chapter.summary,
+    content: chapter.content,
+    title: chapter.title,
+    expectedUpdatedAt: chapter.updatedAt,
+    chapterId: chapter.id,
+  };
+}
+
+function payloadOf(draft: ChapterDraft): ChapterPatch {
+  return {
+    status: draft.status,
+    wordCount: draft.wordCount,
+    summary: draft.summary,
+    content: draft.content,
+    title: draft.title,
+  };
+}
+
+function holdsChapter(slot: ChapterDraft | null, chapterId: string): boolean {
+  return slot !== null && slot.chapterId === chapterId;
+}
+
+function runStorage(
+  task: (store: Storage) => void,
+  onProblem: (message: string, cause: unknown) => void,
+  message: string,
+): void {
+  try {
+    task(window.sessionStorage);
+  } catch (cause) {
+    onProblem(message, cause);
+  }
+}
+
 /**
- * 章节草稿与自动保存。
- * - 停输入 delayMs 后自动 PATCH；
- * - 保存期间继续输入不会丢：pending 标记保留，保存成功后再排一次；
- * - 切章时由调用方先 flush，本 hook 也会在 chapterId 变化时清空状态。
+ * 章节草稿与自动保存：
+ * - 输入停止 delayMs 后自动 PATCH；
+ * - 保存过程中继续输入不会丢，待保存标记会在成功后触发下一轮；
+ * - 切章 / 卸载时冲刷未保存内容，必要时把草稿暂存到浏览器存储并在下次打开时恢复。
  */
-export function useChapterDraft({
-  chapter,
-  delayMs = 1200,
-  autoSave = true,
-  onPersist,
-  onError,
-  onRecoveryError,
-}: UseChapterDraftOptions): ChapterDraftApi {
-  const [draft, setDraft] = React.useState<ChapterDraft | null>(null);
+export function useChapterDraft(options: ChapterDraftHookOptions): ChapterDraftApi {
+  const {
+    chapter,
+    onRecoveryError,
+    onError,
+    onPersist,
+    autoSave = true,
+    delayMs = 1200,
+  } = options;
+
   const [saveState, setSaveState] = React.useState<SaveState>("idle");
   const [lastSavedAt, setLastSavedAt] = React.useState<string | null>(null);
-  const [hasUnsaved, setHasUnsaved] = React.useState(false);
   const [recoveryDraft, setRecoveryDraft] = React.useState<ChapterDraft | null>(null);
-
   const [hasConflict, setHasConflict] = React.useState(false);
-  const conflictRef = React.useRef<ApiError | null>(null);
-  const draftRef = React.useRef<ChapterDraft | null>(null);
-  const baselineRef = React.useRef<ChapterDraft | null>(null);
-  const pendingRef = React.useRef(false);
-  const unsavedRef = React.useRef(false);
-  const recoveryRef = React.useRef<ChapterDraft | null>(null);
-  const timerRef = React.useRef<number | null>(null);
-  const chapterRef = React.useRef<Chapter | null>(chapter);
+  const [unsavedFlag, setUnsavedFlag] = React.useState(false);
+  const [draft, setDraft] = React.useState<ChapterDraft | null>(null);
 
-  const onPersistRef = React.useRef(onPersist);
-  const onErrorRef = React.useRef(onError);
-  const onRecoveryErrorRef = React.useRef(onRecoveryError);
+  const liveDraft = React.useRef<ChapterDraft | null>(null);
+  const savedBase = React.useRef<ChapterDraft | null>(null);
+  const pendingWrite = React.useRef(false);
+  const dirtyLocal = React.useRef(false);
+  const stashedRecovery = React.useRef<ChapterDraft | null>(null);
+  const conflictError = React.useRef<api.ApiError | null>(null);
+  const timerId = React.useRef<number | null>(null);
+  const latestChapter = React.useRef<Chapter | null>(chapter);
+
+  const persistById = React.useRef(onPersist);
+  const failureSink = React.useRef(onError);
+  const recoveryFailureSink = React.useRef(onRecoveryError);
   React.useEffect(() => {
-    onPersistRef.current = onPersist;
-    onErrorRef.current = onError;
-    onRecoveryErrorRef.current = onRecoveryError;
-    chapterRef.current = chapter;
+    persistById.current = onPersist;
+    failureSink.current = onError;
+    recoveryFailureSink.current = onRecoveryError;
+    latestChapter.current = chapter;
   });
 
-  const reportRecoveryError = React.useCallback((message: string, error: unknown) => {
-    console.error("[yanfield] 临时草稿:", error);
-    onRecoveryErrorRef.current?.(message);
+  const onRecoveryProblem = React.useCallback((message: string, cause: unknown): void => {
+    console.error("[yanfield] 临时草稿:", cause);
+    recoveryFailureSink.current?.(message);
   }, []);
 
-  const setRecovery = React.useCallback((value: ChapterDraft | null) => {
-    recoveryRef.current = value;
+  const storeRecovery = React.useCallback((value: ChapterDraft | null): void => {
+    stashedRecovery.current = value;
     setRecoveryDraft(value);
   }, []);
 
-  const getSavedRevision = React.useCallback((chapterId: string) => {
-    const baseline = baselineRef.current;
-    return baseline?.chapterId === chapterId ? baseline.expectedUpdatedAt ?? null : null;
+  const savedRevisionOf = React.useCallback((chapterId: string): string | null => {
+    const base = savedBase.current;
+    if (base === null || base.chapterId !== chapterId) return null;
+    return base.expectedUpdatedAt ?? null;
   }, []);
 
-  const hasUnsavedNow = React.useCallback(() =>
-    unsavedRef.current || recoveryRef.current !== null, []);
-
-  const stashUnsaved = React.useCallback(() => {
-    const current = draftRef.current;
-    if (!current || !unsavedRef.current) return;
-    try {
-      writeRecoveryDraft(window.sessionStorage, current);
-    } catch (error) {
-      reportRecoveryError("无法保存浏览器临时草稿，请留在写作台并复制正文后重试保存。", error);
-    }
-  }, [reportRecoveryError]);
-
-  const clearTimer = React.useCallback((): void => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-  }, []);
-
-  const saveNext = React.useCallback(async (): Promise<void> => {
-    const current = draftRef.current;
-    if (!current) return;
-    pendingRef.current = false;
-    setSaveState("saving");
-    try {
-      const saved = await onPersistRef.current(current.chapterId, {
-        title: current.title, content: current.content, summary: current.summary,
-        status: current.status, wordCount: current.wordCount,
-      }, current.expectedUpdatedAt ?? null, baselineRef.current);
-      try {
-        removeMatchingRecoveryDraft(window.sessionStorage, current);
-      } catch (error) {
-        reportRecoveryError("章节已保存，但无法清理浏览器临时草稿。", error);
-      }
-      if (draftRef.current?.chapterId === current.chapterId) {
-        const baseline = toDraft(saved);
-        baselineRef.current = baseline;
-        const next = pendingRef.current
-          ? { ...draftRef.current, expectedUpdatedAt: saved.updatedAt }
-          : baseline;
-        draftRef.current = next;
-        setDraft(next);
-        unsavedRef.current = pendingRef.current;
-        setLastSavedAt(saved.updatedAt);
-        setSaveState(pendingRef.current ? "dirty" : "saved");
-        setHasUnsaved(pendingRef.current);
-      }
-    } catch (err) {
-      if (draftRef.current?.chapterId === current.chapterId) {
-        pendingRef.current = true;
-        unsavedRef.current = true;
-        setSaveState("error"); setHasUnsaved(true);
-        if (err instanceof ApiError && err.status === 409) {
-          conflictRef.current = err;
-          setHasConflict(true);
-          stashUnsaved();
-        }
-      }
-      if (!(err instanceof ApiError && err.status === 409)) {
-        onErrorRef.current?.(err instanceof Error ? err.message : "保存失败");
-      }
-      throw err;
-    }
-  }, [reportRecoveryError, stashUnsaved]);
-
-  const [runSaveQueue] = React.useState(() =>
-    createSaveQueue(() => pendingRef.current && draftRef.current !== null, saveNext),
+  const anyUnsaved = React.useCallback(
+    (): boolean => dirtyLocal.current || stashedRecovery.current !== null,
+    [],
   );
 
-  const flush = React.useCallback(async (): Promise<void> => {
-    clearTimer();
-    if (recoveryRef.current) {
-      const message = "请先恢复或丢弃当前章节的临时草稿。";
-      onRecoveryErrorRef.current?.(message);
-      throw new Error(message);
-    }
-    if (conflictRef.current) throw conflictRef.current;
-    await runSaveQueue();
-  }, [clearTimer, runSaveQueue]);
+  const backupDraft = React.useCallback((): void => {
+    const current = liveDraft.current;
+    if (current === null || !dirtyLocal.current) return;
+    runStorage(
+      (store) => recovery.writeRecoveryDraft(store, current),
+      onRecoveryProblem,
+      RECOVERY_COPY.stashFailed,
+    );
+  }, [onRecoveryProblem]);
 
-  /** 排自动保存定时器 */
-  const schedule = React.useCallback((): void => {
-    clearTimer();
-    if (!autoSave || conflictRef.current) return;
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
+  const cancelTimer = React.useCallback((): void => {
+    if (timerId.current === null) return;
+    window.clearTimeout(timerId.current);
+    timerId.current = null;
+  }, []);
+
+  const writeDraft = React.useCallback(async (): Promise<void> => {
+    const current = liveDraft.current;
+    if (current === null) return;
+    pendingWrite.current = false;
+    setSaveState("saving");
+    try {
+      const saved = await persistById.current(
+        current.chapterId,
+        payloadOf(current),
+        current.expectedUpdatedAt ?? null,
+        savedBase.current,
+      );
+      runStorage(
+        (store) => recovery.removeMatchingRecoveryDraft(store, current),
+        onRecoveryProblem,
+        RECOVERY_COPY.cleanupFailed,
+      );
+      if (holdsChapter(liveDraft.current, current.chapterId)) {
+        const fresh = snapshotOf(saved);
+        savedBase.current = fresh;
+        const stillPending = pendingWrite.current;
+        const next = stillPending
+          ? { ...liveDraft.current!, expectedUpdatedAt: saved.updatedAt }
+          : fresh;
+        liveDraft.current = next;
+        setDraft(next);
+        dirtyLocal.current = stillPending;
+        setLastSavedAt(saved.updatedAt);
+        setSaveState(stillPending ? "dirty" : "saved");
+        setUnsavedFlag(stillPending);
+      }
+    } catch (cause) {
+      if (holdsChapter(liveDraft.current, current.chapterId)) {
+        pendingWrite.current = true;
+        dirtyLocal.current = true;
+        setSaveState("error");
+        setUnsavedFlag(true);
+        if (cause instanceof api.ApiError && cause.status === 409) {
+          conflictError.current = cause;
+          setHasConflict(true);
+          backupDraft();
+        }
+      }
+      if (!(cause instanceof api.ApiError && cause.status === 409)) {
+        failureSink.current?.(cause instanceof Error ? cause.message : "保存失败");
+      }
+      throw cause;
+    }
+  }, [onRecoveryProblem, backupDraft]);
+
+  const [drainWrites] = React.useState(() =>
+    createSaveQueue(() => pendingWrite.current && liveDraft.current !== null, writeDraft),
+  );
+
+  const flush = React.useCallback((): Promise<void> => {
+    cancelTimer();
+    if (stashedRecovery.current !== null) {
+      recoveryFailureSink.current?.(RECOVERY_COPY.restoreBlocked);
+      return Promise.reject(new Error(RECOVERY_COPY.restoreBlocked));
+    }
+    if (conflictError.current !== null) return Promise.reject(conflictError.current);
+    return drainWrites();
+  }, [cancelTimer, drainWrites]);
+
+  const armTimer = React.useCallback((): void => {
+    cancelTimer();
+    if (!autoSave || conflictError.current !== null) return;
+    timerId.current = window.setTimeout(() => {
+      timerId.current = null;
       void flush().catch(() => {});
     }, delayMs);
-  }, [autoSave, delayMs, clearTimer, flush]);
+  }, [autoSave, delayMs, cancelTimer, flush]);
 
-  /** 切章：重置草稿与状态（先清 timer，调用方负责 flush 旧章） */
-  const chapterId = chapter?.id ?? null;
+  // 切章：清空旧章状态并按当前章节重新播种（调用方负责先 flush 旧章）
+  const activeChapterId = chapter === null ? null : chapter.id;
   React.useEffect(() => {
-    clearTimer();
-    if (draftRef.current && draftRef.current.chapterId !== chapterId) stashUnsaved();
-    pendingRef.current = false;
-    unsavedRef.current = false;
-    setRecovery(null);
-    conflictRef.current = null;
+    cancelTimer();
+    if (liveDraft.current !== null && liveDraft.current.chapterId !== activeChapterId) backupDraft();
+    pendingWrite.current = false;
+    dirtyLocal.current = false;
+    storeRecovery(null);
+    conflictError.current = null;
     setHasConflict(false);
-    baselineRef.current = null;
-    const next = chapterRef.current;
-    if (!next) {
-      draftRef.current = null;
+    savedBase.current = null;
+    const active = latestChapter.current;
+    if (active === null) {
+      liveDraft.current = null;
       setDraft(null);
       setSaveState("idle");
       setLastSavedAt(null);
-      setHasUnsaved(false);
+      setUnsavedFlag(false);
       return;
     }
-    const fresh = toDraft(next);
-    baselineRef.current = fresh;
-    draftRef.current = fresh;
+    const fresh = snapshotOf(active);
+    savedBase.current = fresh;
+    liveDraft.current = fresh;
     setDraft(fresh);
     setSaveState("idle");
-    setLastSavedAt(next.updatedAt);
-    setHasUnsaved(false);
+    setLastSavedAt(active.updatedAt);
+    setUnsavedFlag(false);
     try {
-      const recovered = readRecoveryDraft(window.sessionStorage, next.id);
-      if (recovered && sameChapterDraft(recovered, fresh)) {
-        removeMatchingRecoveryDraft(window.sessionStorage, recovered);
+      const recovered = recovery.readRecoveryDraft(window.sessionStorage, active.id);
+      if (recovered !== null && recovery.sameChapterDraft(recovered, fresh)) {
+        recovery.removeMatchingRecoveryDraft(window.sessionStorage, recovered);
       } else {
-        setRecovery(recovered);
+        storeRecovery(recovered);
       }
-    } catch (error) {
-      reportRecoveryError("无法读取浏览器临时草稿，请确认浏览器存储可用。", error);
+    } catch (cause) {
+      onRecoveryProblem(RECOVERY_COPY.readFailed, cause);
     }
-    // 只按 id 重置：同章内容更新（保存回写、AI 应用）不能重置草稿
+    // 仅跟随章节 id 重置：同章内容更新（保存回写、AI 应用）不得重置草稿
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chapterId]);
+  }, [activeChapterId]);
 
-  /** 统一修改草稿：标脏 + 重排自动保存 */
-  const patchDraft = React.useCallback(
+  const editDraft = React.useCallback(
     (fields: Partial<Omit<ChapterDraft, "chapterId">>): void => {
-      const previous = draftRef.current;
-      if (!previous) return;
+      const previous = liveDraft.current;
+      if (previous === null) return;
       const next: ChapterDraft = { ...previous, ...fields };
-      draftRef.current = next;
+      liveDraft.current = next;
       setDraft(next);
-      pendingRef.current = true;
-      unsavedRef.current = true;
-      setHasUnsaved(true);
-      if (conflictRef.current) stashUnsaved();
-      else {
-        setSaveState("dirty");
-        schedule();
+      pendingWrite.current = true;
+      dirtyLocal.current = true;
+      setUnsavedFlag(true);
+      if (conflictError.current !== null) {
+        backupDraft();
+        return;
       }
+      setSaveState("dirty");
+      armTimer();
     },
-    [schedule, stashUnsaved],
+    [armTimer, backupDraft],
   );
 
-  const setTitle = React.useCallback((title: string) => patchDraft({ title }), [patchDraft]);
+  const setTitle = React.useCallback((title: string) => editDraft({ title }), [editDraft]);
   const setContent = React.useCallback(
-    (content: string, wordCount: number) => patchDraft({ content, wordCount }),
-    [patchDraft],
+    (content: string, wordCount: number) => editDraft({ content, wordCount }),
+    [editDraft],
   );
-  const setSummary = React.useCallback((summary: string) => patchDraft({ summary }), [patchDraft]);
-  const setStatus = React.useCallback(
-    (status: ChapterStatus) => patchDraft({ status }),
-    [patchDraft],
-  );
+  const setSummary = React.useCallback((summary: string) => editDraft({ summary }), [editDraft]);
+  const setStatus = React.useCallback((status: ChapterStatus) => editDraft({ status }), [editDraft]);
 
   React.useEffect(() => {
-    window.addEventListener("pagehide", stashUnsaved);
+    const onPageHide = (): void => backupDraft();
+    window.addEventListener("pagehide", onPageHide);
     return () => {
-      window.removeEventListener("pagehide", stashUnsaved);
-      stashUnsaved();
-      if (unsavedRef.current) {
-        void flush().catch((error) => {
-          console.error("[yanfield] 离开写作台时保存失败:", error);
+      window.removeEventListener("pagehide", onPageHide);
+      backupDraft();
+      if (dirtyLocal.current) {
+        void flush().catch((cause) => {
+          console.error("[yanfield] 离开写作台时保存失败:", cause);
         });
       }
     };
-  }, [flush, stashUnsaved]);
+  }, [flush, backupDraft]);
 
   const restoreRecovery = React.useCallback(() => {
-    if (!recoveryDraft || draftRef.current?.chapterId !== recoveryDraft.chapterId) return;
-    if (baselineRef.current?.expectedUpdatedAt !== recoveryDraft.expectedUpdatedAt) {
-      baselineRef.current = null;
+    if (recoveryDraft === null || liveDraft.current?.chapterId !== recoveryDraft.chapterId) return;
+    if (savedBase.current?.expectedUpdatedAt !== recoveryDraft.expectedUpdatedAt) {
+      savedBase.current = null;
     }
-    draftRef.current = recoveryDraft;
-    pendingRef.current = true;
-    unsavedRef.current = true;
+    liveDraft.current = recoveryDraft;
+    pendingWrite.current = true;
+    dirtyLocal.current = true;
     setDraft(recoveryDraft);
-    setHasUnsaved(true);
+    setUnsavedFlag(true);
     setSaveState("dirty");
-    setRecovery(null);
-  }, [recoveryDraft, setRecovery]);
+    storeRecovery(null);
+  }, [recoveryDraft, storeRecovery]);
 
   const discardRecovery = React.useCallback((id: string) => {
-    if (draftRef.current?.chapterId !== id) return;
+    if (liveDraft.current?.chapterId !== id) return;
     try {
-      const stored = readRecoveryDraft(window.sessionStorage, id);
-      if (stored) removeMatchingRecoveryDraft(window.sessionStorage, stored);
-      setRecovery(null);
-    } catch (error) {
-      reportRecoveryError("无法移除浏览器临时草稿，请检查浏览器存储后重试。", error);
+      const stored = recovery.readRecoveryDraft(window.sessionStorage, id);
+      if (stored !== null) recovery.removeMatchingRecoveryDraft(window.sessionStorage, stored);
+      storeRecovery(null);
+    } catch (cause) {
+      onRecoveryProblem(RECOVERY_COPY.discardFailed, cause);
     }
-  }, [reportRecoveryError, setRecovery]);
+  }, [onRecoveryProblem, storeRecovery]);
 
   const adoptSaved = React.useCallback((saved: Chapter) => {
-    if (draftRef.current?.chapterId !== saved.id) return;
-    clearTimer();
-    const next = toDraft(saved);
-    baselineRef.current = next;
-    conflictRef.current = null;
+    if (liveDraft.current?.chapterId !== saved.id) return;
+    cancelTimer();
+    const next = snapshotOf(saved);
+    savedBase.current = next;
+    conflictError.current = null;
     setHasConflict(false);
-    draftRef.current=next; pendingRef.current=false; unsavedRef.current=false;
-    setDraft(next); setHasUnsaved(false); setSaveState("saved"); setLastSavedAt(saved.updatedAt);
-  },[clearTimer]);
+    liveDraft.current = next;
+    pendingWrite.current = false;
+    dirtyLocal.current = false;
+    setDraft(next);
+    setUnsavedFlag(false);
+    setSaveState("saved");
+    setLastSavedAt(saved.updatedAt);
+  }, [cancelTimer]);
 
   return {
+    recoveryDraft,
+    hasConflict,
     draft,
     saveState,
     lastSavedAt,
-    hasUnsaved: hasUnsaved || recoveryDraft !== null,
-    hasUnsavedNow,
-    getSavedRevision,
-    recoveryDraft,
-    hasConflict,
+    hasUnsaved: unsavedFlag || recoveryDraft !== null,
+    hasUnsavedNow: anyUnsaved,
+    getSavedRevision: savedRevisionOf,
     restoreRecovery,
     discardRecovery,
     setTitle,
@@ -351,7 +399,7 @@ export function useChapterDraft({
     setSummary,
     setStatus,
     flush,
-    cancel: clearTimer,
+    cancel: cancelTimer,
     adoptSaved,
   };
 }
