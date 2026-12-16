@@ -1,208 +1,150 @@
 "use client";
 
-import * as React from "react";
+import { useState, type ReactNode } from "react";
 import { Lock, Pencil, Plus, RefreshCw, ScrollText, Trash } from "lucide-react";
-import {
-  Badge,
-  Button,
-  Card,
-  ConfirmDialog,
-  EmptyState,
-  IconButton,
-  Segmented,
-  Skeleton,
-  useToast,
-} from "@/components/ui/kit";
-import { apiDelete, notifyDataChanged, useApi } from "@/lib/client/api";
-import { getYanfieldLocale, useT } from "@/lib/i18n";
+import { IconButton, Skeleton, Card, Button, Badge, Segmented, EmptyState, ConfirmDialog, useToast } from "@/components/ui/kit";
+import { notifyDataChanged, apiDelete, useApi } from "@/lib/client/api";
+import { useT, getYanfieldLocale, type Translate } from "@/lib/i18n";
 import { PRESET_EN } from "@/lib/ai/preset-en";
 import { AI_FEATURE_LABEL, type PromptPreset } from "@/lib/types";
 import { cn } from "@/lib/ui/cn";
 import { PresetDialog } from "./PresetDialog";
 
-export interface PresetsSectionProps {
-  /** 预留：作品内预设（novelId）暂未在全局设置里展示。 */
-  novelId?: string | null;
+export interface PresetsSectionProps { novelId?: string | null; }
+
+interface CatalogAnswer { items: PromptPreset[]; }
+type KindFilter = "all" | "custom" | "builtin";
+
+const FILTER_NAMES: Record<KindFilter, string> = { all: "全部", custom: "自定义", builtin: "内置" };
+
+function matchesFilter(entry: PromptPreset, filter: KindFilter): boolean {
+  if (filter === "all") return true;
+  return filter === "builtin" ? entry.isBuiltin : !entry.isBuiltin;
 }
 
-interface PresetListResponse {
-  items: PromptPreset[];
+function orderPresets(entries: PromptPreset[]): PromptPreset[] {
+  return entries.slice().sort((left, right) => {
+    if (left.isBuiltin !== right.isBuiltin) return left.isBuiltin ? 1 : -1;
+    return left.name.localeCompare(right.name, "zh-CN");
+  });
 }
 
-type Filter = "all" | "custom" | "builtin";
+function presetExcerpt(preset: PromptPreset): string {
+  const pair = getYanfieldLocale() === "en" ? PRESET_EN[preset.name] : undefined;
+  return pair?.systemPrompt || preset.systemPrompt || preset.userTemplate;
+}
 
-const FILTER_OPTIONS: { value: Filter; label: string }[] = [
-  { value: "all", label: "全部" },
-  { value: "custom", label: "自定义" },
-  { value: "builtin", label: "内置" },
-];
-
-function onEn(preset: { name: string }) {
-  return getYanfieldLocale() === "en" ? PRESET_EN[preset.name] : undefined;
+function PresetRow({ preset, tr, onEdit, onAskRemove }: { preset: PromptPreset; tr: Translate; onEdit: () => void; onAskRemove: () => void }) {
+  const featureName = AI_FEATURE_LABEL[preset.feature];
+  return (
+    <Card className={cn("p-3", !preset.enabled && "opacity-60")}>
+      <div className="items-start gap-2.5 flex">
+        <div className="flex-1 min-w-0">
+          <div className="flex-wrap items-center gap-1.5 flex">
+            <span className="text-[12.5px] font-medium text-ink truncate">{tr(preset.name)}</span>
+            {featureName !== preset.name ? <Badge tone="accent">{tr(featureName)}</Badge> : null}
+            <Badge tone="default">{preset.modelRole === "prose" ? tr("长文任务") : tr("通用任务")}</Badge>
+            {preset.isBuiltin ? <Badge tone="jade"><Lock className="inline size-2.5 mr-0.5" aria-hidden />{tr("内置")}</Badge> : null}
+            {preset.enabled ? null : <Badge tone="danger">{tr("已停用")}</Badge>}
+          </div>
+          <p className="line-clamp-2 text-[10.5px] leading-5 text-ink-3 mt-1">{presetExcerpt(preset)}</p>
+        </div>
+        <div className="shrink-0 items-center gap-0.5 flex">
+          <IconButton size="sm" label={preset.isBuiltin ? tr("查看内置预设") : tr("编辑预设")} onClick={onEdit}><Pencil className="size-3.5" /></IconButton>
+          <IconButton size="sm" label={tr("删除预设")} disabled={preset.isBuiltin} onClick={onAskRemove}><Trash className="size-3.5" /></IconButton>
+        </div>
+      </div>
+    </Card>
+  );
 }
 
 export function PresetsSection({ novelId }: PresetsSectionProps) {
   const tr = useT();
-  const url = novelId ? `/api/presets?novelId=${encodeURIComponent(novelId)}` : "/api/presets";
-  const presetsApi = useApi<PresetListResponse>(url);
-  const { toast } = useToast();
-  const [filter, setFilter] = React.useState<Filter>("custom");
-  const [dialogOpen, setDialogOpen] = React.useState(false);
-  const [editing, setEditing] = React.useState<PromptPreset | null>(null);
-  const [removing, setRemoving] = React.useState<PromptPreset | null>(null);
-  const [deleting, setDeleting] = React.useState(false);
+  const feed = useApi<CatalogAnswer>(novelId ? `/api/presets?novelId=${encodeURIComponent(novelId)}` : "/api/presets");
+  const toastBox = useToast();
+  const [filter, setFilter] = useState<KindFilter>("custom");
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editing, setEditing] = useState<PromptPreset | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PromptPreset | null>(null);
+  const [removing, setRemoving] = useState(false);
 
-  const items = presetsApi.data?.items ?? [];
-  const visible = items.filter((preset) => {
-    if (filter === "custom") return !preset.isBuiltin;
-    if (filter === "builtin") return preset.isBuiltin;
-    return true;
-  });
-  const sorted = [...visible].sort((a, b) => {
-    if (a.isBuiltin !== b.isBuiltin) return a.isBuiltin ? 1 : -1;
-    return a.name.localeCompare(b.name, "zh-CN");
-  });
+  const source = feed.data?.items ?? [];
+  const shown = orderPresets(source.filter((entry) => matchesFilter(entry, filter)));
+  const openCreate = () => { setEditing(null); setDialogOpen(true); };
+  const openEdit = (preset: PromptPreset) => { setEditing(preset); setDialogOpen(true); };
 
-  const openCreate = () => {
-    setEditing(null);
-    setDialogOpen(true);
-  };
-
-  const openEdit = (preset: PromptPreset) => {
-    setEditing(preset);
-    setDialogOpen(true);
-  };
-
-  const remove = async () => {
-    if (!removing) return;
-    setDeleting(true);
+  const dropPreset = async () => {
+    if (!pendingDelete) return;
+    const target = pendingDelete;
+    setRemoving(true);
     try {
-      await apiDelete(`/api/presets/${removing.id}`);
-      await presetsApi.refresh();
+      await apiDelete(`/api/presets/${target.id}`);
+      await feed.refresh();
       notifyDataChanged("presets");
-      toast({ title: tr("已删除"), description: tr("「{name}」已移除", { name: removing.name }), tone: "success" });
-      setRemoving(null);
+      toastBox.toast({ title: tr("已删除"), description: tr("「{name}」已移除", { name: target.name }), tone: "success" });
+      setPendingDelete(null);
     } catch (cause) {
-      toast({
-        title: tr("删除失败"),
-        description: cause instanceof Error ? cause.message : tr("请稍后再试"),
-        tone: "error",
-      });
-    } finally {
-      setDeleting(false);
+      toastBox.toast({ title: tr("删除失败"), description: cause instanceof Error ? cause.message : tr("请稍后再试"), tone: "error" });
     }
+    setRemoving(false);
   };
+
+  let content: ReactNode;
+  if (feed.loading && source.length === 0) {
+    content = <div className="space-y-2"><Skeleton className="w-full h-16" /><Skeleton className="w-full h-16" /><Skeleton className="w-full h-16" /></div>;
+  } else if (feed.error) {
+    content = (
+      <Card className="flex items-center justify-between gap-3 border-danger/30 bg-danger/5 p-3.5">
+        <p className="text-danger text-[12px]">{tr("预设加载失败：{error}", { error: feed.error })}</p>
+        <Button variant="ghost" size="sm" icon={<RefreshCw className="size-3.5" />} onClick={() => void feed.refresh()}>{tr("重试")}</Button>
+      </Card>
+    );
+  } else if (shown.length === 0) {
+    content = (
+      <EmptyState
+        icon={<ScrollText className="size-5" />} title={filter === "custom" ? tr("还没有自定义预设") : tr("暂无预设")}
+        description={tr("内置预设由项目提供；你可以复制一份改造成自己的语气与规则。")}
+        action={<Button variant="primary" icon={<Plus className="size-4" />} onClick={openCreate}>{tr("新建预设")}</Button>}
+      />
+    );
+  } else {
+    content = (
+      <div className="max-h-[560px] space-y-2 overflow-y-auto pr-1 scroll-thin">
+        {shown.map((preset) => (
+          <PresetRow key={preset.id} preset={preset} tr={tr} onEdit={() => openEdit(preset)} onAskRemove={() => setPendingDelete(preset)} />
+        ))}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex-wrap items-start justify-between gap-3 flex">
         <div>
-          <h2 className="font-serif text-lg text-ink">{tr("提示词预设")}</h2>
-          <p className="mt-1 text-[12px] leading-6 text-ink-3">
-            {tr("预设供对应的快捷任务和编辑面板使用。自由对话按你这次的要求执行。")}
-          </p>
+          <h2 className="text-ink font-serif text-lg">{tr("提示词预设")}</h2>
+          <p className="text-[12px] leading-6 text-ink-3 mt-1">{tr("预设供对应的快捷任务和编辑面板使用。自由对话按你这次的要求执行。")}</p>
         </div>
-        <Button variant="primary" size="sm" icon={<Plus className="size-3.5" />} onClick={openCreate}>
-          {tr("新建预设")}
-        </Button>
+        <Button variant="primary" size="sm" icon={<Plus className="size-3.5" />} onClick={openCreate}>{tr("新建预设")}</Button>
       </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex-wrap items-center justify-between gap-2 flex">
         <Segmented
-          options={FILTER_OPTIONS.map((option) => ({ ...option, label: tr(option.label) }))}
-          value={filter}
-          onChange={(value) => setFilter(value as Filter)}
-          size="sm"
+          size="sm" value={filter} onChange={(value) => setFilter(value as KindFilter)}
+          options={(["all", "custom", "builtin"] as KindFilter[]).map((value) => ({ value, label: tr(FILTER_NAMES[value]) }))}
         />
       </div>
-
-      {presetsApi.loading && items.length === 0 ? (
-        <div className="space-y-2">
-          <Skeleton className="h-16 w-full" />
-          <Skeleton className="h-16 w-full" />
-          <Skeleton className="h-16 w-full" />
-        </div>
-      ) : presetsApi.error ? (
-        <Card className="flex items-center justify-between gap-3 border-danger/30 bg-danger/5 p-3.5">
-          <p className="text-[12px] text-danger">{tr("预设加载失败：{error}", { error: presetsApi.error })}</p>
-          <Button variant="ghost" size="sm" icon={<RefreshCw className="size-3.5" />} onClick={() => void presetsApi.refresh()}>
-            {tr("重试")}
-          </Button>
-        </Card>
-      ) : sorted.length === 0 ? (
-        <EmptyState
-          icon={<ScrollText className="size-5" />}
-          title={filter === "custom" ? tr("还没有自定义预设") : tr("暂无预设")}
-          description={tr("内置预设由项目提供；你可以复制一份改造成自己的语气与规则。")}
-          action={
-            <Button variant="primary" icon={<Plus className="size-4" />} onClick={openCreate}>
-              {tr("新建预设")}
-            </Button>
-          }
-        />
-      ) : (
-        <div className="scroll-thin max-h-[560px] space-y-2 overflow-y-auto pr-1">
-          {sorted.map((preset) => (
-            <Card key={preset.id} className={cn("p-3", !preset.enabled && "opacity-60")}>
-              <div className="flex items-start gap-2.5">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="truncate text-[12.5px] font-medium text-ink">{tr(preset.name)}</span>
-                    {AI_FEATURE_LABEL[preset.feature] !== preset.name ? (
-                      <Badge tone="accent">{tr(AI_FEATURE_LABEL[preset.feature])}</Badge>
-                    ) : null}
-                    <Badge tone="default">{preset.modelRole === "prose" ? tr("长文任务") : tr("通用任务")}</Badge>
-                    {preset.isBuiltin ? (
-                      <Badge tone="jade">
-                        <Lock className="mr-0.5 inline size-2.5" aria-hidden />
-                        {tr("内置")}
-                      </Badge>
-                    ) : null}
-                    {!preset.enabled ? <Badge tone="danger">{tr("已停用")}</Badge> : null}
-                  </div>
-                  <p className="mt-1 line-clamp-2 text-[10.5px] leading-5 text-ink-3">
-                    {onEn(preset)?.systemPrompt || preset.systemPrompt || preset.userTemplate}
-                  </p>
-                </div>
-                <div className="flex shrink-0 items-center gap-0.5">
-                  <IconButton label={preset.isBuiltin ? tr("查看内置预设") : tr("编辑预设")} size="sm" onClick={() => openEdit(preset)}>
-                    <Pencil className="size-3.5" />
-                  </IconButton>
-                  <IconButton
-                    label={tr("删除预设")}
-                    size="sm"
-                    disabled={preset.isBuiltin}
-                    onClick={() => setRemoving(preset)}
-                  >
-                    <Trash className="size-3.5" />
-                  </IconButton>
-                </div>
-              </div>
-            </Card>
-          ))}
-        </div>
-      )}
-
+      {content}
       <PresetDialog
-        open={dialogOpen}
-        preset={editing}
-        onClose={() => setDialogOpen(false)}
+        open={dialogOpen} preset={editing} onClose={() => setDialogOpen(false)}
         onSaved={() => {
           setDialogOpen(false);
-          void presetsApi.refresh();
-          toast({ title: editing ? tr("已更新预设") : tr("已创建预设"), tone: "success" });
+          void feed.refresh();
+          toastBox.toast({ title: editing ? tr("已更新预设") : tr("已创建预设"), tone: "success" });
         }}
       />
-
       <ConfirmDialog
-        open={removing !== null}
-        title={tr("删除预设「{name}」", { name: removing?.name ?? "" })}
-        description={tr("使用这个预设的场景会回退到内置提示词。")}
-        confirmText={tr("删除预设")}
-        danger
-        loading={deleting}
-        onConfirm={() => void remove()}
-        onClose={() => setRemoving(null)}
+        open={pendingDelete !== null} title={tr("删除预设「{name}」", { name: pendingDelete?.name ?? "" })}
+        description={tr("使用这个预设的场景会回退到内置提示词。")} confirmText={tr("删除预设")}
+        danger loading={removing} onConfirm={() => void dropPreset()} onClose={() => setPendingDelete(null)}
       />
     </div>
   );
