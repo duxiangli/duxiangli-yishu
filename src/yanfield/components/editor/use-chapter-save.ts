@@ -5,7 +5,7 @@ import type { Editor } from "@tiptap/react";
 import { ApiError, apiGet, apiPatch } from "@/lib/client/api";
 import { sameChapterDraft } from "@/lib/editor/draft-recovery";
 import type { ChapterPatch, TreeActions } from "@/lib/editor/types";
-import { useChapterDraft, type ChapterDraft } from "@/lib/editor/useChapterDraft";
+import { useChapterDraft } from "@/lib/editor/useChapterDraft";
 import type { AppSettings, Chapter } from "@/lib/types";
 import type { EditorSaveGuard } from "@/lib/editor/navigation";
 import { useT } from "@/lib/i18n";
@@ -25,6 +25,37 @@ interface UseChapterSaveOptions {
   editor: Editor | null;
 }
 
+interface RecoveryDialogState {
+  visible: boolean;
+  reading: boolean;
+}
+
+type RecoveryDialogEvent =
+  | { kind: "show" }
+  | { kind: "hide" }
+  | { kind: "beginRead" }
+  | { kind: "endRead" };
+
+function reduceRecoveryDialog(state: RecoveryDialogState, event: RecoveryDialogEvent): RecoveryDialogState {
+  switch (event.kind) {
+    case "show":
+      return { ...state, visible: true };
+    case "hide":
+      return { ...state, visible: false };
+    case "beginRead":
+      return { ...state, reading: true };
+    case "endRead":
+      return { ...state, reading: false };
+    default:
+      return state;
+  }
+}
+
+interface MirrorSlot {
+  store: ReturnType<typeof getDraftStorage>;
+  key: string | null;
+}
+
 /**
  * 章节草稿编辑、自动/手动保存、409 重试调和、临时草稿恢复与离开提示。
  */
@@ -38,203 +69,221 @@ export function useChapterSave({
 }: UseChapterSaveOptions) {
   const { toast } = useToast();
   const tr = useT();
-  const autoSaveDelayMs = settings?.autoSaveDelayMs ?? 1200;
-  const autoSave = settings?.autoSave ?? true;
+  const saveDelay = settings?.autoSaveDelayMs ?? 1200;
+  const autoSaveEnabled = settings?.autoSave ?? true;
 
-  const onSaveError = React.useCallback(
+  const reportSaveFailure = React.useCallback(
     (message: string) => {
       // 断网已降级为本地暂存：只让状态胶囊提示「离线暂存中（已保本地）」，不弹报错打断码字。
       if (getDraftStatus().offline) return;
-      toast({ title: tr("保存失败"), description: message, tone: "error", duration: 6000 });
+      toast({ tone: "error", title: tr("保存失败"), description: message, duration: 6000 });
     },
     [toast, tr],
   );
-  const onRecoveryError = React.useCallback(
+  const reportDraftProblem = React.useCallback(
     (message: string) => {
-      toast({ title: tr("临时草稿提示"), description: message, tone: "error", duration: 8000 });
+      toast({ tone: "error", title: tr("临时草稿提示"), description: message, duration: 8000 });
     },
     [toast, tr],
   );
 
-  // 草稿分桶要 bookId；用 ref 避免 persistChapter 随 chapter 变化重建而打乱自动保存节奏。
-  const novelIdRef = React.useRef("");
-  novelIdRef.current = chapter?.novelId ?? "";
+  // 草稿分桶要 bookId；用 ref 避免 persist 函数随 chapter 变化重建而打乱自动保存节奏。
+  const bookIdRef = React.useRef("");
+  bookIdRef.current = chapter?.novelId ?? "";
+
+  const patchLocalTitle = React.useCallback((patch: ChapterPatch): ChapterPatch => {
+    const parts = { ...patch };
+    const rawTitle = parts.title;
+    delete parts.title;
+    if (rawTitle === undefined) return parts;
+    const squeezed = rawTitle.trim();
+    if (!squeezed) throw new Error(tr("章节标题不能为空，请填写标题后保存。"));
+    return { ...parts, title: squeezed };
+  }, [tr]);
+
+  const mirrorToLocal = React.useCallback(async (
+    chapterKey: string,
+    patch: ChapterPatch,
+    baseline: Parameters<typeof sameChapterDraft>[0] | null,
+    expectedUpdatedAt: string | null,
+  ): Promise<MirrorSlot> => {
+    const store = getDraftStorage();
+    const link = getActiveHubConnection();
+    if (!store || !link) return { store, key: null };
+    const origin = hubOrigin(link.hubUrl);
+    const slotKey = draftKey(origin, bookIdRef.current, chapterKey);
+    const draftTitle = patch.title ?? baseline?.title ?? "";
+    const draftBody = patch.content ?? baseline?.content ?? "";
+    const envelope = {
+      hubOrigin: origin,
+      bookId: bookIdRef.current,
+      chapterId: chapterKey,
+      title: draftTitle,
+      content: draftBody,
+      baseUpdatedAt: expectedUpdatedAt ?? "",
+      ...(baseline && baseline.content !== undefined ? { baseContent: baseline.content } : {}),
+      ...(baseline && baseline.title !== undefined ? { baseTitle: baseline.title } : {}),
+      ...(baseline ? { baseFields: { summary: baseline.summary, status: baseline.status } } : {}),
+    };
+    await saveOfflineDraft(store, envelope).catch(() => undefined);
+    return { store, key: slotKey };
+  }, []);
 
   /** 真正落库：PATCH 成功后把结果同步回目录树（不整树刷新，避免打断写作） */
-  const persistChapter = React.useCallback(
-    async (id: string, patch: ChapterPatch, expectedUpdatedAt: string | null, baseline: ChapterDraft | null): Promise<Chapter> => {
-      const { title, ...rest } = patch;
-      const trimmedTitle = title?.trim();
-      if (title !== undefined && !trimmedTitle) throw new Error(tr("章节标题不能为空，请填写标题后保存。"));
-      const safePatch: ChapterPatch = trimmedTitle === undefined ? rest : { ...rest, title: trimmedTitle };
-      const url = `/api/chapters/${id}`;
-
-      // 移动壳：先实时双写本地草稿（按 hubOrigin + bookId + chapterId 分桶），再尝试回写云端。
-      const draftStore = getDraftStorage();
-      const connection = getActiveHubConnection();
-      const origin = connection ? hubOrigin(connection.hubUrl) : "";
-      const stashKey = draftStore && connection ? draftKey(origin, novelIdRef.current, id) : null;
-      if (draftStore && connection && stashKey) {
-        await saveOfflineDraft(draftStore, {
-          hubOrigin: origin,
-          bookId: novelIdRef.current,
-          chapterId: id,
-          title: safePatch.title ?? baseline?.title ?? "",
-          content: safePatch.content ?? baseline?.content ?? "",
-          baseUpdatedAt: expectedUpdatedAt ?? "",
-          ...(baseline?.content !== undefined ? { baseContent: baseline.content } : {}),
-          ...(baseline?.title !== undefined ? { baseTitle: baseline.title } : {}),
-          ...(baseline
-            ? { baseFields: { summary: baseline.summary, status: baseline.status } }
-            : {}),
-        }).catch(() => undefined);
-      }
-
-      try {
-        const updated = await saveGuard.runExclusive(id, async () => {
-          try {
-            return await apiPatch<Chapter>(url, { ...safePatch, expectedUpdatedAt });
-          } catch (error) {
-            if (!(error instanceof ApiError) || error.status !== 409 || !baseline) throw error;
-            const latest = await apiGet<Chapter>(url);
-            // A directory move can change the timestamp without changing the draft.
-            if (!sameChapterDraft(baseline, { ...latest, chapterId: latest.id })) throw error;
-            return apiPatch<Chapter>(url, { ...safePatch, expectedUpdatedAt: latest.updatedAt });
-          }
-        });
-        if (draftStore && stashKey) {
-          // 云端已回写：删本地暂存草稿的同时必须清掉该章的冲突卡片，
-          // 否则保存成功后页面仍残留「云端这一章已被电脑端改过」。
-          await settlePushedDraft(draftStore, stashKey);
-          void refreshPendingCount();
+  const commitChapter = React.useCallback(async (
+    id: string,
+    patch: ChapterPatch,
+    expectedUpdatedAt: string | null,
+    baseline: Parameters<typeof sameChapterDraft>[0] | null,
+  ): Promise<Chapter> => {
+    const safePatch = patchLocalTitle(patch);
+    const endpoint = `/api/chapters/${id}`;
+    const mirror = await mirrorToLocal(id, safePatch, baseline, expectedUpdatedAt);
+    try {
+      const persisted = await saveGuard.runExclusive(id, async (): Promise<Chapter> => {
+        const body = { ...safePatch, expectedUpdatedAt };
+        try {
+          return await apiPatch<Chapter>(endpoint, body);
+        } catch (cause) {
+          if (!(cause instanceof ApiError) || cause.status !== 409 || !baseline) throw cause;
+          const remoteNow = await apiGet<Chapter>(endpoint);
+          const remoteDraft = { ...remoteNow, chapterId: remoteNow.id };
+          // A directory move can change the timestamp without changing the draft.
+          if (!sameChapterDraft(baseline, remoteDraft)) throw cause;
+          return apiPatch<Chapter>(endpoint, { ...safePatch, expectedUpdatedAt: remoteNow.updatedAt });
         }
-        actions.patchChapterLocal(id, updated);
-        return updated;
-      } catch (error) {
-        if (draftStore && isNetworkError(error)) {
-          // 断网降级：内容已保本地，不弹报错打断码字，由状态胶囊提示「离线暂存中（已保本地）」。
-          markOfflineStashed();
-        }
-        throw error;
+      });
+      if (mirror.store && mirror.key) {
+        // 云端已回写：删本地暂存草稿的同时必须清掉该章的冲突卡片，
+        // 否则保存成功后页面仍残留「云端这一章已被电脑端改过」。
+        await settlePushedDraft(mirror.store, mirror.key);
+        void refreshPendingCount();
       }
-    },
-    [actions, saveGuard, tr],
-  );
+      actions.patchChapterLocal(id, persisted);
+      return persisted;
+    } catch (cause) {
+      if (mirror.store && isNetworkError(cause)) {
+        // 断网降级：内容已保本地，不弹报错打断码字，由状态胶囊提示「离线暂存中（已保本地）」。
+        markOfflineStashed();
+      }
+      throw cause;
+    }
+  }, [actions, mirrorToLocal, patchLocalTitle, saveGuard]);
 
-  const {
-    draft,
-    saveState,
-    lastSavedAt,
-    hasUnsaved,
-    hasUnsavedNow,
-    getSavedRevision,
-    recoveryDraft,
-    hasConflict,
-    restoreRecovery,
-    discardRecovery,
-    setTitle,
-    setContent,
-    setStatus,
-    flush,
-    adoptSaved,
-  } = useChapterDraft({
+  const draftApi = useChapterDraft({
     chapter,
-    delayMs: autoSaveDelayMs,
-    autoSave,
-    onPersist: persistChapter,
-    onError: onSaveError,
-    onRecoveryError,
+    delayMs: saveDelay,
+    autoSave: autoSaveEnabled,
+    onPersist: commitChapter,
+    onError: reportSaveFailure,
+    onRecoveryError: reportDraftProblem,
   });
+  const { draft, recoveryDraft, hasConflict, flush, adoptSaved, setTitle, restoreRecovery } = draftApi;
 
-  React.useEffect(() => saveGuard.register(flush), [saveGuard, flush]);
+  React.useEffect(() => {
+    const unregister = saveGuard.register(flush);
+    return () => {
+      unregister();
+    };
+  }, [saveGuard, flush]);
 
-  const saveChapter = React.useCallback(() => {
-    void flush().catch((error) => {
-      console.error("[yanfield] 手动保存失败:", error);
+  const manualSave = React.useCallback(() => {
+    void flush().catch((cause) => {
+      console.error("[yanfield] 手动保存失败:", cause);
     });
   }, [flush]);
 
   // 切章瞬间 draft 还停留在上一章，用 chapterId 对齐后再驱动 UI，避免标题/字数闪一下
-  const activeDraft = draft && chapter && draft.chapterId === chapter.id ? draft : null;
-  const activeRecovery = recoveryDraft && chapter && recoveryDraft.chapterId === chapter.id ? recoveryDraft : null;
-  const [discardRecoveryOpen, setDiscardRecoveryOpen] = React.useState(false);
-  const [discardRecoveryLoading, setDiscardRecoveryLoading] = React.useState(false);
-  React.useEffect(() => setDiscardRecoveryOpen(false), [chapterId]);
+  const forOpenChapter = <T extends { chapterId: string }>(candidate: T | null): T | null => {
+    if (candidate === null || chapter === null || candidate.chapterId !== chapter.id) return null;
+    return candidate;
+  };
+  const activeDraft = forOpenChapter(draft);
+  const activeRecovery = forOpenChapter(recoveryDraft);
 
-  const currentChapterRef = React.useRef(chapterId);
-  currentChapterRef.current = chapterId;
+  const [dialog, dispatchDialog] = React.useReducer(reduceRecoveryDialog, { visible: false, reading: false });
+  React.useEffect(() => dispatchDialog({ kind: "hide" }), [chapterId]);
 
-  const useSavedVersion = React.useCallback(async () => {
-    if (!chapter || (!activeRecovery && !hasConflict)) return;
-    setDiscardRecoveryLoading(true);
+  const chapterPointerRef = React.useRef(chapterId);
+  chapterPointerRef.current = chapterId;
+
+  const restoreSavedVersion = React.useCallback(async () => {
+    const usable = Boolean(chapter) && (Boolean(activeRecovery) || hasConflict);
+    if (!chapter || !usable) return;
+    dispatchDialog({ kind: "beginRead" });
     try {
-      await saveGuard.runExclusive(chapter.id, async () => {
-        const saved = await apiGet<Chapter>(`/api/chapters/${chapter.id}`);
-        if (currentChapterRef.current !== saved.id) return;
-        adoptSaved(saved);
-        actions.patchChapterLocal(saved.id, saved);
-        discardRecovery(saved.id);
+      const chapterKey = chapter.id;
+      await saveGuard.runExclusive(chapterKey, async () => {
+        const latest = await apiGet<Chapter>(`/api/chapters/${chapterKey}`);
+        if (chapterPointerRef.current !== latest.id) return;
+        adoptSaved(latest);
+        actions.patchChapterLocal(latest.id, latest);
+        draftApi.discardRecovery(latest.id);
         if (editor && !editor.isDestroyed) {
-          editor.commands.setContent(saved.content || "<p></p>", { emitUpdate: false });
+          editor.commands.setContent(latest.content || "<p></p>", { emitUpdate: false });
         }
-        setDiscardRecoveryOpen(false);
+        dispatchDialog({ kind: "hide" });
       });
-    } catch (error) {
-      toast({
-        title: tr("读取已保存章节失败"),
-        description: error instanceof Error ? error.message : tr("请稍后重试。"),
-        tone: "error",
-      });
+    } catch (cause) {
+      const description = cause instanceof Error ? cause.message : tr("请稍后重试。");
+      toast({ tone: "error", title: tr("读取已保存章节失败"), description });
     } finally {
-      setDiscardRecoveryLoading(false);
+      dispatchDialog({ kind: "endRead" });
     }
-  }, [chapter, activeRecovery, hasConflict, saveGuard, adoptSaved, actions, discardRecovery, editor, toast, tr]);
+  }, [chapter, activeRecovery, hasConflict, saveGuard, adoptSaved, actions, draftApi, editor, toast, tr]);
 
-  const directoryActions = React.useMemo(() => ({
-    ...actions,
-    renameChapter: async (id: string, nextTitle: string) => {
-      if (id !== chapterId || !activeDraft || activeRecovery) return actions.renameChapter(id, nextTitle);
-      setTitle(nextTitle);
-      try {
-        await flush();
-        return true;
-      } catch {
-        return false;
-      }
-    },
-  }), [actions, chapterId, activeDraft, activeRecovery, setTitle, flush]);
+  const renameChapterThroughDraft = React.useCallback(async (targetId: string, draftTitle: string) => {
+    const flushingCurrent = targetId === chapterId && Boolean(activeDraft) && !activeRecovery;
+    if (!flushingCurrent) return actions.renameChapter(targetId, draftTitle);
+    setTitle(draftTitle);
+    try {
+      await flush();
+      return true;
+    } catch {
+      return false;
+    }
+  }, [actions, chapterId, activeDraft, activeRecovery, setTitle, flush]);
+
+  const directoryActions = React.useMemo(
+    () => ({ ...actions, renameChapter: renameChapterThroughDraft }),
+    [actions, renameChapterThroughDraft],
+  );
 
   /* ---------------- 离开页面提示 ---------------- */
   React.useEffect(() => {
-    if (!hasUnsaved) return;
-    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!hasUnsavedNow()) return;
+    if (!draftApi.hasUnsaved) return;
+    const guardUnload = (event: BeforeUnloadEvent) => {
+      if (!draftApi.hasUnsavedNow()) return;
       event.preventDefault();
       event.returnValue = "";
     };
-    window.addEventListener("beforeunload", handleBeforeUnload);
-    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-  }, [hasUnsaved, hasUnsavedNow]);
+    window.addEventListener("beforeunload", guardUnload);
+    return () => window.removeEventListener("beforeunload", guardUnload);
+  }, [draftApi.hasUnsaved, draftApi.hasUnsavedNow]);
+
+  const setDiscardRecoveryOpen = React.useCallback((open: boolean) => {
+    dispatchDialog({ kind: open ? "show" : "hide" });
+  }, []);
 
   return {
-    saveState,
-    lastSavedAt,
-    getSavedRevision,
-    hasConflict,
+    saveState: draftApi.saveState,
+    lastSavedAt: draftApi.lastSavedAt,
+    getSavedRevision: draftApi.getSavedRevision,
+    hasConflict: draftApi.hasConflict,
     restoreRecovery,
     setTitle,
-    setContent,
-    setStatus,
+    setContent: draftApi.setContent,
+    setStatus: draftApi.setStatus,
     flush,
     adoptSaved,
-    saveChapter,
+    saveChapter: manualSave,
     activeDraft,
     activeRecovery,
-    discardRecoveryOpen,
+    discardRecoveryOpen: dialog.visible,
     setDiscardRecoveryOpen,
-    discardRecoveryLoading,
-    useSavedVersion,
+    discardRecoveryLoading: dialog.reading,
+    useSavedVersion: restoreSavedVersion,
     directoryActions,
-    currentChapterRef,
+    currentChapterRef: chapterPointerRef,
   };
 }

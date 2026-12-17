@@ -1,66 +1,165 @@
 @import "tailwindcss";
-@source "../src/yanfield";
 @source ".";
+@source "../src/yanfield";
 @import "../src/yanfield/app/globals.css";
 
-/* 独立页与插件宿主共用：外层容器纵向排布，并继承主题底色与字体 */
-:host { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--paper); color: var(--ink); font-family: var(--font-ui); }
-
-.yf-app { flex: 1; min-height: 0; height: 100%; overflow: auto; background: var(--paper); color: var(--ink); }
-
-/* 不要再给这里套第二层 .yf-app：globals.css 以 .yf-app 作为浅色 token 作用域，
-   嵌套后会把暗色变量覆盖回浅色，导致宿主暗色主题下插件仍显示浅色。 */
-.yf-content { flex: 1; min-height: 0; height: 100%; overflow: auto; background: var(--paper); color: var(--ink); }
-
-/* 宿主侧栏收起时，框架会把侧栏按钮与新会话按钮移到面板左上角，需要预留左侧净空。 */
-.yf-editor-header { padding-left: calc(var(--dsh-frame-leading-clearance, 0px) + 0.5rem); }
-
-/* macOS 桌面宿主把写作台延伸进原生标题栏：空白区域可拖窗，交互元素恢复正常点击。 */
-:host-context(html[data-platform="darwin"]:not([data-fullscreen])) .yf-editor-header { -webkit-app-region: drag; user-select: none; }
-:host-context(html[data-platform="darwin"]:not([data-fullscreen])) .yf-editor-header :is(button, a[href]) { -webkit-app-region: no-drag; }
-
-.yf-library-drag { display: none; }
-
-@media (min-width: 48rem) {
-  :host-context(html[data-platform="darwin"]:not([data-fullscreen])) .yf-library-drag { display: block; flex: 0 0 1.5rem; -webkit-app-region: drag; user-select: none; }
-  /* 把书架顶部留白的前 24px 让给标题栏拖拽区 */
-  :host-context(html[data-platform="darwin"]:not([data-fullscreen])) .yf-library-body { padding-top: 0.5rem; }
+/* 独立页面与内嵌容器共用的外壳：纵向排布并继承主题底色与字体 */
+:host {
+  flex-direction: column;
+  display: flex;
+  min-block-size: 0;
+  block-size: 100%;
+  color: var(--ysInk);
+  background: var(--ysCanvas);
+  font-family: var(--ysFontUi);
 }
 
-/* Windows 桌面端融合单顶栏（titleBarOverlay）：只在注入 data-desktop-titlebar="overlay" 时生效，纯浏览器零影响 */
-:host-context(html[data-desktop-titlebar="overlay"]) .yf-editor-header { -webkit-app-region: drag; user-select: none; padding-right: max(144px, calc(100vw - env(titlebar-area-width, 100vw) + 12px)); }
-:host-context(html[data-desktop-titlebar="overlay"]) .yf-desktop-titlebar-row { -webkit-app-region: drag; user-select: none; padding-right: max(144px, calc(100vw - env(titlebar-area-width, 100vw) + 12px)); }
-:host-context(html[data-desktop-titlebar="overlay"]) :is(.yf-editor-header, .yf-desktop-titlebar-row) :is(button, a, input, select, textarea, [role="button"], [data-no-drag="true"]) { -webkit-app-region: no-drag; }
-:host-context(html[data-desktop-titlebar="overlay"]) .yf-library-drag { display: block; flex: 0 0 44px; height: 44px; -webkit-app-region: drag; user-select: none; }
-:host-context(html[data-desktop-titlebar="overlay"]) .yf-library-body { padding-top: 0.75rem; }
+.yf-app {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  block-size: 100%;
+  overflow-block: auto;
+  background-color: var(--ysCanvas);
+  color: var(--ysInk);
 
-/* 防止全屏浮层右上角的关闭按钮落进原生 140x44 窗口按钮热区 */
-:host-context(html[data-desktop-titlebar="overlay"]) .yf-portal > div.fixed.inset-0 { padding-top: max(44px, 0.75rem); }
+  & .h-dvh {
+    block-size: 100% !important;
+    max-block-size: 100%;
+  }
 
-.yf-app .h-dvh { height: 100% !important; max-height: 100%; }
-.yf-app .min-h-dvh { min-height: 100% !important; }
+  & .min-h-dvh {
+    min-block-size: 100% !important;
+  }
 
-/* AppShell 根容器（非 flush 页）只有 min-h-dvh，内嵌时高度等于内容高度，
-   里面 h-dvh 的侧栏 height:100% 会退化成 auto 只剩一截；给根容器确定高度后导航与背景才能铺满。 */
-.yf-content > .min-h-dvh { height: 100%; overflow: hidden; }
+  & ::placeholder {
+    color: var(--ysInk3);
+  }
+}
 
-/* 非 flush 页面由正文列滚动，左侧 sticky rail 才有位移空间，不会整页滚走后露出半截背景。 */
-.yf-content > .min-h-dvh > div.flex-1 { min-height: 0; }
-.yf-content > .min-h-dvh > div.flex-1 > main { overflow-y: auto; overscroll-behavior: contain; }
+/* 不要再套第二层 .yf-app：globals.css 用 .yf-app 作为主题令牌作用域，
+   嵌套会覆盖暗色变量，使容器暗色主题下插件仍回退到浅色。 */
+.yf-content {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  block-size: 100%;
+  overflow-block: auto;
+  background-color: var(--ysCanvas);
+  color: var(--ysInk);
 
-.yf-portal { position: fixed; inset: 0; z-index: 80; pointer-events: none; }
-.yf-portal > * { pointer-events: auto; }
+  & > .min-h-dvh {
+    block-size: 100%;
+    overflow-block: hidden;
 
-/* 浅色主题下 --ink-4 作 placeholder 对比度偏低，统一提升到 --ink-3（暗色原本即 ink-3）。 */
-.yf-app ::placeholder { color: var(--ink-3); }
+    & > div.flex-1 {
+      min-block-size: 0;
 
-/* ── 移动窄屏（< 640px）：安全区、滚动条与正文版心 ── */
-.yf-scroll-x { scrollbar-width: none; -ms-overflow-style: none; overscroll-behavior-x: contain; }
-.yf-scroll-x::-webkit-scrollbar { display: none; width: 0; height: 0; }
+      & > main {
+        overflow-block: auto;
+        overscroll-behavior: contain;
+      }
+    }
+  }
+}
+
+/* 侧栏收起时宿主会把入口按钮移到面板左上角，预留左侧净空 */
+.yf-editor-header {
+  padding-inline-start: calc(0.5rem + var(--yf-frame-leading-clearance, 0px));
+}
+
+/* macOS 桌面宿主把写作台延伸进原生标题栏：空白区域可拖窗，交互控件恢复点击 */
+:host-context(html:not([data-fullscreen])[data-platform="darwin"]) {
+  & .yf-editor-header {
+    user-select: none;
+    -webkit-app-region: drag;
+
+    & :is(button, a[href]) {
+      -webkit-app-region: no-drag;
+    }
+  }
+}
+
+@media screen and (min-width: 48em) {
+  :host-context(html:not([data-fullscreen])[data-platform="darwin"]) {
+    & .yf-library-drag {
+      flex: 0 0 1.5rem;
+      display: block;
+      user-select: none;
+      -webkit-app-region: drag;
+    }
+
+    & .yf-library-body {
+      padding-block-start: 0.625rem;
+    }
+  }
+}
+
+.yf-library-drag {
+  display: none;
+}
+
+/* Windows 融合单顶栏（titleBarOverlay）：仅在注入 data-desktop-titlebar="overlay" 时生效 */
+:host-context(html[data-desktop-titlebar="overlay"]) {
+  & .yf-editor-header,
+  & .yf-desktop-titlebar-row {
+    user-select: none;
+    -webkit-app-region: drag;
+    padding-inline-end: max(144px, calc(100vw - env(titlebar-area-width, 100vw) + 12px));
+  }
+
+  & :is(.yf-editor-header, .yf-desktop-titlebar-row) :is(button, a, input, select, textarea, [role="button"], [data-no-drag="true"]) {
+    -webkit-app-region: no-drag;
+  }
+
+  & .yf-library-drag {
+    display: block;
+    flex: 0 0 44px;
+    block-size: 44px;
+    -webkit-app-region: drag;
+    user-select: none;
+  }
+
+  & .yf-library-body {
+    padding-block-start: 0.75rem;
+  }
+
+  & .yf-portal > div.fixed.inset-0 {
+    padding-block-start: max(44px, 0.75rem);
+  }
+}
+
+.yf-portal {
+  inset: 0;
+  position: fixed;
+  pointer-events: none;
+  z-index: 80;
+
+  & > * {
+    pointer-events: auto;
+  }
+}
+
+/* 移动窄屏：隐藏桌面粗滚动条，正文版心收窄 */
+.yf-scroll-x {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+
+  &::-webkit-scrollbar {
+    block-size: 0;
+    inline-size: 0;
+    display: none;
+  }
+}
 
 @media (max-width: 639px) {
-  /* WebView 的桌面样式粗滚动条在 384~412px 宽度上过于突兀，窄屏一律隐藏 */
-  .yf-app *::-webkit-scrollbar, .yf-portal *::-webkit-scrollbar { width: 0; height: 0; }
-  /* 编辑器正文版心：左右固定 16px、顶部收窄，384~412px 宽度下每行约 20~22 字 */
-  .yf-editor-page { padding-left: 16px !important; padding-right: 16px !important; padding-top: 12px !important; }
+  .yf-portal *::-webkit-scrollbar,
+  .yf-app *::-webkit-scrollbar {
+    block-size: 0;
+    inline-size: 0;
+  }
+
+  .yf-editor-page {
+    padding-inline: 16px !important;
+    padding-block-start: 12px !important;
+  }
 }
