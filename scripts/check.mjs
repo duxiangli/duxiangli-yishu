@@ -63,6 +63,14 @@ async function checkArtifacts() {
       if (info.size < 32) record(`${rel} 内容过小`)
     } catch { record(`缺少 ${rel}`) }
   }
+  // 随包第三方开源许可通知硬门禁：缺失 React 许可全文或 Meta Platforms 版权声明即失败
+  const noticeRel = "dist/standalone/THIRD_PARTY_NOTICES.txt"
+  try {
+    const notice = await readFile(at(noticeRel), "utf8")
+    if (!notice.trim()) record(`${noticeRel} 为空`)
+    if (!notice.includes("Permission is hereby granted, free of charge")) record(`${noticeRel} 缺少 MIT 许可全文`)
+    if (!notice.includes("Meta Platforms")) record(`${noticeRel} 缺少 React 的 Meta Platforms 版权声明`)
+  } catch { record(`缺少 ${noticeRel}`) }
 }
 
 await checkManifest()

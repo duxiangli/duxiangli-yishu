@@ -16,9 +16,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22
+          node-version: 24
           package-manager-cache: false
       - name: 标签必须匹配 package.json 版本
         run: |
@@ -33,6 +34,26 @@ jobs:
         run: npm test
       - name: 运行静态检查
         run: npm run check
+      - name: 构建独立版产物与路由表
+        run: npm run build:standalone
+      - name: 洁净室台账核对
+        run: npm run check:cleanroom
+      - name: 洁净室契约测试
+        run: npm run test:cleanroom
+      - name: 安全审计回归
+        run: npm run test:audit
+      - name: 记忆引擎回归
+        run: npm run test:memory
+      - name: 同步合并回归
+        run: npm run test:sync
+      - name: 扩展回归
+        run: npm run test:extended
+      - name: AI 检索评测
+        run: npm run eval:ai
+      - name: P0 锁与恢复回归
+        run: npm run test:p0
+      - name: 构建移动端 Web 产物
+        run: npm --prefix mobile run build:web
       - name: 生成软件物料清单（SBOM）
         run: node scripts/generate-sbom.mjs --out "$RUNNER_TEMP/yishu-sbom.cdx.json"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -52,7 +73,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
       - name: 核对版本标签（Windows）
         shell: pwsh
@@ -65,6 +86,10 @@ jobs:
       - run: npm ci
       - name: 桌面端构建与冒烟
         run: npm run test:desktop
+      - name: 设置与梗库真实浏览器 E2E
+        run: npm run test:e2e:ui
+      - name: 离线资源检查
+        run: node scripts/p1-offline-smoke.mjs
       # electron-builder 打 NSIS 安装程序（dist:win 封装了 build:desktop + electron-builder --win）
       - name: 打包 NSIS 安装程序
         run: npm run dist:win -- --publish never

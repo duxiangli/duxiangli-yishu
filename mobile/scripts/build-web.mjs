@@ -19,6 +19,7 @@ const outDir = path.join(mobileRoot, "www")
 const require = createRequire(path.join(root, "package.json"))
 const esbuild = require("esbuild")
 const { assertOfflineArtifacts } = await import(pathToFileURL(path.join(root, "scripts", "offline-resources.mjs")).href)
+const { emitThirdPartyNotices } = await import(pathToFileURL(path.join(root, "scripts", "third-party-notices.mjs")).href)
 
 for (const required of ["client/styles.generated.css"]) {
   if (!existsSync(path.join(root, required))) {
@@ -69,7 +70,7 @@ function atAliasPlugin() {
 const buildStamp = new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
 await mkdir(outDir, { recursive: true })
 
-await esbuild.build({
+const appBuild = await esbuild.build({
   entryPoints: [path.join(mobileRoot, "src", "main.tsx")],
   outfile: path.join(outDir, "app.js"),
   bundle: true,
@@ -87,6 +88,7 @@ await esbuild.build({
   minify: true,
   keepNames: true,
   legalComments: "none",
+  metafile: true,
   logLevel: "info",
 })
 
@@ -103,5 +105,12 @@ for (const asset of [
 ]) {
   await copyFile(path.join(root, "assets", "brand", asset), path.join(outDir, asset))
 }
+await emitThirdPartyNotices({
+  target: "mobile",
+  outDir,
+  metafiles: [appBuild.metafile],
+  cwd: process.cwd(),
+  packageRoots: [mobileRoot, root],
+})
 await assertOfflineArtifacts(outDir, mobileRoot)
 console.log("[yanfield-mobile] built mobile/www (app.js + index.html; offline resource gate ok)")

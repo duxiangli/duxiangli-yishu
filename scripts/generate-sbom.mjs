@@ -1,13 +1,27 @@
 /**
- * Zero-dependency CycloneDX 1.5 SBOM generator reading package.json + package-lock.json.
- * Usage: node scripts/generate-sbom.mjs [--out dist/sbom.cdx.json]
+ * Zero-dependency CycloneDX 1.5 SBOM generator.
+ *
+ * 数据源：
+ *  - package.json + package-lock.json（主仓）
+ *  - mobile/package-lock.json（移动端，存在时合并）
+ *  - dist/standalone/bundle-manifest.json、dist/desktop/bundle-manifest.json、mobile/www/bundle-manifest.json
+ *    （真实进入分发产物的第三方包一律标为 scope=required，绝不误标 excluded）
+ *
+ * 用法：node scripts/generate-sbom.mjs [--out dist/sbom.cdx.json]
  */
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const PROPRIETARY_LICENSE_NAME = "Proprietary - Copyright (c) 2026 duxiangli. All Rights Reserved.";
+const BUNDLE_MANIFESTS = [
+  "dist/standalone/bundle-manifest.json",
+  "dist/desktop/bundle-manifest.json",
+  "mobile/www/bundle-manifest.json",
+];
 
 function parseArgs(argv) {
   let outPath = path.join(root, "dist", "sbom.cdx.json");
@@ -65,15 +79,38 @@ function parseIntegrityHashes(integrity) {
   return hashes;
 }
 
-function parseLicenses(license) {
+function licenseRaw(value) {
+  if (typeof value === "string") return value.trim();
+  if (value && typeof value === "object" && !Array.isArray(value) && typeof value.type === "string") {
+    return value.type.trim();
+  }
+  return "";
+}
+
+function licenseEntryFromString(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed === "UNLICENSED") return { license: { name: PROPRIETARY_LICENSE_NAME } };
+  if (/\s(?:OR|AND|WITH)\s|[()]/.test(trimmed)) return { expression: trimmed };
+  return { license: { id: trimmed } };
+}
+
+function parseLicenses(license, options = {}) {
+  const { isRoot = false } = options;
   if (typeof license === "string" && license.trim()) {
-    return [{ license: { id: license.trim() } }];
+    const raw = license.trim();
+    if (isRoot && raw === "UNLICENSED") return [{ license: { name: PROPRIETARY_LICENSE_NAME } }];
+    const entry = licenseEntryFromString(raw);
+    return entry ? [entry] : undefined;
   }
   if (Array.isArray(license)) {
-    const ids = license
-      .map((item) => (typeof item === "string" ? item : item?.type))
-      .filter((item) => typeof item === "string" && item.trim());
-    if (ids.length) return ids.map((id) => ({ license: { id: id.trim() } }));
+    const entries = [];
+    for (const item of license) {
+      const raw = licenseRaw(item);
+      const entry = raw ? licenseEntryFromString(raw) : null;
+      if (entry) entries.push(entry);
+    }
+    return entries.length ? entries : undefined;
   }
   return undefined;
 }
@@ -89,74 +126,162 @@ function resolveDepKey(fromKey, depName, packages) {
   }
 }
 
+async function readJsonIfExists(relPath) {
+  const absolute = path.join(root, relPath);
+  if (!existsSync(absolute)) return null;
+  try {
+    return JSON.parse(await readFile(absolute, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
 const { outPath } = parseArgs(process.argv.slice(2));
 const pkg = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
-const lock = JSON.parse(await readFile(path.join(root, "package-lock.json"), "utf8"));
-const packages = lock.packages && typeof lock.packages === "object" ? lock.packages : {};
+const mainLock = JSON.parse(await readFile(path.join(root, "package-lock.json"), "utf8"));
+const mobileLock = await readJsonIfExists("mobile/package-lock.json");
 
-const rootName = pkg.name || lock.name || "yishu";
-const rootVersion = pkg.version || lock.version || "0.0.0";
+const rootName = pkg.name || mainLock.name || "yishu";
+const rootVersion = pkg.version || mainLock.version || "0.0.0";
 const rootRef = buildPurl(rootName, rootVersion);
 
-const keyToRef = new Map();
-keyToRef.set("", rootRef);
+/* 真实进入分发产物的组件：用于强制 scope=required 并补全上游依赖标记 */
+const bundled = new Map();
+for (const rel of BUNDLE_MANIFESTS) {
+  const manifest = await readJsonIfExists(rel);
+  for (const item of manifest?.packages ?? []) {
+    if (!item || typeof item.name !== "string" || typeof item.version !== "string") continue;
+    const ref = buildPurl(item.name, item.version);
+    const current = bundled.get(ref) ?? { name: item.name, version: item.version, bytes: 0, license: "", targets: [] };
+    current.bytes = Math.max(current.bytes, Number(item.bytes ?? 0));
+    if (!current.license && typeof item.license === "string") current.license = item.license;
+    current.targets.push(manifest.target ?? rel);
+    bundled.set(ref, current);
+  }
+}
+
 const byRef = new Map();
+const depMap = new Map();
+const rootDeps = new Set();
 
-for (const [lockKey, entry] of Object.entries(packages)) {
-  if (!lockKey || !entry || typeof entry !== "object") continue;
-  const name = packageNameFromLockKey(lockKey, entry);
-  const version = typeof entry.version === "string" ? entry.version : "";
-  if (!name || !version) continue;
+function upgradeScope(component, scope) {
+  if (scope === "required") component.scope = "required";
+  else if (component.scope !== "required" && scope === "optional") component.scope = "optional";
+}
 
+function addComponent({ name, version, scope, hashes, licenses }) {
+  if (!name || !version) return;
   const bomRef = buildPurl(name, version);
-  keyToRef.set(lockKey, bomRef);
-
-  const scope = entry.optional
-    ? "optional"
-    : entry.dev && !entry.devOptional
-      ? "excluded"
-      : "required";
-  const hashes = parseIntegrityHashes(entry.integrity);
-  const licenses = parseLicenses(entry.license);
-
+  const forcedRequired = bundled.has(bomRef);
+  const finalScope = forcedRequired ? "required" : scope;
   const existing = byRef.get(bomRef);
   if (existing) {
-    if (existing.scope !== "required" && scope === "required") existing.scope = "required";
-    continue;
+    upgradeScope(existing, finalScope);
+    if (!existing.hashes && hashes?.length) existing.hashes = hashes;
+    if (!existing.licenses && licenses?.length) existing.licenses = licenses;
+    return;
   }
-
   const component = {
     type: "library",
     "bom-ref": bomRef,
     name,
     version,
     purl: bomRef,
-    scope,
+    scope: finalScope,
   };
-  if (hashes.length) component.hashes = hashes;
-  if (licenses) component.licenses = licenses;
+  if (hashes?.length) component.hashes = hashes;
+  if (licenses?.length) component.licenses = licenses;
   byRef.set(bomRef, component);
 }
 
-const depMap = new Map();
-for (const [lockKey, entry] of Object.entries(packages)) {
-  const fromRef = keyToRef.get(lockKey);
-  if (!fromRef || !entry || typeof entry !== "object") continue;
-  const depNames = new Set([
-    ...Object.keys(entry.dependencies ?? {}),
-    ...Object.keys(entry.optionalDependencies ?? {}),
-    ...(lockKey === "" ? Object.keys(entry.devDependencies ?? {}) : []),
-  ]);
-  if (!depMap.has(fromRef)) depMap.set(fromRef, new Set());
-  const targetSet = depMap.get(fromRef);
-  for (const depName of depNames) {
-    const resolvedKey = resolveDepKey(lockKey, depName, packages);
-    const targetRef = resolvedKey ? keyToRef.get(resolvedKey) : null;
-    if (targetRef) targetSet.add(targetRef);
+function ingestLock(lock, { isMobile = false } = {}) {
+  const packages = lock && typeof lock.packages === "object" && lock.packages ? lock.packages : {};
+  const keyToRef = new Map();
+  keyToRef.set("", rootRef);
+
+  for (const [lockKey, entry] of Object.entries(packages)) {
+    if (!lockKey || !entry || typeof entry !== "object") continue;
+    const name = packageNameFromLockKey(lockKey, entry);
+    const version = typeof entry.version === "string" ? entry.version : "";
+    if (!name || !version) continue;
+    const bomRef = buildPurl(name, version);
+    keyToRef.set(lockKey, bomRef);
+    const scope = entry.optional
+      ? "optional"
+      : entry.dev && !entry.devOptional
+        ? "excluded"
+        : "required";
+    addComponent({
+      name,
+      version,
+      scope,
+      hashes: parseIntegrityHashes(entry.integrity),
+      licenses: parseLicenses(entry.license),
+    });
+  }
+
+  for (const [lockKey, entry] of Object.entries(packages)) {
+    if (!entry || typeof entry !== "object") continue;
+    const fromRef = keyToRef.get(lockKey);
+    if (!fromRef) continue;
+    const depNames = new Set([
+      ...Object.keys(entry.dependencies ?? {}),
+      ...Object.keys(entry.optionalDependencies ?? {}),
+      ...(lockKey === "" ? Object.keys(entry.devDependencies ?? {}) : []),
+    ]);
+    if (lockKey === "" && isMobile) {
+      // 移动端根依赖直接挂到主仓根组件，避免出现第二个孤儿根节点
+      for (const depName of Object.keys(entry.dependencies ?? {})) {
+        const resolvedKey = resolveDepKey("", depName, packages);
+        const targetRef = resolvedKey ? keyToRef.get(resolvedKey) : null;
+        if (targetRef) rootDeps.add(targetRef);
+      }
+      continue;
+    }
+    if (!depMap.has(fromRef)) depMap.set(fromRef, new Set());
+    const targetSet = depMap.get(fromRef);
+    for (const depName of depNames) {
+      const resolvedKey = resolveDepKey(lockKey, depName, packages);
+      const targetRef = resolvedKey ? keyToRef.get(resolvedKey) : null;
+      if (targetRef) targetSet.add(targetRef);
+    }
   }
 }
 
-const rootLicenses = parseLicenses(pkg.license);
+ingestLock(mainLock);
+if (mobileLock) ingestLock(mobileLock, { isMobile: true });
+
+/* 兜底：仅在 bundle-manifest 出现、锁文件缺失的组件也必须进入 SBOM 且为 required */
+for (const [bomRef, item] of bundled) {
+  const existing = byRef.get(bomRef);
+  if (existing) {
+    upgradeScope(existing, "required");
+    continue;
+  }
+  let licenseRawValue = item.license;
+  for (const lock of [mainLock, mobileLock]) {
+    for (const [lockKey, entry] of Object.entries(lock?.packages ?? {})) {
+      if (!lockKey || !entry || typeof entry !== "object") continue;
+      if (packageNameFromLockKey(lockKey, entry) !== item.name || entry.version !== item.version) continue;
+      if (typeof entry.license === "string") licenseRawValue = entry.license;
+    }
+  }
+  addComponent({
+    name: item.name,
+    version: item.version,
+    scope: "required",
+    hashes: [],
+    licenses: parseLicenses(licenseRawValue),
+  });
+}
+
+const rootLicenses = parseLicenses(pkg.license, { isRoot: true });
+if (rootDeps.size > 0) {
+  const existing = depMap.get(rootRef) ?? new Set();
+  for (const ref of rootDeps) existing.add(ref);
+  depMap.set(rootRef, existing);
+}
+
 const bom = {
   bomFormat: "CycloneDX",
   specVersion: "1.5",
@@ -192,4 +317,5 @@ const bom = {
 await mkdir(path.dirname(outPath), { recursive: true });
 await writeFile(outPath, `${JSON.stringify(bom, null, 2)}\n`, "utf8");
 const relOut = path.relative(root, outPath).replaceAll("\\", "/");
-console.log(`[yishu] sbom ok (${bom.components.length} components -> ${relOut})`);
+const required = bom.components.filter((item) => item.scope === "required").length;
+console.log(`[yishu] sbom ok (${bom.components.length} components, ${required} required, bundled manifests ${bundled.size} -> ${relOut})`);

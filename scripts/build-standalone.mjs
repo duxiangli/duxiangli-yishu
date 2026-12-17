@@ -9,6 +9,7 @@ import { copyFile, mkdir, readFile } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { assertOfflineArtifacts } from "./offline-resources.mjs"
+import { emitThirdPartyNotices } from "./third-party-notices.mjs"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const deskRoot = path.join(root, "src", "yanfield")
@@ -66,7 +67,7 @@ function atAliasPlugin() {
 const buildStamp = new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
 await mkdir(outDir, { recursive: true })
 
-await build({
+const appBuild = await build({
   entryPoints: [path.join(root, "standalone", "main.tsx")],
   outfile: path.join(outDir, "app.js"),
   bundle: true,
@@ -84,10 +85,11 @@ await build({
   minify: true,
   keepNames: true,
   legalComments: "none",
+  metafile: true,
   logLevel: "info",
 })
 
-await build({
+const serverBuild = await build({
   entryPoints: [path.join(root, "standalone", "cli.ts")],
   outfile: path.join(outDir, "server.mjs"),
   bundle: true,
@@ -99,6 +101,7 @@ await build({
   },
   plugins: [atAliasPlugin()],
   legalComments: "none",
+  metafile: true,
   logLevel: "info",
   banner: { js: "// yanfield standalone server. Built by scripts/build-standalone.mjs.\nimport { createRequire as __yfCreateRequire } from \"node:module\"; const require = __yfCreateRequire(import.meta.url);" },
 })
@@ -119,5 +122,6 @@ for (const asset of [
 ]) {
   await copyFile(path.join(root, "assets", "brand", asset), path.join(outDir, asset))
 }
+await emitThirdPartyNotices({ target: "standalone", outDir, metafiles: [appBuild.metafile, serverBuild.metafile], cwd: process.cwd() })
 await assertOfflineArtifacts(outDir, root)
 console.log("[yanfield] built dist/standalone (server.mjs + app.js + index.html; offline resource gate ok)")

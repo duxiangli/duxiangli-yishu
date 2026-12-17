@@ -4,7 +4,7 @@
  * 只做编排——Provider / 设置的准备在 `seed-providers.ts`，示例作品内容在 `demo-book.ts`。
  * 幂等：`ensureReady()` 全局只成功执行一次，且每个步骤自身重复执行也不会多写一行。
  */
-import { get } from "./db";
+import { get, nowIso, run } from "./db";
 import { BUILTIN_PRESETS } from "./defaults";
 import {
   DEMO_BLUEPRINTS,
@@ -26,9 +26,8 @@ import { reconcileInterruptedRuns } from "./db/runtime-reconcile";
 import { ensureDefaultSettings, ensureDemoProvider, ensureEnvProviders, ensureHarnessProvider } from "./seed-providers";
 import type { Chapter, Novel, Volume } from "./types";
 
-/** 旧版示例作品的痕迹：`resetDemo()` 一并清掉，免得旧装残留。 */
-const LEGACY_DEMO_AUTHORS = ["易书示例", "砚田示例"];
-const LEGACY_DEMO_TITLES = ["长夜行", "潮信"];
+/** `app_settings` 中登记示例作品 ID 的持久化键：resetDemo 只删除这里登记过的作品。 */
+const DEMO_IDS_KEY = "demo_novel_ids";
 
 let ready = false;
 let initializing: Promise<void> | undefined;
@@ -143,7 +142,30 @@ function writeIntroChat(novel: Novel, chapters: Chapter[]): void {
   });
 }
 
-/** 写入示例作品：卷 → 章 → 大纲/章纲 → 角色 → 设定 → 档案 → 示例对话。 */
+function readDemoNovelIds(): string[] {
+  try {
+    const row = get<{ value: string }>("SELECT value FROM app_settings WHERE key = ?", [DEMO_IDS_KEY]);
+    if (!row?.value) return [];
+    const parsed: unknown = JSON.parse(row.value);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string" && id.length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeDemoNovelIds(ids: string[]): void {
+  const unique = [...new Set(ids)];
+  run(
+    "INSERT INTO app_settings (key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+    [DEMO_IDS_KEY, JSON.stringify(unique), nowIso()],
+  );
+}
+
+function registerDemoNovel(novelId: string): void {
+  writeDemoNovelIds([...readDemoNovelIds(), novelId]);
+}
+
+/** 写入示例作品：卷 → 章 → 大纲/章纲 → 角色 → 设定 → 档案 → 示例对话；并登记示例 ID 供重置精准清理。 */
 export function seedDemo(): Novel {
   const novel = repo.createNovel(DEMO_NOVEL);
   const volumes = createVolumes(novel);
@@ -154,16 +176,19 @@ export function seedDemo(): Novel {
   writeReferenceData(novel);
   writeArchives(novel, chapters);
   writeIntroChat(novel, chapters);
+  registerDemoNovel(novel.id);
 
   return novel;
 }
 
-/** 开发脚本用：清掉示例作品再重新铺一份。 */
+/** 开发脚本用：只删除登记在 demo_novel_ids 中的示例作品，再重新铺一份。 */
 export function resetDemo(): { ok: true; novelId: string } {
-  for (const novel of repo.listNovels()) {
-    const looksLikeDemo = LEGACY_DEMO_AUTHORS.includes(novel.author) || LEGACY_DEMO_TITLES.includes(novel.title);
-    if (looksLikeDemo) repo.deleteNovel(novel.id);
+  const registered = readDemoNovelIds();
+  const existing = new Set(repo.listNovels().map((novel) => novel.id));
+  for (const id of registered) {
+    if (existing.has(id)) repo.deleteNovel(id);
   }
+  writeDemoNovelIds([]);
   return { ok: true, novelId: seedDemo().id };
 }
 

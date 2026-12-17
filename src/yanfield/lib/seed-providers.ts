@@ -107,7 +107,7 @@ export async function ensureHarnessProvider(): Promise<ProviderConfig | undefine
     const route = (await bridge?.preferredProviderRoute?.()) ?? (await bridge?.providerRoute?.()) ?? "deepseek";
     const discovered = (await bridge?.discoverModels(route).catch(() => [])) ?? [];
     provider = repo.createProvider({
-      name: "DeepSeek Harness",
+      name: "宿主托管模型服务",
       kind: "harness",
       baseUrl: `harness:${route}`,
       apiKey: "",

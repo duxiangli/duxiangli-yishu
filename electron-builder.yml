@@ -6,6 +6,10 @@ directories:
 files:
   - dist/desktop/**/*
   - dist/standalone/**/*
+  - dist/desktop/THIRD_PARTY_NOTICES.txt
+  - dist/standalone/THIRD_PARTY_NOTICES.txt
+  - LICENSE
+  - THIRD_PARTY_NOTICES.md
   - package.json
 asar: true
 # 源码 package.json 没有 main 入口；只在桌面包内覆盖为桌面主进程。

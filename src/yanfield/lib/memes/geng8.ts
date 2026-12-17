@@ -172,7 +172,7 @@ export async function fetchGeng8Page(input: {
       redirect: "error",
       headers: { Accept: "text/html,application/xhtml+xml" },
     });
-    const httpStatus = res.status;
+    httpStatus = res.status;
     if (!res.ok) throw new Geng8Error(`梗吧词典返回 ${res.status}，请稍后重试或换用其它分类。`, 502);
     html = await res.text();
   } catch (error) {
