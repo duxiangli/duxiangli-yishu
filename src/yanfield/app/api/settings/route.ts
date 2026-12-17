@@ -1,24 +1,31 @@
-import * as repo from "@/lib/repo";
-import { bad as reject, handle as route, ok as respond } from "@/lib/api-utils";
+import * as store from "@/lib/repo";
+import * as api from "@/lib/api-utils";
+import * as httpUtil from "@/app/api/_lib/http";
+import * as settingsLib from "@/app/api/_lib/settings";
 import type { AppSettings } from "@/lib/types";
-import { readBody as readJsonBody } from "@/app/api/_lib/http";
-import { buildSettingsPatch as patchSettings } from "@/app/api/_lib/settings";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** 统一在设置响应上附带「实际生效」的单价（用户未填时用内置价目表）。 */
+const NOTHING_TO_UPDATE = "没有可更新的设置字段";
+
 function withPricing(settings: AppSettings): AppSettings {
-  return { ...settings, aiPricing: repo.getEffectiveAiPricing(settings) };
+  const aiPricing = store.getEffectiveAiPricing(settings);
+  return { ...settings, aiPricing };
 }
 
-export const GET = route(async () => respond(withPricing(repo.getSettings())));
+async function loadSettings() {
+  return api.ok(withPricing(store.getSettings()));
+}
 
-export const PATCH = route(async (request) => {
-  const input = await readJsonBody(request);
-  const current = repo.getSettings();
-  const patch = patchSettings(current, input);
-  if (Object.keys(patch).length === 0) return reject("没有可更新的设置字段");
-  const saved = repo.saveSettings(patch);
-  return respond(withPricing(saved));
-});
+async function patchSettings(request: Request) {
+  const payload = await httpUtil.readBody(request);
+  const before = store.getSettings();
+  const changes = settingsLib.buildSettingsPatch(before, payload);
+  const changedCount = Object.entries(changes).length;
+  if (changedCount === 0) return api.bad(NOTHING_TO_UPDATE);
+  return api.ok(withPricing(store.saveSettings(changes)));
+}
+
+export const GET = api.handle(loadSettings);
+export const PATCH = api.handle(patchSettings);

@@ -1,24 +1,39 @@
 /**
  * GET /api/providers/harness
- * 列出 DSH 宿主里可用的模型路由（账号登录 / 官方 API Key）与各自能用的模型，
- * 供「模型服务」页做路由切换与模型同步。
+ * 返回宿主可用的模型路由、各路由下的模型以及当前激活项，
+ * 供「模型服务」页面切换路由和同步模型目录。
  */
-import { getHarnessBridge as readBridge } from "@/lib/ai/harness-bridge";
-import { getProvider as findProvider, getSettings as readSettings } from "@/lib/repo";
-import { handle as route, ok as respond } from "@/lib/api-utils";
+import * as store from "@/lib/repo";
+import * as api from "@/lib/api-utils";
+import * as bridgeModule from "@/lib/ai/harness-bridge";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const NO_BRIDGE = { routes: [], current: null, defaultModel: null };
+const HARNESS_KIND = "harness";
 
-export const GET = route(async () => {
-  const bridge = readBridge();
-  if (!bridge) return respond(NO_BRIDGE);
+async function collectRoutes(
+  active: bridgeModule.HarnessBridge,
+): Promise<bridgeModule.HarnessRouteOption[]> {
+  if (typeof active.listRoutes !== "function") return [];
+  return active.listRoutes();
+}
 
-  const availableRoutes = typeof bridge.listRoutes === "function" ? await bridge.listRoutes() : [];
-  const providerId = readSettings().models.chat.providerId;
-  const active = providerId ? findProvider(providerId) : undefined;
-  const current = active?.kind === "harness" && active.enabled ? active.baseUrl : null;
-  return respond({ routes: availableRoutes, current, defaultModel: bridge.defaultModel() });
-});
+async function respondWithRoutes() {
+  const readBridge = bridgeModule.getHarnessBridge;
+  const active = readBridge();
+  if (active === null) {
+    return api.ok({ routes: [], defaultModel: null, current: null });
+  }
+
+  const settings = store.getSettings();
+  const chatProviderId = settings.models.chat.providerId;
+  const chosen = chatProviderId ? store.getProvider(chatProviderId) : undefined;
+  const harnessActive = chosen?.kind === HARNESS_KIND && chosen.enabled === true;
+  const current = harnessActive ? chosen?.baseUrl : null;
+  const routes = await collectRoutes(active);
+  const defaultModel = active.defaultModel();
+  return api.ok({ routes, current, defaultModel });
+}
+
+export const GET = api.handle(respondWithRoutes);

@@ -1,103 +1,148 @@
-import type { StoryArchive } from "@/lib/types";
+import type * as types from "@/lib/types";
 
-/** 档案提取的结构化结果（不含 id、章节等元数据）。 */
+const FLOOR_TOKENS = 4096;
+const CEILING_TOKENS = 16384;
+
+/** 档案抽取业务数据（章节关联等元数据由外层补充）。 */
 export type ArchivePayload = Pick<
-  StoryArchive,
-  "chapterSummary" | "characterStates" | "settingStates" | "ledger" | "timeline" | "foreshadows" | "conflicts"
+  types.StoryArchive,
+  | "conflicts"
+  | "foreshadows"
+  | "timeline"
+  | "ledger"
+  | "settingStates"
+  | "characterStates"
+  | "chapterSummary"
 >;
 
-const BUDGET_BASE = 4096;
-const BUDGET_CAP = 16384;
-
-function wantedBudget(attempt: number, configuredMax: number): number {
-  if (configuredMax > 0) return configuredMax;
-  return Math.min(BUDGET_CAP, BUDGET_BASE * (attempt + 1));
+function stepBudget(retryIndex: number, userCap: number): number {
+  if (userCap > 0) return userCap;
+  const grown = FLOOR_TOKENS * (retryIndex + 1);
+  return grown > CEILING_TOKENS ? CEILING_TOKENS : grown;
 }
 
-/**
- * 档案 JSON 的输出上限：思考型模型的推理也会占用这部分额度，2000 这类小值很容易截断。
- * 有模型声明的上限就不超过它；没有声明时用一个大多数模型都接受的默认值。
- */
-export function archiveOutputBudget(declaredMax?: number, attempt = 0, configuredMax = 0): number {
-  const wanted = wantedBudget(attempt, configuredMax);
-  if (declaredMax && declaredMax > 0) return Math.min(declaredMax, wanted);
-  if (configuredMax > 0) return configuredMax;
-  return Math.max(BUDGET_BASE, wanted);
-}
-
-/** 控制档案篇幅，避免长章节把输出撑爆；重试时用更严格的精简版。 */
-export function archiveLengthRules(compact: boolean): string {
-  if (compact) {
-    return "篇幅要求（上一次输出超长被截断，这次务必精简）：chapterSummary 不超过 80 字；每个数组最多 6 条，只留最关键项；每个字段不超过 30 字，只写要点，切勿复述原文。";
+/** 计算档案 JSON 的最大输出 token 数；思考模型的推理同样计入该额度。 */
+export function archiveOutputBudget(
+  modelMax?: number,
+  retryIndex = 0,
+  userCap = 0,
+): number {
+  const ceiling = stepBudget(retryIndex, userCap);
+  if (typeof modelMax === "number" && modelMax > 0) {
+    return modelMax < ceiling ? modelMax : ceiling;
   }
-  return "篇幅要求：chapterSummary 不超过 150 字；每个数组最多 12 条；每个字段不超过 60 字，只写要点，不要大段复述原文。";
+  if (userCap > 0) return userCap;
+  return ceiling < FLOOR_TOKENS ? FLOOR_TOKENS : ceiling;
 }
 
-export const MANUAL_ARCHIVE_RULES = `作者已经亲手校订过本章档案（见【作者校订的档案】），凡是作者写下的内容都视为准确：
-- 作者已经写出的条目必须原样保留，不得删除或改写；同一个角色 / 设定 / 资源 / 伏笔继续沿用作者的写法，只能补写作者留空的字段。
-- 正文中出现、但作者校订稿里还没有的新事实，照常补充。
-- 若作者校订的内容与正文明显对不上：以作者版本为准保留，并在 conflicts 中新增一条，topic 写成「档案与正文不一致：<要点>」，detail 引用正文原句，同时注明「档案已按你的校订保留，请同步修改正文」。`;
+export const MANUAL_ARCHIVE_RULES = `本章档案此前由作者亲手修改，见下方【作者校订的档案】；作者写下的每个字段都应视作准确：
+- 凡是作者填过的条目，请照原样保留下来，不可删掉或改写；同一个角色、设定、资源或伏笔沿用作者的表述，只把作者没填的字段补全。
+- 正文里出现而作者修订稿尚未收录的新事实，照常补充即可。
+- 万一作者的校订和正文明显冲突：保留作者版本，并向 conflicts 追加一条记录，topic 填「档案与正文不一致：<要点>」，detail 摘录正文原句，另外注明「档案已按你的校订保留，请同步修改正文」。`;
 
-function selectPayload(archive: ArchivePayload): ArchivePayload {
-  const { chapterSummary, characterStates, settingStates, ledger, timeline, foreshadows, conflicts } = archive;
-  return { chapterSummary, characterStates, settingStates, ledger, timeline, foreshadows, conflicts };
+/** 返回档案篇幅约束；重试场景下收紧条目数与字数。 */
+export function archiveLengthRules(retrying: boolean): string {
+  if (retrying) {
+    return "上一轮因篇幅过长被截断，本次请精简输出：chapterSummary 限制 80 字；各数组最多收录 6 条；单个字段限 30 字以内，写出要点即可，别整段照抄原文。";
+  }
+  return "本章档案请控制长度：chapterSummary 限制 150 字；各数组最多收录 12 条；单个字段限 60 字以内，写出要点即可，别整段照抄原文。";
 }
 
-export function manualArchiveBlock(archive: ArchivePayload): string {
-  return `【作者校订的档案】\n${JSON.stringify(selectPayload(archive))}`;
+const ARCHIVE_FIELDS = [
+  "chapterSummary",
+  "characterStates",
+  "settingStates",
+  "ledger",
+  "timeline",
+  "foreshadows",
+  "conflicts",
+] as const;
+
+function orderedPayload(source: ArchivePayload): ArchivePayload {
+  const pairs = ARCHIVE_FIELDS.map((field) => [field, source[field]] as const);
+  return Object.fromEntries(pairs) as ArchivePayload;
 }
 
-const cleanText = (value: string | undefined): string => (value ?? "").trim();
+const MANUAL_PREFIX = "【作者校订的档案】\n";
 
-/** 同 key 的条目以作者版本为准，作者留空的字段才用 AI 的；AI 新增的条目追加在后面。 */
-function mergeEntries<T extends object>(manual: T[], incoming: T[], identify: (entry: T) => string): T[] {
-  const merged = manual.map((entry) => ({ ...entry }));
-  const firstIndexByKey = new Map<string, number>();
-  merged.forEach((entry, index) => {
-    const key = identify(entry);
-    if (key && !firstIndexByKey.has(key)) firstIndexByKey.set(key, index);
+export function manualArchiveBlock(authored: ArchivePayload): string {
+  const encoded = JSON.stringify(orderedPayload(authored));
+  return MANUAL_PREFIX + encoded;
+}
+
+const textOrBlank = (input: string | undefined): string => (input ? input.trim() : "");
+
+function isBlankField(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  return value.trim().length === 0;
+}
+
+type MutableFields = { [key: string]: unknown };
+
+function mergeByKey<T extends object>(
+  authored: T[],
+  generated: T[],
+  keyFor: (entry: T) => string,
+): T[] {
+  const merged = authored.map((entry) => Object.assign({}, entry));
+  const positions: Map<string, number> = new Map();
+  merged.forEach((entry, position) => {
+    const key = keyFor(entry);
+    if (key.length === 0) return;
+    if (!positions.has(key)) positions.set(key, position);
   });
-  for (const next of incoming) {
-    const key = identify(next);
-    const existingIndex = key ? firstIndexByKey.get(key) : undefined;
-    if (existingIndex === undefined) {
-      if (key) firstIndexByKey.set(key, merged.length);
-      merged.push({ ...next });
+
+  for (const entry of generated) {
+    const key = keyFor(entry);
+    const found = key.length > 0 ? positions.get(key) : undefined;
+    if (found === undefined) {
+      if (key.length > 0) positions.set(key, merged.length);
+      merged.push(Object.assign({}, entry));
       continue;
     }
-    const target = merged[existingIndex] as Record<string, unknown>;
-    for (const [field, value] of Object.entries(next)) {
-      const current = target[field];
-      if (typeof current === "string" && !cleanText(current) && typeof value === "string") {
-        target[field] = value;
-      }
+    const base = merged[found] as MutableFields;
+    for (const pair of Object.entries(entry)) {
+      const [field, incoming] = pair;
+      if (typeof incoming !== "string") continue;
+      if (!isBlankField(base[field])) continue;
+      base[field] = incoming;
     }
   }
   return merged;
 }
 
-const timelineIdentity = (entry: { storyTime: string; event: string }): string => {
-  const combined = `${cleanText(entry.storyTime)}|${cleanText(entry.event)}`;
-  return combined === "|" ? "" : combined;
-};
+function timelineSignature(entry: { storyTime: string; event: string }): string {
+  const pieces = [textOrBlank(entry.storyTime), textOrBlank(entry.event)];
+  return pieces.some((piece) => piece.length > 0) ? pieces.join("|") : "";
+}
 
-/**
- * 兜底合并：即使模型没有遵守「保留作者条目」，作者写过的内容也不会丢。
- * 返回合并结果和新增的冲突条数，方便界面提醒作者去改正文。
- */
-export function mergeManualArchive(manual: ArchivePayload, extracted: ArchivePayload): { payload: ArchivePayload; newConflicts: number } {
-  const conflicts = mergeEntries(manual.conflicts, extracted.conflicts, (entry) => cleanText(entry.topic) || cleanText(entry.detail));
+function conflictSignature(entry: { topic: string; detail: string }): string {
+  const topic = textOrBlank(entry.topic);
+  if (topic.length > 0) return topic;
+  return textOrBlank(entry.detail);
+}
+
+type MergeResult = { payload: ArchivePayload; newConflicts: number };
+
+/** 兜底合并模型结果与作者手改版本，确保作者内容不丢失。 */
+export function mergeManualArchive(
+  authored: ArchivePayload,
+  generated: ArchivePayload,
+): MergeResult {
+  const conflicts = mergeByKey(authored.conflicts, generated.conflicts, conflictSignature);
+  const authoredSummary = textOrBlank(authored.chapterSummary);
   const payload: ArchivePayload = {
-    chapterSummary: cleanText(manual.chapterSummary) ? manual.chapterSummary : extracted.chapterSummary,
-    characterStates: mergeEntries(manual.characterStates, extracted.characterStates, (entry) => cleanText(entry.name)),
-    settingStates: mergeEntries(manual.settingStates, extracted.settingStates, (entry) => cleanText(entry.title)),
-    ledger: mergeEntries(manual.ledger, extracted.ledger, (entry) => cleanText(entry.name)),
-    timeline: mergeEntries(manual.timeline, extracted.timeline, timelineIdentity),
-    foreshadows: mergeEntries(manual.foreshadows, extracted.foreshadows, (entry) => cleanText(entry.title)),
     conflicts,
+    foreshadows: mergeByKey(authored.foreshadows, generated.foreshadows, (entry) => textOrBlank(entry.title)),
+    timeline: mergeByKey(authored.timeline, generated.timeline, timelineSignature),
+    ledger: mergeByKey(authored.ledger, generated.ledger, (entry) => textOrBlank(entry.name)),
+    settingStates: mergeByKey(authored.settingStates, generated.settingStates, (entry) => textOrBlank(entry.title)),
+    characterStates: mergeByKey(authored.characterStates, generated.characterStates, (entry) => textOrBlank(entry.name)),
+    chapterSummary: authoredSummary.length > 0 ? authored.chapterSummary : generated.chapterSummary,
   };
-  return { payload, newConflicts: conflicts.length - manual.conflicts.length };
+
+  return { payload, newConflicts: conflicts.length - authored.conflicts.length };
 }
 
 export const ARCHIVE_TRUNCATED_MESSAGE =
-  "本章档案信息量过大，模型输出在完成前被截断（系统已自动压缩并重试过一次）。可以在设置里调高「单次输出上限」、改用输出额度更充裕的模型，或者把这章拆成两章分别提取。";
+  "本章档案内容量过大，模型还没写完就被截断了。系统已经替你自动精简并重试一轮；如果仍然失败，可以在设置中调大「单次输出上限」，换一个输出额度更充足的模型，或将本章拆成两章分别提取。";
