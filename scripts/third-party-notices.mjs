@@ -81,6 +81,13 @@ async function locatePackage(cwd, inputPath) {
   return null;
 }
 
+function authorLabel(pkg) {
+  const raw = pkg?.author;
+  if (typeof raw === "string" && raw.trim()) return raw.trim();
+  if (raw && typeof raw === "object" && typeof raw.name === "string" && raw.name.trim()) return raw.name.trim();
+  return "";
+}
+
 function licenseLabel(pkg) {
   const raw = pkg?.license;
   if (typeof raw === "string" && raw.trim()) return raw.trim();
@@ -113,10 +120,14 @@ async function readLicenseTexts(pkgDir, pkg) {
     }
   }
   if (texts.length === 0) {
-    texts.push({
-      name: "package.json",
-      body: `package: ${pkg.name}@${pkg.version}\nlicense field: ${licenseLabel(pkg)}\n(no dedicated license file was published in this package)`,
-    });
+    const author = authorLabel(pkg);
+    const fallbackLines = [
+      `package: ${pkg.name}@${pkg.version}`,
+      `license field: ${licenseLabel(pkg)}`,
+      ...(author ? [`author: ${author}`] : []),
+      "(no dedicated license file was published in this package)",
+    ];
+    texts.push({ name: "package.json", body: fallbackLines.join("\n") });
   }
   return texts;
 }
@@ -163,6 +174,7 @@ async function resolvePackagesFromManifest(manifestPath, extraRoots) {
         name: item.name,
         version: item.version,
         license: item.license ?? (located ? licenseLabel(located.pkg) : "UNKNOWN"),
+        author: located ? authorLabel(located.pkg) : "",
         bytes: Number(item.bytes ?? 0),
         dir: located?.dir ?? null,
       });
@@ -196,7 +208,9 @@ export async function emitThirdPartyNotices(options) {
     if (!located) continue;
     const { pkg, dir } = located;
     const key = `${pkg.name}@${pkg.version}`;
-    const current = merged.get(key) ?? { name: pkg.name, version: pkg.version, license: licenseLabel(pkg), bytes: 0, dir };
+    const author = authorLabel(pkg);
+    const current = merged.get(key) ?? { name: pkg.name, version: pkg.version, license: licenseLabel(pkg), author, bytes: 0, dir };
+    if (!current.author && author) current.author = author;
     current.bytes += info.bytes;
     merged.set(key, current);
   }
@@ -208,6 +222,7 @@ export async function emitThirdPartyNotices(options) {
       if (current) {
         current.bytes = Math.max(current.bytes, extra.bytes);
         if (current.license === "UNKNOWN" && extra.license) current.license = extra.license;
+        if (!current.author && extra.author) current.author = extra.author;
         if (!current.dir && extra.dir) current.dir = extra.dir;
       } else {
         merged.set(key, extra);
@@ -233,7 +248,9 @@ export async function emitThirdPartyNotices(options) {
   ];
 
   for (const item of packages) {
-    const located = item.dir ? { dir: item.dir, pkg: { name: item.name, version: item.version, license: item.license } } : await locateByName(packageRoots, item.name);
+    const located = item.dir
+      ? { dir: item.dir, pkg: { name: item.name, version: item.version, license: item.license, author: item.author } }
+      : await locateByName(packageRoots, item.name);
     const texts = located ? await readLicenseTexts(located.dir, located.pkg) : [];
     if (texts.length === 0) {
       texts.push({ name: "package.json", body: `package: ${item.name}@${item.version}\nlicense field: ${item.license}` });

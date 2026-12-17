@@ -444,7 +444,6 @@ export const settings: Record<string, TranslateValue> = {
   "首行缩进": "First-line indent",
 
   // 模型服务
-  "自动读取 DSH 中配置的模型。你也可以添加 DeepSeek 官方 API Key。": "Models configured in DSH load automatically. You may also add an official DeepSeek API key.",
   "添加 DeepSeek": "Add DeepSeek",
   "默认模型": "Default model",
   "AI 对话与写作任务都使用这个模型；可随时切换。": "AI chat and writing tasks both use this model; switch whenever you like.",
@@ -458,7 +457,6 @@ export const settings: Record<string, TranslateValue> = {
   "离线演示模式": "Offline demo",
   "{count} 个模型": { one: "{count} model", other: "{count} models" },
   "模型路由": "Model route",
-  "使用 LM Studio、vLLM、llama.cpp 或其他 OpenAI 兼容接口？在 DSH 的「设置 → 模型」添加自定义模型 API，协议选择「OpenAI Chat Completions」，再回到易书刷新模型列表。": "Using LM Studio, vLLM, llama.cpp, or another OpenAI-compatible API? Under DSH Settings → Models, add a custom model API using OpenAI Chat Completions, then refresh the model list in Yishu.",
   "刷新模型列表": "Refresh models",
   "这条路由暂时不可用": "This route is temporarily unavailable",
   "宿主没有注册当前路由": "The host hasn't registered this route",

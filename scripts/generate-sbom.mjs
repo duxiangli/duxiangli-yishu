@@ -17,6 +17,8 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PROPRIETARY_LICENSE_NAME = "Proprietary - Copyright (c) 2026 duxiangli. All Rights Reserved.";
+/** 随桌面安装包真实分发的外部运行时（devDependencies 但由 electron-builder 打入安装包），SBOM 必须标为 required。 */
+const SHIPPED_EXTERNAL_RUNTIMES = new Set(["electron"]);
 const BUNDLE_MANIFESTS = [
   "dist/standalone/bundle-manifest.json",
   "dist/desktop/bundle-manifest.json",
@@ -169,10 +171,19 @@ function upgradeScope(component, scope) {
   else if (component.scope !== "required" && scope === "optional") component.scope = "optional";
 }
 
+function isShippedExternalRuntime(name, version) {
+  if (!SHIPPED_EXTERNAL_RUNTIMES.has(name)) return false;
+  const rootEntry = mainLock?.packages?.[""] ?? {};
+  const declared = rootEntry.dependencies?.[name] ?? rootEntry.devDependencies?.[name] ?? rootEntry.optionalDependencies?.[name];
+  if (!declared) return false;
+  const installed = mainLock?.packages?.[`node_modules/${name}`];
+  return Boolean(installed && installed.version === version);
+}
+
 function addComponent({ name, version, scope, hashes, licenses }) {
   if (!name || !version) return;
   const bomRef = buildPurl(name, version);
-  const forcedRequired = bundled.has(bomRef);
+  const forcedRequired = bundled.has(bomRef) || isShippedExternalRuntime(name, version);
   const finalScope = forcedRequired ? "required" : scope;
   const existing = byRef.get(bomRef);
   if (existing) {

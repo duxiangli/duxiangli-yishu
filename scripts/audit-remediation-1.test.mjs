@@ -14,6 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import yaml from "js-yaml";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const abs = (rel) => path.join(root, rel);
@@ -97,6 +98,23 @@ try {
     for (const expected of ["WTFPL OR ISC", "(MIT OR CC0-1.0)", "(WTFPL OR MIT)"]) {
       assert.ok(expressions.includes(expected), `复合许可应使用 expression 表达: ${expected}`);
     }
+    // 桌面端分发运行时 electron 位于 devDependencies 但随安装包分发，必须标为 required
+    const electron = byName.get("electron");
+    assert.ok(electron, "SBOM 必须包含 electron 组件");
+    assert.equal(electron.scope, "required", `electron@${electron.version} 必须标为 required（随桌面安装包分发）`);
+    assert.ok((electron.licenses ?? []).length > 0, "electron 组件必须保留 license 信息");
+    assert.ok((electron.hashes ?? []).length > 0, "electron 组件必须保留 integrity hashes");
+    // 依赖图不得出现指向不存在 bom-ref 的断链
+    const knownRefs = new Set([
+      ...components.map((item) => item["bom-ref"]),
+      ...(bom.metadata?.component?.["bom-ref"] ? [bom.metadata.component["bom-ref"]] : []),
+    ]);
+    for (const dep of bom.dependencies ?? []) {
+      assert.ok(knownRefs.has(dep.ref), `dependencies 引用了不存在的 ref: ${dep.ref}`);
+      for (const target of dep.dependsOn ?? []) {
+        assert.ok(knownRefs.has(target), `dependencies 指向不存在的 bom-ref: ${target}`);
+      }
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -146,6 +164,53 @@ try {
     assert.ok(notices.includes("hideSensitive"), "应说明运行时按用户设置过滤展示");
   }
   console.log("[remediation-1] CHIME license documentation passed");
+
+  /* ---------------- 6. electron-builder 明文许可 extraFiles ---------------- */
+  {
+    const builder = yaml.load(fs.readFileSync(abs("electron-builder.yml"), "utf8"));
+    const extraFiles = Array.isArray(builder?.extraFiles) ? builder.extraFiles : [];
+    for (const rel of ["LICENSE", "THIRD_PARTY_NOTICES.md", "dist/desktop/THIRD_PARTY_NOTICES.txt"]) {
+      assert.ok(
+        extraFiles.some((entry) => entry && entry.from === rel && typeof entry.to === "string" && entry.to.length > 0),
+        `electron-builder.yml extraFiles 必须将 ${rel} 明文释放到安装根目录`,
+      );
+    }
+    const rootFiles = Array.isArray(builder?.files) ? builder.files : [];
+    assert.ok(rootFiles.includes("LICENSE"), "files 中的 LICENSE 不应被移除");
+  }
+  console.log("[remediation-1] electron-builder plaintext license extraFiles passed");
+
+  /* ---------------- 7. release 发布流水线显式 build:desktop ---------------- */
+  {
+    const release = yaml.load(fs.readFileSync(abs(".github/workflows/release.yml"), "utf8"));
+    const packSteps = release?.jobs?.pack?.steps ?? [];
+    const buildDesktopIndex = packSteps.findIndex((step) => typeof step?.run === "string" && step.run.includes("npm run build:desktop"));
+    const sbomIndex = packSteps.findIndex((step) => typeof step?.run === "string" && step.run.includes("generate-sbom.mjs"));
+    assert.ok(buildDesktopIndex >= 0, "release.yml 的 pack job 必须显式执行 npm run build:desktop");
+    assert.ok(sbomIndex >= 0, "release.yml 的 pack job 必须执行 generate-sbom.mjs");
+    assert.ok(buildDesktopIndex < sbomIndex, "npm run build:desktop 必须早于 generate-sbom.mjs 执行");
+    assert.ok(release?.jobs?.release?.needs?.includes("pack"), "release job 必须依赖 pack");
+    assert.ok(release?.jobs?.release?.needs?.includes("pack-desktop-windows"), "release job 必须依赖 pack-desktop-windows");
+  }
+  console.log("[remediation-1] release workflow build:desktop ordering passed");
+
+  /* ---------------- 8. 用户可见 DSH 文案清零 ---------------- */
+  {
+    const scanTargets = [
+      "src/yanfield/lib/ai/balance.ts",
+      "src/yanfield/lib/ai/provider-probe.ts",
+      "src/yanfield/lib/i18n/en/settings.ts",
+    ];
+    for (const rel of scanTargets) {
+      const content = fs.readFileSync(abs(rel), "utf8");
+      assert.equal(/DSH|DeepSeek Harness|自动读取 DSH/.test(content), false, `${rel} 不得残留用户可见 DSH 文案`);
+    }
+    const balance = fs.readFileSync(abs("src/yanfield/lib/ai/balance.ts"), "utf8");
+    assert.ok(balance.includes("没有读到已登录的 DeepSeek 账号：请先在宿主账号页登录 DeepSeek 账号"), "balance.ts 账号缺失文案应更新为宿主账号页");
+    const probe = fs.readFileSync(abs("src/yanfield/lib/ai/provider-probe.ts"), "utf8");
+    assert.ok(probe.includes("宿主托管路由：能力由宿主模型服务决定。"), "provider-probe.ts 文案应更新为宿主托管路由");
+  }
+  console.log("[remediation-1] user-facing DSH copy cleanup passed");
 
   console.log("[remediation-1] ALL CHECKS PASSED");
 } catch (error) {

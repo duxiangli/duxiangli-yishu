@@ -30,12 +30,10 @@ jobs:
           fi
       - run: npm ci
       - run: npm ci --prefix mobile
-      - name: 运行主测试套件
-        run: npm test
-      - name: 运行静态检查
-        run: npm run check
       - name: 构建独立版产物与路由表
         run: npm run build:standalone
+      - name: 运行静态检查
+        run: npm run check
       - name: 洁净室台账核对
         run: npm run check:cleanroom
       - name: 洁净室契约测试
@@ -52,6 +50,10 @@ jobs:
         run: npm run eval:ai
       - name: P0 锁与恢复回归
         run: npm run test:p0
+      - name: 运行主测试套件
+        run: npm test
+      - name: 构建桌面端产物与清单
+        run: npm run build:desktop
       - name: 构建移动端 Web 产物
         run: npm --prefix mobile run build:web
       - name: 生成软件物料清单（SBOM）
