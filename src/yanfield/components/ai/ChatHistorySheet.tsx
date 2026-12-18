@@ -88,7 +88,7 @@ export function ChatHistorySheet({
     setListBusy(true);
     setFailureText(null);
     try {
-      const payload = await apiGet<unknown>(`/api/chat/historyRows?bookId=${encodeURIComponent(bookId)}`);
+      const payload = await apiGet<unknown>(`/api/chat/sessions?novelId=${encodeURIComponent(bookId)}`);
       setHistoryRows(readSessions(payload));
     } catch (failure) {
       setFailureText(failure instanceof Error ? failure.message : tr("会话列表加载失败"));
@@ -105,8 +105,8 @@ export function ChatHistorySheet({
     if (starting || limitReached) return;
     setStarting(true);
     try {
-      const created = await apiPost<ChatSession>("/api/chat/historyRows", { bookId, agentId: newAgentId });
-      notifyDataChanged("chat-historyRows");
+      const created = await apiPost<ChatSession>("/api/chat/sessions", { novelId: bookId, agentId: newAgentId });
+      notifyDataChanged("chat-sessions");
       dismiss();
       registerSession(created?.id ? created : null);
     } catch (failure) {
@@ -127,8 +127,8 @@ export function ChatHistorySheet({
     setRemoving(true);
     const targetId = deleteTarget.id;
     try {
-      await apiDelete(`/api/chat/historyRows/${encodeURIComponent(targetId)}?bookId=${encodeURIComponent(bookId)}`);
-      notifyDataChanged("chat-historyRows");
+      await apiDelete(`/api/chat/sessions/${encodeURIComponent(targetId)}?novelId=${encodeURIComponent(bookId)}`);
+      notifyDataChanged("chat-sessions");
       setHistoryRows((previous) => previous.filter((entry) => entry.id !== targetId));
       afterDeleted?.(targetId);
       setDeleteTarget(null);
