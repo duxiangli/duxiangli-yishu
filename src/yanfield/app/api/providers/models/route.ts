@@ -12,7 +12,7 @@ import {
 } from "@/lib/ai/provider";
 import * as repo from "@/lib/repo";
 import type { ProviderConfig, ProviderKind } from "@/lib/types";
-import { bad as rejectRequest, handle, ok as accept } from "@/lib/api-utils";
+import * as api from "@/lib/api-utils";
 import { PROVIDER_KINDS, isMaskedApiKey, normalizeBaseUrl, providerBaseUrlError, providerTransportRejection } from "@/app/api/_lib/providers";
 import { providerEndpointScope } from "@/lib/ai/endpoint-policy";
 
@@ -38,16 +38,16 @@ function buildDraft(
   };
 }
 
-export const POST = handle(async (request) => {
+export const POST = api.handle(async (request) => {
   const input = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!input) return rejectRequest("请求体不是合法 JSON");
+  if (!input) return api.bad("请求体不是合法 JSON");
 
   const providerId = pickText(input.providerId);
   const existing = providerId ? repo.getProvider(providerId) : undefined;
-  if (providerId && !existing) return rejectRequest("模型服务不存在", 404);
+  if (providerId && !existing) return api.bad("模型服务不存在", 404);
 
   const kind = (pickText(input.kind) || existing?.kind || "deepseek") as ProviderKind;
-  if (!(PROVIDER_KINDS as readonly string[]).includes(kind)) return rejectRequest("不支持的服务类型");
+  if (!(PROVIDER_KINDS as readonly string[]).includes(kind)) return api.bad("不支持的服务类型");
 
   const submittedKey = pickText(input.apiKey);
   const rotatedKey = submittedKey && !isMaskedApiKey(submittedKey) ? submittedKey : "";
@@ -57,25 +57,25 @@ export const POST = handle(async (request) => {
 
   const scope = providerEndpointScope(effectiveBase || (kind === "deepseek" ? "https://api.deepseek.com" : ""));
   if (!effectiveKey && kind !== "demo" && kind !== "harness" && scope !== "local") {
-    return rejectRequest("请先填写 API Key，再拉取模型列表");
+    return api.bad("请先填写 API Key，再拉取模型列表");
   }
   if (requestedBase) {
     const addressProblem = providerBaseUrlError(requestedBase, kind);
-    if (addressProblem) return rejectRequest(addressProblem);
+    if (addressProblem) return api.bad(addressProblem);
   }
   const blocked = providerTransportRejection(effectiveBase, effectiveKey);
-  if (blocked) return rejectRequest(blocked.message, 400, blocked.details);
+  if (blocked) return api.bad(blocked.message, 400, blocked.details);
 
   const storageChanged =
     normalizeBaseUrl(effectiveBase) !== normalizeBaseUrl(existing?.baseUrl ?? "") || kind !== existing?.kind;
   if (existing && !rotatedKey && storageChanged) {
-    return rejectRequest("更换接口地址或服务类型需要重新填写 API Key");
+    return api.bad("更换接口地址或服务类型需要重新填写 API Key");
   }
 
   const draftProvider = buildDraft(existing, kind, effectiveBase, effectiveKey);
   try {
     const discovered = await listProviderModels(draftProvider);
-    return accept({
+    return api.ok({
       models: discovered.models,
       endpoint: redactProviderEndpoint(discovered.endpoint),
       count: discovered.models.length,
@@ -84,8 +84,8 @@ export const POST = handle(async (request) => {
       baseUrl: redactProviderEndpoint(draftProvider.baseUrl),
     });
   } catch (error) {
-    if (error instanceof ProviderError) return rejectRequest(error.message, error.status);
+    if (error instanceof ProviderError) return api.bad(error.message, error.status);
     const fallbackMessage = error instanceof Error ? error.message : "拉取模型列表失败";
-    return rejectRequest(redactProviderErrorText(fallbackMessage, draftProvider), 500);
+    return api.bad(redactProviderErrorText(fallbackMessage, draftProvider), 500);
   }
 });

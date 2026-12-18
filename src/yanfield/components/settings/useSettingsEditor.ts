@@ -1,111 +1,191 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { apiPatch, notifyDataChanged } from "@/lib/client/api";
+import { useReducer, useRef, useState, useCallback, useEffect } from "react";
 import { useToast } from "@/components/ui/kit";
-import { t } from "@/lib/i18n/core";
+import { mergeSettings, mergePatches } from "./settings-utils";
+import { apiPatch, notifyDataChanged } from "@/lib/client/api";
 import type { AppSettings } from "@/lib/types";
-import { mergePatches, mergeSettings } from "./settings-utils";
+import { t } from "@/lib/i18n/core";
 
-export interface SettingsEditor {
-  settings: AppSettings | undefined; update: (patch: Partial<AppSettings>) => void;
-  saveNow: () => Promise<void>; saveForBackup: () => Promise<void>;
-  dirty: boolean; saving: boolean; saveError: string | null; lastSavedAt: number | null;
-}
+export type SettingsEditor = {
+  lastSavedAt: number | null;
+  saveError: string | null;
+  saving: boolean;
+  dirty: boolean;
+  saveForBackup: () => Promise<void>;
+  saveNow: () => Promise<void>;
+  update: (delta: Partial<AppSettings>) => void;
+  settings: AppSettings | undefined;
+};
 
-const QUIET_MS = 600;
-
-interface SavePhase {
-  busy: boolean;
+type Snapshot = {
+  savedAt: number | null;
   error: string | null;
-  stamp: number | null;
+  saving: boolean;
+  dirty: boolean;
+};
+
+type SnapshotAction =
+  | { type: "dirty" }
+  | { type: "start" }
+  | { type: "failed"; error: string }
+  | { type: "saved"; savedAt: number; dirty: boolean }
+  | { type: "rest" };
+
+const SETTLE_DELAY_MS = 600;
+const EMPTY_SNAPSHOT: Snapshot = { savedAt: null, error: null, saving: false, dirty: false };
+
+function snapshotReducer(state: Snapshot, action: SnapshotAction): Snapshot {
+  switch (action.type) {
+    case "dirty":
+      return { ...state, dirty: true };
+    case "start":
+      return { ...state, saving: true, error: null };
+    case "failed":
+      return { ...state, error: action.error, dirty: true };
+    case "saved":
+      return { savedAt: action.savedAt, error: null, saving: true, dirty: action.dirty };
+    default:
+      return { ...state, saving: false };
+  }
 }
 
-export function useSettingsEditor(server: AppSettings | undefined, setServer: (value: AppSettings) => void): SettingsEditor {
-  const [local, setLocal] = useState<AppSettings | undefined>(server);
-  const [dirty, setDirty] = useState(false);
-  const [phase, setPhase] = useState<SavePhase>({ busy: false, error: null, stamp: null });
-  const queue = useRef<Partial<AppSettings>>({});
-  const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lock = useRef<Promise<void> | null>(null);
-  const live = useRef(true);
-  const toastBag = useToast();
-  const toast = toastBag.toast;
+/** 与 React 无关的保存队列：合并增补、节流、串行发送。 */
+class SaveQueue {
+  private buffer: Partial<AppSettings> = {};
+  private ticker: ReturnType<typeof setTimeout> | null = null;
+  private current: Promise<void> | null = null;
+  private live = true;
 
-  useEffect(() => {
-    live.current = true;
-    return () => {
-      live.current = false;
-      if (debounce.current) clearTimeout(debounce.current);
-    };
-  }, []);
+  constructor(
+    private readonly emit: (action: SnapshotAction) => void,
+    private readonly onSaved: (data: AppSettings, rest: Partial<AppSettings>) => void,
+    private readonly onError: (message: string) => void,
+  ) {}
 
-  useEffect(() => {
-    setLocal((previous) => (previous === undefined ? server : previous));
-  }, [server]);
+  start() {
+    this.live = true;
+  }
 
-  const pushNow = useCallback(async (): Promise<void> => {
-    if (debounce.current) {
-      clearTimeout(debounce.current);
-      debounce.current = null;
+  stop() {
+    this.live = false;
+    if (this.ticker !== null) clearTimeout(this.ticker);
+  }
+
+  get pending(): boolean {
+    return Object.keys(this.buffer).length > 0;
+  }
+
+  push(patch: Partial<AppSettings>) {
+    this.buffer = mergePatches(this.buffer, patch);
+    this.emit({ type: "dirty" });
+    if (this.ticker !== null) clearTimeout(this.ticker);
+    this.ticker = setTimeout(() => {
+      this.ticker = null;
+      void this.run();
+    }, SETTLE_DELAY_MS);
+  }
+
+  async run(): Promise<void> {
+    if (this.ticker !== null) {
+      clearTimeout(this.ticker);
+      this.ticker = null;
     }
-    if (lock.current) return lock.current;
-    if (Object.keys(queue.current).length === 0) return;
-    setPhase((current) => ({ ...current, busy: true, error: null }));
+    if (this.current !== null) return this.current;
+    if (!this.pending) return;
+
+    this.emit({ type: "start" });
     const task = (async () => {
-      let more = true;
-      while (more) {
-        const send = queue.current;
-        queue.current = {};
-        const outcome = await apiPatch<AppSettings>("/api/settings", send)
-          .then((data) => ({ ok: true as const, data }))
-          .catch((cause) => ({ ok: false as const, cause }));
-        if (!outcome.ok) {
-          queue.current = mergePatches(send, queue.current);
-          if (!live.current) return;
-          const reason = outcome.cause instanceof Error ? t(outcome.cause.message) : t("保存设置失败");
-          setPhase((current) => ({ ...current, error: reason }));
-          setDirty(true);
-          toast({ title: t("设置保存失败"), description: reason, tone: "error" });
+      let again = true;
+      while (again) {
+        const batch = this.buffer;
+        this.buffer = {};
+        let response: AppSettings;
+        try {
+          response = await apiPatch<AppSettings>("/api/settings", batch);
+        } catch (cause) {
+          this.buffer = mergePatches(batch, this.buffer);
+          if (!this.live) return;
+          const message = cause instanceof Error ? t(cause.message) : t("保存设置失败");
+          this.emit({ type: "failed", error: message });
+          this.onError(message);
           return;
         }
-        if (!live.current) return;
-        const rest = queue.current;
-        setLocal(mergeSettings(outcome.data, rest));
-        setServer(outcome.data);
-        setDirty(Object.keys(rest).length > 0);
-        setPhase({ busy: true, error: null, stamp: Date.now() });
-        notifyDataChanged("settings");
-        more = !debounce.current && Object.keys(queue.current).length > 0;
+        if (!this.live) return;
+        const rest = this.buffer;
+        this.onSaved(response, rest);
+        again = this.ticker === null && Object.keys(this.buffer).length > 0;
       }
     })();
-    lock.current = task;
+
+    this.current = task;
     try {
       await task;
     } finally {
-      lock.current = null;
-      if (live.current) setPhase((current) => ({ ...current, busy: false }));
+      this.current = null;
+      if (this.live) this.emit({ type: "rest" });
     }
-  }, [setServer, toast]);
+  }
+}
 
-  const update = useCallback((patch: Partial<AppSettings>) => {
-    setLocal((current) => (current ? mergeSettings(current, patch) : current));
-    queue.current = mergePatches(queue.current, patch);
-    setDirty(true);
-    if (debounce.current) clearTimeout(debounce.current);
-    debounce.current = setTimeout(() => {
-      debounce.current = null;
-      void pushNow();
-    }, QUIET_MS);
-  }, [pushNow]);
+export function useSettingsEditor(seed: AppSettings | undefined, publish: (next: AppSettings) => void): SettingsEditor {
+  const [local, setLocal] = useState<AppSettings | undefined>(seed);
+  const [snapshot, dispatch] = useReducer(snapshotReducer, EMPTY_SNAPSHOT);
+  const { toast } = useToast();
+  const latest = useRef({ publish, toast });
+  latest.current.publish = publish;
+  latest.current.toast = toast;
+
+  const queueRef = useRef<SaveQueue | null>(null);
+  if (queueRef.current === null) {
+    queueRef.current = new SaveQueue(
+      dispatch,
+      (data, rest) => {
+        setLocal(mergeSettings(data, rest));
+        latest.current.publish(data);
+        notifyDataChanged("settings");
+        dispatch({ type: "saved", savedAt: Date.now(), dirty: Object.keys(rest).length > 0 });
+      },
+      (message) => {
+        latest.current.toast({ tone: "error", description: message, title: t("设置保存失败") });
+      },
+    );
+  }
+
+  useEffect(() => {
+    const queue = queueRef.current;
+    queue?.start();
+    return () => queue?.stop();
+  }, []);
+
+  useEffect(() => {
+    setLocal((previous) => (previous === undefined ? seed : previous));
+  }, [seed]);
+
+  const update = useCallback(function applyDelta(delta: Partial<AppSettings>) {
+    setLocal((current) => (current ? mergeSettings(current, delta) : current));
+    queueRef.current?.push(delta);
+  }, []);
+
+  const saveNow = useCallback(async () => {
+    await queueRef.current?.run();
+  }, []);
 
   const saveForBackup = useCallback(async () => {
-    await pushNow();
-    if (Object.keys(queue.current).length > 0) throw new Error(t("请先保存设置，再继续备份操作"));
-  }, [pushNow]);
+    await queueRef.current?.run();
+    if (!queueRef.current?.pending) return;
+    const notice = t("请先保存设置，再继续备份操作");
+    throw new Error(notice);
+  }, []);
 
   return {
-    settings: local, update, saveNow: pushNow, saveForBackup, dirty,
-    saving: phase.busy, saveError: phase.error, lastSavedAt: phase.stamp,
+    lastSavedAt: snapshot.savedAt,
+    saveError: snapshot.error,
+    saving: snapshot.saving,
+    dirty: snapshot.dirty,
+    saveForBackup,
+    saveNow,
+    update,
+    settings: local,
   };
 }
