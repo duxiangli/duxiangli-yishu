@@ -6,6 +6,7 @@ export const library: Record<string, TranslateValue> = {
   "我的书架": "My library",
   "正在打开书架…": "Opening your library…",
   "共 {count} 部作品": { one: "{count} book", other: "{count} books" },
+  "部作品": { one: "book", other: "books" },
   "{words} 字": "{words} words",
   "{count} 章": { one: "{count} chapter", other: "{count} chapters" },
   "示例作品": "Sample book",
@@ -48,6 +49,7 @@ export const library: Record<string, TranslateValue> = {
   // 卡片
   "{count} 卷": { one: "{count} volume", other: "{count} volumes" },
   "{volumes} 卷 · {chapters} 章": "{volumes} vol · {chapters} ch",
+  "字数进度": "Word goal progress",
   "更多操作": "More actions",
   "继续写作": "Continue writing",
   "最近一章": "Latest chapter",
@@ -57,6 +59,8 @@ export const library: Record<string, TranslateValue> = {
   "还没有简介，点开写两句梗概吧。": "No blurb yet—open it and jot a couple of lines.",
 
   // 新建 / 编辑
+  "作品身份": "Book identity",
+  "封面与简介": "Cover & blurb",
   "先给作品起个名字吧。": "Name your book first.",
   "创建失败，请稍后再试。": "Creation failed. Please retry shortly.",
   "先建一个容器，之后可以随时补大纲、设定与角色。": "Set up a container now; fill in outlines, notes, and characters whenever you like.",
