@@ -148,4 +148,6 @@ export const library: Record<string, TranslateValue> = {
   "五块档案与冲突": "Five archives plus conflicts",
   "三栏编辑器": "Three-pane editor",
   "志怪": "Weird fiction",
+  "每写完一章提取一次，角色状态与数值总账才不走丢。": "Extract after every chapter so states and ledgers never drift.",
+  "目录读取失败：{error}": "Failed to load the tree: {error}",
 }

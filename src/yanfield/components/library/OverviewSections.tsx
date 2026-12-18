@@ -457,7 +457,7 @@ export function QuickLinks({ novelId }: { readonly novelId: string }) {
   const tr = useT();
 
   return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+    <div className="grid grid-cols-2 gap-2.5 sm:gap-3 [&>a:last-child]:col-span-2">
       {SHORTCUTS.map(({ Icon, title, blurb, target }) => (
         <Link key={title} href={target(novelId)} className={LIFT_CARD}>
           <span className={HEAD_ROW}>
