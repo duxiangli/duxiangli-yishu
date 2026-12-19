@@ -692,7 +692,13 @@ api.editorial.hostRect = (rect) => {
 };
 api.editorial.hostPosition = (position) => { editorialHost.style.position = position; return true; };
 api.setLocale = (locale) => { setAppLocale(locale); return true; };
-api.setDark = (on) => { document.documentElement.classList.toggle("dark", on); return true; };
+api.setDark = (on) => {
+  document.documentElement.classList.toggle("dark", on);
+  document.body.classList.toggle("yf-app", on);
+  if (on) document.body.setAttribute("data-theme", "dark");
+  else document.body.removeAttribute("data-theme");
+  return true;
+};
 
 const eroot = createRoot(editorialRoot);
 eroot.render(<EditorialApp />);
@@ -1588,6 +1594,98 @@ async function waitCounterChange(previous, label, ms = 5000) {
     await delay(40);
   }
   throw new Error(label + " 计数未变化（仍为 " + previous + "）");
+}
+
+/* ---------- 4b-3：英文环境、暗色与窄屏辅助 ---------- */
+
+const EN_GUARD = {
+  promptSubmit: "Other chapters have unsubmitted edits. Only confirmed revisions in this chapter will be saved.",
+  promptReject: "Other chapters have unsubmitted edits. Reverting this chapter will discard all its revisions and restore the original text.",
+  cancel: "Go back",
+  keepSubmit: "Submit this chapter and keep other edits",
+  discardSubmit: "Discard other edits and submit this chapter",
+  keepReject: "Revert this chapter and keep other edits",
+  discardReject: "Discard other edits and revert this chapter",
+  descCancel: "Go back without submitting. All edits will be kept.",
+  descKeepReject: "Revert this chapter and keep other edits. Only revisions in this chapter will be discarded.",
+  descKeepSubmit: "Submit this chapter and keep other edits. Only revisions in this chapter will be submitted.",
+  descCannotKeep: "This action ends the review. Go back and review the other chapters first to keep your edits.",
+  descDiscardReject: "Discard the edits listed above and revert all revisions in this chapter.",
+  descDiscardSubmit: "Discard the edits listed above and submit revisions in this chapter only.",
+  noticeSubmit: "Chapter submitted. Your edits to other chapters are still available for review.",
+  noticeProcessed: "Review complete for this chapter. Your edits to other chapters are still available for review.",
+};
+
+const ZH_GUARD_SYSTEM_COPY = [
+  "返回处理",
+  "仅提交本章并保留其他章节编辑",
+  "放弃其他章节编辑并提交本章",
+  "仅还原当前章节并保留其他章节编辑",
+  "放弃其他章节编辑并还原当前章节",
+  "其他章节仍有未提交的编辑",
+  "手动批改与删段",
+  "未完成的手动编辑",
+  "本次操作会结束本轮审阅",
+];
+
+async function setAppLocale4b3(locale) {
+  await evalPage(`window.__4b2.setLocale(${JSON.stringify(locale)}); true`);
+  await flushFrames(2);
+}
+
+async function setDark4b3(on) {
+  await evalPage(`window.__4b2.setDark(${JSON.stringify(Boolean(on))}); true`);
+  await flushFrames(2);
+}
+
+async function clickFinishButtonEn() {
+  await clickElement(`(() => {
+    const rootEl = document.querySelector('[data-testid="agent-inline-review"]');
+    if (!rootEl) return null;
+    return [...rootEl.querySelectorAll('button')].find((b) => ['Confirm review', 'Keep all', 'Apply this item'].some((label) => (b.textContent || '').includes(label))) || null;
+  })()`, "提交审阅结果 (EN)");
+}
+
+async function clickRejectAllButtonEn() {
+  await clickElement(`(() => {
+    const rootEl = document.querySelector('[data-testid="agent-inline-review"]');
+    if (!rootEl) return null;
+    return [...rootEl.querySelectorAll('button')].find((b) => (b.textContent || '').trim() === 'Revert all') || null;
+  })()`, "全部还原 (EN)");
+}
+
+async function waitReviewNotice4b3(label) {
+  await waitPage(`!!document.querySelector('[data-testid="agent-review-notice"]')`, label, 6000);
+  return evalPage(`(() => { const el = document.querySelector('[data-testid="agent-review-notice"]'); return el ? (el.textContent || '').trim() : null; })()`);
+}
+
+function assertNoChineseGuardCopy(text, label) {
+  for (const zh of ZH_GUARD_SYSTEM_COPY) {
+    assert.equal(text.includes(zh), false, `${label} 不得残留中文系统文案「${zh}」：${text}`);
+  }
+}
+
+async function restore4b3Environment() {
+  try {
+    await evalPage(`(() => {
+      if (window.__4b2 && window.__4b2.lifecycle) window.__4b2.lifecycle.close();
+      if (window.__4b2 && window.__4b2.net) {
+        window.__4b2.net.release("apply");
+        window.__4b2.net.release("reject");
+      }
+      window.__4b2.setLocale("zh");
+      window.__4b2.setDark(false);
+      const host = document.querySelector('#agent-portal-host');
+      if (host) host.style.width = '100vw';
+      const frame = document.querySelector('#agent-frame');
+      if (frame) frame.style.width = '100vw';
+      window.dispatchEvent(new Event('resize'));
+      return true;
+    })()`);
+    await flushFrames(2);
+  } catch (error) {
+    console.error("[remediation-4b2-ui] restore4b3Environment failed: " + (error instanceof Error ? error.message : String(error)));
+  }
 }
 
 /* ------------------------------ 主流程 ------------------------------ */
@@ -3527,6 +3625,445 @@ try {
     assert.equal(stored.changes.find((change) => change.id === "change-one").state, "applied");
     assert.equal(stored.changes.find((change) => change.id === "change-two").state, "pending");
     return { alertText, body: request.body, states: stored.changes.map((change) => change.state) };
+  });
+
+  /* ============ 4b-3 英文环境新增 71-78 ============ */
+
+  await runScenario("71 英文环境提交确认面板", async () => {
+    try {
+      const fixture = makeR5Fixture("71");
+      await lifecycleOpen("71", fixture);
+      await waitReviewCounter("1/4", "71 初始四位置");
+      await manualEditBlockViaTextarea(0, "第一章英文确认草稿");
+      await navigateUntilScope("第二章", "下一处", "71 切到第二章");
+      await setAppLocale4b3("en");
+      await waitPage(`(() => { const rootEl = document.querySelector('[data-testid="agent-inline-review"]'); return !!rootEl && [...rootEl.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === 'Keep all'); })()`, "71 英文按钮渲染", 5000);
+      await clickFinishButtonEn();
+      await waitPage(`!!document.querySelector('[data-testid="agent-cross-scope-guard"]')`, "71 英文确认面板出现", 5000);
+      await flushFrames(2);
+      const labels = await guardButtonLabels();
+      const text = await guardPanelText();
+      assert.deepEqual(labels, [EN_GUARD.cancel, EN_GUARD.keepSubmit, EN_GUARD.discardSubmit], "英文提交确认按钮顺序与文案必须正确：" + JSON.stringify(labels));
+      for (const piece of [EN_GUARD.promptSubmit, EN_GUARD.descCancel, EN_GUARD.descKeepSubmit, EN_GUARD.descDiscardSubmit, "Manual edits and paragraph deletions", "第一章 甲卷"]) {
+        assert.ok(text.includes(piece), "英文提交确认面板缺少文案：" + piece + " · 实际：" + text);
+      }
+      assertNoChineseGuardCopy(text, "71 英文提交确认面板");
+      const state = await crossScopeSnapshot();
+      const net = await netState();
+      assert.equal(net.applies, 0, "确认前不得发送 apply 请求：" + JSON.stringify(net));
+      assert.equal(state.mounted, true, "确认面板打开期间审阅必须保持挂载");
+      return { labels, applies: net.applies, text: text.slice(0, 170) };
+    } finally {
+      await restore4b3Environment();
+    }
+  });
+
+  await runScenario("72 英文环境还原确认面板", async () => {
+    try {
+      const fixture = makeR5Fixture("72");
+      await lifecycleOpen("72", fixture);
+      await waitReviewCounter("1/4", "72 初始四位置");
+      await manualEditBlockViaTextarea(0, "第一章英文还原保留");
+      await navigateUntilScope("第二章", "下一处", "72 切到第二章");
+      await manualEditBlockViaTextarea(0, "第二章英文还原内容");
+      await setAppLocale4b3("en");
+      await clickRejectAllButtonEn();
+      await waitPage(`!!document.querySelector('[data-testid="agent-cross-scope-guard"]')`, "72 英文还原确认面板出现", 5000);
+      await flushFrames(2);
+      const labels = await guardButtonLabels();
+      const text = await guardPanelText();
+      assert.deepEqual(labels, [EN_GUARD.cancel, EN_GUARD.keepReject, EN_GUARD.discardReject], "英文还原确认按钮顺序与文案必须正确：" + JSON.stringify(labels));
+      for (const piece of [EN_GUARD.promptReject, EN_GUARD.descCancel, EN_GUARD.descKeepReject, EN_GUARD.descDiscardReject, "Manual edits and paragraph deletions", "第一章 甲卷"]) {
+        assert.ok(text.includes(piece), "英文还原确认面板缺少文案：" + piece + " · 实际：" + text);
+      }
+      assertNoChineseGuardCopy(text, "72 英文还原确认面板");
+      let state = await crossScopeSnapshot();
+      let net = await netState();
+      assert.equal(net.applies, 0, "还原确认前不得发送 apply");
+      assert.equal(net.rejects, 0, "还原确认前不得发送 reject");
+      assert.equal(state.mounted, true);
+      await clickGuardButton(EN_GUARD.cancel);
+      await waitPage(`!document.querySelector('[data-testid="agent-cross-scope-guard"]')`, "72 英文返回处理关闭面板", 4000);
+      net = await netState();
+      assert.equal(net.rejects, 0, "取消后不得发送 reject");
+      assert.equal(net.applies, 0, "取消后不得发送 apply");
+      await clickRejectAllButtonEn();
+      await waitPage(`!!document.querySelector('[data-testid="agent-cross-scope-guard"]')`, "72 再次打开英文还原确认", 5000);
+      await clickGuardButton(EN_GUARD.keepReject);
+      await waitPage(`window.__net.rejects.length === 1`, "72 英文还原请求已发出", 8000);
+      const requests = await rejectsSnapshot();
+      assert.equal(requests.length, 1, "必须恰好一次 PATCH reject");
+      assert.equal(requests[0].body.op, "reject");
+      assert.equal(requests[0].body.changeId, "change-two", "还原必须针对当前第二章");
+      const notice = await waitReviewNotice4b3("72 英文还原保留提示");
+      assert.equal(notice, EN_GUARD.noticeProcessed, "还原成功后必须显示英文保留提示");
+      const stored = await storedRun("run-4b2-life-72");
+      assert.equal(stored.changes.find((change) => change.id === "change-two").state, "reverted");
+      assert.equal(stored.changes.find((change) => change.id === "change-one").state, "pending");
+      const end = await crossScopeSnapshot();
+      assert.equal(end.mounted, true, "还原成功后审阅应保持挂载以处理其他章节");
+      net = await netState();
+      assert.equal(net.applies, 0, "还原路径不得发送 apply");
+      await setAppLocale4b3("zh");
+      const firstDraft = await manualBlockEffectiveText(0);
+      assert.equal(firstDraft, "第一章英文还原保留", "还原当前章节并保留其他章节后，其他章节草稿必须保留");
+      return { labels, notice, firstDraft, rejects: requests.length };
+    } finally {
+      await restore4b3Environment();
+    }
+  });
+
+  await runScenario("73 英文环境放弃其他章节编辑的操作说明", async () => {
+    try {
+      const fixture = makeR5Fixture("73");
+      await lifecycleOpen("73", fixture);
+      await waitReviewCounter("1/4", "73 初始四位置");
+      await manualEditBlockViaTextarea(0, "第一章英文说明草稿");
+      await navigateUntilScope("第二章", "下一处", "73 切到第二章");
+      await manualEditBlockViaTextarea(0, "第二章英文说明草稿");
+      await navigateUntilScope("第一章", "上一处", "73 回到第一章");
+      await setAppLocale4b3("en");
+      await clickFinishButtonEn();
+      await waitPage(`!!document.querySelector('[data-testid="agent-cross-scope-guard"]')`, "73 英文确认面板出现", 5000);
+      await flushFrames(2);
+      const labels = await guardButtonLabels();
+      const text = await guardPanelText();
+      assert.deepEqual(labels, [EN_GUARD.cancel, EN_GUARD.discardSubmit], "初始章节无法保留其他章节时必须只提供返回与放弃提交：" + JSON.stringify(labels));
+      assert.equal(labels.includes(EN_GUARD.keepSubmit), false, "初始章节不得展示无法兑现的保留选项");
+      for (const piece of [EN_GUARD.promptSubmit, EN_GUARD.descCancel, EN_GUARD.descCannotKeep, EN_GUARD.descDiscardSubmit, "Manual edits and paragraph deletions", "第二章 乙卷"]) {
+        assert.ok(text.includes(piece), "英文放弃说明缺少文案：" + piece + " · 实际：" + text);
+      }
+      assertNoChineseGuardCopy(text, "73 英文放弃说明");
+      const state = await crossScopeSnapshot();
+      const net = await netState();
+      assert.equal(net.applies, 0, "确认前不得发送 apply");
+      assert.equal(state.mounted, true);
+      await clickGuardButton(EN_GUARD.cancel);
+      await waitPage(`!document.querySelector('[data-testid="agent-cross-scope-guard"]')`, "73 英文返回处理", 4000);
+      const after = await netState();
+      assert.equal(after.applies, 0, "取消后不得发送 apply");
+      await setAppLocale4b3("zh");
+      const firstDraft = await manualBlockEffectiveText(0);
+      assert.equal(firstDraft, "第一章英文说明草稿", "取消放弃后第一章编辑必须保留");
+      await navigateUntilScope("第二章", "下一处", "73 中文复检第二章");
+      const secondDraft = await manualBlockEffectiveText(0);
+      assert.equal(secondDraft, "第二章英文说明草稿", "取消放弃后第二章编辑必须保留");
+      return { labels, firstDraft, secondDraft, applies: after.applies };
+    } finally {
+      await restore4b3Environment();
+    }
+  });
+
+  await runScenario("74 提交成功后的英文保留提示", async () => {
+    try {
+      const fixture = makeR5Fixture("74");
+      await lifecycleOpen("74", fixture);
+      await waitReviewCounter("1/4", "74 初始四位置");
+      await manualEditBlockViaTextarea(0, "第一章保留草稿");
+      await navigateUntilScope("第二章", "下一处", "74 切到第二章");
+      await manualEditBlockViaTextarea(0, "第二章提交草稿");
+      await setAppLocale4b3("en");
+      await clickFinishButtonEn();
+      await waitPage(`!!document.querySelector('[data-testid="agent-cross-scope-guard"]')`, "74 英文确认面板出现", 5000);
+      await clickGuardButton(EN_GUARD.keepSubmit);
+      const request = await waitApplyRequest("74 英文保留提交请求");
+      const selection = request.body.selections[0];
+      assert.equal(selection.id, "change-two", "提交必须属于当前第二章");
+      const bodyText = JSON.stringify(selection);
+      assert.ok(bodyText.includes("第二章提交草稿"), "提交请求必须包含当前章节内容：" + bodyText);
+      assert.equal(bodyText.includes("第一章保留草稿"), false, "提交请求不得夹带其他章节草稿：" + bodyText);
+      const notice = await waitReviewNotice4b3("74 英文提交保留提示");
+      assert.equal(notice, EN_GUARD.noticeSubmit, "提交成功后必须显示英文保留提示");
+      await waitScopeTitle("第一章", "74 提交后落到第一章", 6000);
+      const mid = await crossScopeSnapshot();
+      assert.equal(mid.mounted, true, "保留其他章节编辑时审阅不得卸载");
+      const net = await netState();
+      assert.equal(net.applies, 1, "必须恰好一次提交请求");
+      const stored = await storedRun("run-4b2-life-74");
+      assert.equal(stored.changes.find((change) => change.id === "change-two").state, "applied");
+      assert.equal(stored.changes.find((change) => change.id === "change-one").state, "pending");
+      const body = (await crossScopeSnapshot()).lifecycle;
+      assert.equal(body.mounted, true);
+      await setAppLocale4b3("zh");
+      const firstDraft = await manualBlockEffectiveText(0);
+      assert.equal(firstDraft, "第一章保留草稿", "提交第二章后第一章草稿必须保留");
+      return { notice, selectionId: selection.id, states: stored.changes.map((change) => change.state), firstDraft };
+    } finally {
+      await restore4b3Environment();
+    }
+  });
+
+  await runScenario("75 面板打开期间中英文切换", async () => {
+    try {
+      const fixture = makeR5Fixture("75");
+      await lifecycleOpen("75", fixture);
+      await waitReviewCounter("1/4", "75 初始四位置");
+      await manualEditBlockViaTextarea(0, "第一章切换语言草稿");
+      await navigateUntilScope("第二章", "下一处", "75 切到第二章");
+      await clickFinishButton();
+      await waitPage(`!!document.querySelector('[data-testid="agent-cross-scope-guard"]')`, "75 中文确认面板出现", 5000);
+      await flushFrames(2);
+      const zhLabels = await guardButtonLabels();
+      const zhText = await guardPanelText();
+      assert.ok(zhLabels.includes("返回处理") && zhLabels.includes("仅提交本章并保留其他章节编辑"), "中文面板按钮应正确：" + JSON.stringify(zhLabels));
+      assert.ok(zhText.includes("其他章节仍有未提交的编辑。提交当前章节只会写入本章已确认的修订。"));
+      assert.ok(zhText.includes("手动批改与删段"), "中文面板应显示中文编辑类型");
+      await setAppLocale4b3("en");
+      await waitPage(`(() => { const guard = document.querySelector('[data-testid="agent-cross-scope-guard"]'); return !!guard && (guard.textContent || '').includes(${JSON.stringify(EN_GUARD.promptSubmit)}); })()`, "75 切换英文后确认面板更新", 5000);
+      const enLabels = await guardButtonLabels();
+      const enText = await guardPanelText();
+      assert.deepEqual(enLabels, [EN_GUARD.cancel, EN_GUARD.keepSubmit, EN_GUARD.discardSubmit], "切换英文后按钮文案必须更新且面板保持打开");
+      for (const piece of [EN_GUARD.promptSubmit, EN_GUARD.descCancel, EN_GUARD.descKeepSubmit, EN_GUARD.descDiscardSubmit, "Manual edits and paragraph deletions", "第一章 甲卷"]) {
+        assert.ok(enText.includes(piece), "切换英文后面板缺少文案：" + piece + " · 实际：" + enText);
+      }
+      assertNoChineseGuardCopy(enText, "75 英文切换面板");
+      await setAppLocale4b3("zh");
+      await waitPage(`(() => { const guard = document.querySelector('[data-testid="agent-cross-scope-guard"]'); return !!guard && (guard.textContent || '').includes("其他章节仍有未提交的编辑。提交当前章节只会写入本章已确认的修订。"); })()`, "75 切回中文后确认面板更新", 5000);
+      const backLabels = await guardButtonLabels();
+      assert.ok(backLabels.includes("返回处理") && backLabels.includes("仅提交本章并保留其他章节编辑"), "切回中文后按钮必须恢复中文：" + JSON.stringify(backLabels));
+      await setAppLocale4b3("en");
+      await waitPage(`(() => { const guard = document.querySelector('[data-testid="agent-cross-scope-guard"]'); return !!guard && (guard.textContent || '').includes(${JSON.stringify(EN_GUARD.descDiscardSubmit)}); })()`, "75 再次切英文", 5000);
+      await clickGuardButton(EN_GUARD.cancel);
+      await waitPage(`!document.querySelector('[data-testid="agent-cross-scope-guard"]')`, "75 英文返回处理关闭面板", 4000);
+      const net = await netState();
+      assert.equal(net.applies, 0, "语言切换及取消不得发送提交请求");
+      const end = await crossScopeSnapshot();
+      assert.equal(end.mounted, true);
+      await setAppLocale4b3("zh");
+      await navigateUntilScope("第一章", "上一处", "75 中文返回第一章");
+      const firstDraft = await manualBlockEffectiveText(0);
+      assert.equal(firstDraft, "第一章切换语言草稿", "语言切换后取消提交必须保留第一章草稿");
+      return { zhLabels, enLabels, backLabels, applies: net.applies };
+    } finally {
+      await restore4b3Environment();
+    }
+  });
+
+  await runScenario("76 英文窄屏长按钮换行可见性与真实点击", async () => {
+    try {
+      const fixture = makeR5Fixture("76");
+      await lifecycleOpen("76", fixture);
+      await waitReviewCounter("1/4", "76 初始四位置");
+      await manualEditBlockViaTextarea(0, "第一章窄屏草稿");
+      await navigateUntilScope("第二章", "下一处", "76 切到第二章");
+      await setAppLocale4b3("en");
+      await evalPage(`(() => {
+        const host = document.querySelector('#agent-portal-host');
+        if (host) host.style.width = '250px';
+        const frame = document.querySelector('#agent-frame');
+        if (frame) frame.style.width = '250px';
+        const scroller = document.querySelector('#agent-scroller');
+        if (scroller) scroller.scrollTop = 0;
+        window.dispatchEvent(new Event('resize'));
+        return true;
+      })()`);
+      await flushFrames(4);
+      await clickFinishButtonEn();
+      await waitPage(`!!document.querySelector('[data-testid="agent-cross-scope-guard"]')`, "76 窄屏英文确认面板出现", 5000);
+      await flushFrames(2);
+      await evalPage(`(() => { const guard = document.querySelector('[data-testid="agent-cross-scope-guard"]'); if (!guard) return false; guard.scrollIntoView({ block: 'center' }); return true; })()`);
+      await flushFrames(3);
+      const metrics = await evalPage(`(() => {
+        const guard = document.querySelector('[data-testid="agent-cross-scope-guard"]');
+        const frame = document.querySelector('#agent-frame');
+        const rootEl = document.querySelector('[data-testid="agent-inline-review"]');
+        if (!guard || !frame || !rootEl) return null;
+        const gr = guard.getBoundingClientRect();
+        const fr = frame.getBoundingClientRect();
+        const rr = rootEl.getBoundingClientRect();
+        const buttons = [...guard.querySelectorAll('button')].map((b) => {
+          const rect = b.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(b);
+          const lineTops = [...new Set([...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0).map((r) => Math.round(r.top)))];
+          const cs = getComputedStyle(b);
+          return {
+            text: (b.textContent || '').trim(),
+            left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height,
+            scrollWidth: b.scrollWidth, clientWidth: b.clientWidth, scrollHeight: b.scrollHeight, clientHeight: b.clientHeight,
+            lineCount: Math.max(1, lineTops.length), whiteSpace: cs.whiteSpace, lineHeight: cs.lineHeight, fontSize: cs.fontSize,
+          };
+        });
+        return {
+          frame: { left: fr.left, right: fr.right, width: fr.width },
+          root: { left: rr.left, right: rr.right, width: rr.width },
+          guard: { left: gr.left, right: gr.right, top: gr.top, bottom: gr.bottom, width: gr.width, height: gr.height },
+          viewport: { w: window.innerWidth, h: window.innerHeight },
+          buttons,
+        };
+      })()`);
+      assert.ok(metrics, "必须能读取窄屏确认面板几何");
+      assert.ok(metrics.frame.width <= 251, "必须处于窄屏宽度：" + metrics.frame.width);
+      assert.deepEqual(metrics.buttons.map((button) => button.text), [EN_GUARD.cancel, EN_GUARD.keepSubmit, EN_GUARD.discardSubmit], "窄屏英文按钮文案必须完整：" + JSON.stringify(metrics.buttons.map((b) => b.text)));
+      for (const button of metrics.buttons) {
+        assert.ok(button.left >= Math.max(0, metrics.guard.left - 0.5), "按钮不得溢出确认面板左侧：" + JSON.stringify(button));
+        assert.ok(button.right <= metrics.guard.right + 0.5, "按钮不得溢出确认面板右侧：" + JSON.stringify(button));
+        assert.ok(button.right <= metrics.frame.right + 0.5, "按钮不得溢出宿主：" + JSON.stringify(button));
+        assert.ok(button.top >= 0 && button.bottom <= metrics.viewport.h, "按钮必须位于可视区域内：" + JSON.stringify(button));
+        assert.ok(button.scrollWidth <= button.clientWidth + 1, "按钮不得横向溢出：" + JSON.stringify(button));
+        assert.ok(button.scrollHeight <= button.clientHeight + 1, "按钮文字不得垂直溢出：" + JSON.stringify(button));
+      }
+      for (let i = 0; i < metrics.buttons.length; i += 1) {
+        for (let j = i + 1; j < metrics.buttons.length; j += 1) {
+          const a = metrics.buttons[i];
+          const b = metrics.buttons[j];
+          const overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          assert.equal(overlapX > 0.5 && overlapY > 0.5, false, "按钮之间不得重叠：" + JSON.stringify([a, b]));
+        }
+      }
+      const wrapped = metrics.buttons.filter((button) => button.lineCount >= 2 || button.height > 34);
+      assert.ok(wrapped.length >= 1, "窄屏英文长按钮必须换行而非单行溢出：" + JSON.stringify(metrics.buttons));
+      await clickGuardButton(EN_GUARD.keepSubmit);
+      const request = await waitApplyRequest("76 窄屏英文提交请求");
+      assert.equal(request.body.selections[0].id, "change-two", "窄屏真实点击提交必须属于第二章");
+      const notice = await waitReviewNotice4b3("76 窄屏英文保留提示");
+      assert.equal(notice, EN_GUARD.noticeSubmit);
+      const end = await crossScopeSnapshot();
+      assert.equal(end.mounted, true, "窄屏保留提交后审阅必须保持挂载");
+      return {
+        width: metrics.frame.width,
+        buttons: metrics.buttons.map((button) => ({ text: button.text, h: Math.round(button.height * 10) / 10, lines: button.lineCount, sh: button.scrollHeight, ch: button.clientHeight })),
+        notification: notice,
+      };
+    } finally {
+      await restore4b3Environment();
+    }
+  });
+
+  await runScenario("77 英文暗色模式下的确认取消及还原", async () => {
+    try {
+      const fixture = makeR5Fixture("77");
+      await lifecycleOpen("77", fixture);
+      await waitReviewCounter("1/4", "77 初始四位置");
+      await manualEditBlockViaTextarea(0, "第一章暗色草稿");
+      await navigateUntilScope("第二章", "下一处", "77 切到第二章");
+      await manualEditBlockViaTextarea(0, "第二章暗色草稿");
+      await setAppLocale4b3("en");
+      await setDark4b3(true);
+      const darkOn = await evalPage(`document.documentElement.classList.contains('dark')`);
+      assert.equal(darkOn, true, "必须进入暗色模式");
+      await clickFinishButtonEn();
+      await waitPage(`!!document.querySelector('[data-testid="agent-cross-scope-guard"]')`, "77 暗色英文确认面板出现", 5000);
+      await flushFrames(2);
+      const confirmState = await evalPage(`(() => {
+        const guard = document.querySelector('[data-testid="agent-cross-scope-guard"]');
+        if (!guard) return null;
+        const cs = getComputedStyle(guard);
+        return {
+          dark: document.documentElement.classList.contains('dark'),
+          bg: cs.backgroundColor,
+          color: cs.color,
+          text: (guard.textContent || '').replace(/\\s+/g, ' ').trim(),
+          labels: [...guard.querySelectorAll('button')].map((b) => (b.textContent || '').trim()),
+        };
+      })()`);
+      assert.ok(confirmState, "暗色模式必须显示确认面板");
+      assert.equal(confirmState.dark, true);
+      assert.notEqual(confirmState.bg, "rgba(0, 0, 0, 0)", "暗色确认面板必须有可见背景");
+      assert.deepEqual(confirmState.labels, [EN_GUARD.cancel, EN_GUARD.keepSubmit, EN_GUARD.discardSubmit]);
+      assert.ok(confirmState.text.includes(EN_GUARD.promptSubmit));
+      assertNoChineseGuardCopy(confirmState.text, "77 暗色英文确认面板");
+      await clickGuardButton(EN_GUARD.cancel);
+      await waitPage(`!document.querySelector('[data-testid="agent-cross-scope-guard"]')`, "77 暗色英文返回处理", 4000);
+      let net = await netState();
+      assert.equal(net.applies, 0, "暗色取消不得发送 apply");
+      assert.equal(net.rejects, 0, "暗色取消不得发送 reject");
+      const afterCancel = await crossScopeSnapshot();
+      assert.equal(afterCancel.mounted, true);
+      assert.ok(afterCancel.lifecycle.changes.every((change) => change.state === "pending"), "暗色取消后两章必须保持 pending");
+      await clickRejectAllButtonEn();
+      await waitPage(`!!document.querySelector('[data-testid="agent-cross-scope-guard"]')`, "77 暗色英文还原确认面板出现", 5000);
+      await flushFrames(2);
+      const rejectState = await evalPage(`(() => {
+        const guard = document.querySelector('[data-testid="agent-cross-scope-guard"]');
+        if (!guard) return null;
+        const cs = getComputedStyle(guard);
+        return {
+          dark: document.documentElement.classList.contains('dark'),
+          bg: cs.backgroundColor,
+          color: cs.color,
+          text: (guard.textContent || '').replace(/\\s+/g, ' ').trim(),
+          labels: [...guard.querySelectorAll('button')].map((b) => (b.textContent || '').trim()),
+        };
+      })()`);
+      assert.ok(rejectState, "暗色模式必须显示还原确认面板");
+      assert.equal(rejectState.dark, true);
+      assert.notEqual(rejectState.bg, "rgba(0, 0, 0, 0)", "暗色还原确认面板必须有可见背景");
+      assert.deepEqual(rejectState.labels, [EN_GUARD.cancel, EN_GUARD.keepReject, EN_GUARD.discardReject]);
+      for (const piece of [EN_GUARD.promptReject, EN_GUARD.descCancel, EN_GUARD.descKeepReject, EN_GUARD.descDiscardReject]) {
+        assert.ok(rejectState.text.includes(piece), "暗色英文还原确认缺少文案：" + piece + " · 实际：" + rejectState.text);
+      }
+      assertNoChineseGuardCopy(rejectState.text, "77 暗色英文还原确认面板");
+      await clickGuardButton(EN_GUARD.discardReject);
+      await waitPage(`window.__net.rejects.length === 1`, "77 暗色英文还原请求已发出", 8000);
+      const rejects = await rejectsSnapshot();
+      assert.equal(rejects.length, 1, "必须恰好一次 PATCH reject");
+      assert.equal(rejects[0].body.op, "reject");
+      assert.equal(rejects[0].body.changeId, "change-two", "还原必须针对当前第二章");
+      const stored = await storedRun("run-4b2-life-77");
+      assert.equal(stored.changes.find((change) => change.id === "change-two").state, "reverted");
+      assert.equal(stored.changes.find((change) => change.id === "change-one").state, "pending");
+      net = await netState();
+      assert.equal(net.applies, 0, "暗色还原路径不得发送 apply");
+      await waitPage(`!document.querySelector('[data-testid="agent-inline-review"]')`, "77 暗色放弃还原后审阅结束卸载", 8000);
+      const end = await crossScopeSnapshot();
+      assert.equal(end.mounted, false, "放弃其他章节编辑并还原当前章节后本轮审阅结束");
+      return { confirmLabels: confirmState.labels, rejectLabels: rejectState.labels, rejects: rejects.length, states: stored.changes.map((change) => change.state) };
+    } finally {
+      await restore4b3Environment();
+    }
+  });
+
+  await runScenario("78 中文章节标题用户正文与AI修订内容保持原样", async () => {
+    try {
+      const fixture = makeR5Fixture("78");
+      await lifecycleOpen("78", fixture);
+      await waitReviewCounter("1/4", "78 初始四位置");
+      await manualEditBlockViaTextarea(3, "作者手动改写的中文正文段落");
+      const beforeDraft = await manualBlockEffectiveText(3);
+      assert.equal(beforeDraft, "作者手动改写的中文正文段落", "用户手动编辑的中文正文草稿必须可读回");
+      const probe = `(() => {
+        const rootEl = document.querySelector('[data-testid="agent-inline-review"]');
+        if (!rootEl) return null;
+        const titleEl = rootEl.querySelector('.truncate');
+        const block0 = rootEl.querySelector('[data-context-block-index="0"]');
+        const block3 = rootEl.querySelector('[data-context-block-index="3"]');
+        const change0 = rootEl.querySelector('[data-change-index="0"]');
+        return {
+          title: titleEl ? (titleEl.textContent || '').trim() : null,
+          p0: block0 && block0.querySelector('p') ? (block0.querySelector('p').textContent || '') : null,
+          p3: block3 && block3.querySelector('p') ? (block3.querySelector('p').textContent || '') : null,
+          edit0: change0 ? (change0.textContent || '') : null,
+          chrome: rootEl.textContent || '',
+        };
+      })()`;
+      const before = await evalPage(probe);
+      assert.ok(before, "必须能读取中文原文");
+      assert.equal(before.title, "第一章 甲卷", "中文章节标题初始值正确");
+      assert.ok(before.p0 && before.p0.includes("卷A第01段") && before.p0.includes("标记0号原文") && before.p0.includes("山雨落在青石板上"), "中文原文段落应存在：" + before.p0);
+      assert.ok(before.edit0 && before.edit0.includes("标记1号原文") && before.edit0.includes("标记1号修订") && before.edit0.includes("独立一甲"), "AI 修订内容与理由应为中文：" + before.edit0.slice(0, 160));
+      assert.ok(before.p3 && before.p3.includes("第04段"), "中文原文段落应存在：" + before.p3);
+      assert.ok(before.chrome.includes("审阅修订"), "中文环境系统文案应为中文");
+      await setAppLocale4b3("en");
+      await waitPage(`(() => { const rootEl = document.querySelector('[data-testid="agent-inline-review"]'); return !!rootEl && (rootEl.textContent || '').includes('Review changes'); })()`, "78 英文系统界面", 5000);
+      const after = await evalPage(probe);
+      assert.ok(after, "切换英文后必须能读取内容");
+      assert.equal(after.title, "第一章 甲卷", "中文章节标题必须保持原样");
+      assert.equal(after.p0, before.p0, "作者原文段落必须在英文环境保持完全一致");
+      assert.equal(after.p3, before.p3, "作者手动编辑的中文正文显示必须在英文环境保持完全一致");
+      assert.ok(after.edit0 && after.edit0.includes("标记1号原文") && after.edit0.includes("标记1号修订") && after.edit0.includes("独立一甲"), "AI 修订前后内容与中文理由必须保持原样：" + after.edit0.slice(0, 200));
+      assert.ok(after.chrome.includes("Review changes"), "系统界面文案应切换为英文");
+      assert.ok(after.chrome.includes("Manual tweak"), "手动微调系统徽标应切换为英文");
+      assert.equal(after.chrome.includes("审阅修订"), false, "系统文案不得残留中文（作者内容除外）");
+      assert.ok(after.chrome.includes("第一章 甲卷") && after.chrome.includes("第04段"), "不得通过过滤全部中文字符误判作者内容");
+      await setAppLocale4b3("zh");
+      const afterDraft = await manualBlockEffectiveText(3);
+      assert.equal(afterDraft, "作者手动改写的中文正文段落", "语言切换后用户手动编辑的中文正文必须保持原样");
+      return { title: after.title, p0: after.p0.slice(0, 40), p3Sample: after.p3.slice(0, 60), edit0Sample: after.edit0.slice(0, 80), afterDraft };
+    } finally {
+      await restore4b3Environment();
+    }
   });
 
   assert.deepEqual(pageErrors, [], "页面不得出现未捕获异常：" + pageErrors.join(" | "));

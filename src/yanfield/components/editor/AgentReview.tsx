@@ -122,7 +122,7 @@ function applyManualEditor(
 }
 
 export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;changeId:string;focus?:AgentReviewFocus;onClose:()=>void}) {
-  const translator=useT();
+  const t=useT();
   const [agentRun,setAgentRun]=React.useState(initial);
   const [drafts,setDrafts]=React.useState<Record<string,UnitReviewDraft>>({});
   const [manualByScope,setManualByScope]=React.useState<Record<string,ManualReviewState>>({});
@@ -683,7 +683,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     const currentDraft = manualState.blocks[blockIndex];
     const res = addMarkupOp(currentDraft?.ops ?? [], newOp, original.length);
     if (!res.ok) {
-      setError(translator(res.reason ?? "选区与已有批改重叠，请先撤销重叠批改或改用整段微调"));
+      setError(t(res.reason ?? "选区与已有批改重叠，请先撤销重叠批改或改用整段微调"));
       return false;
     }
     setError("");
@@ -699,7 +699,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
   };
   /** 触屏意图 → review-markup 协议的唯一入口；返回 null 表示成功，否则是中文拒绝原因。 */
   const applyTouch = (intent: TouchIntent): string | null => {
-    if (busyRef.current) return translator("正在提交，暂时无法批改");
+    if (busyRef.current) return t("正在提交，暂时无法批改");
     bumpEditRevision();
     const res = applyTouchIntent(manualState, intent, blocks, nextOpId);
     if (!res.ok) return res.reason ?? "批改失败";
@@ -793,7 +793,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     const startSpan = findPlainSpan(range.startContainer);
     const endSpan = findPlainSpan(range.endContainer);
     if (!startSpan || !endSpan) {
-      setError(translator("选区与已有批改重叠，请先撤销重叠批改或改用整段微调"));
+      setError(t("选区与已有批改重叠，请先撤销重叠批改或改用整段微调"));
       return;
     }
     const startBase = Number(startSpan.dataset.segStart);
@@ -862,29 +862,38 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
       const kinds: string[] = [];
       const manual = manualByScope[section.key];
       if (manual) {
-        if (Object.keys(manual.blocks ?? {}).length > 0) kinds.push(translator("手动批改与删段"));
+        if (Object.keys(manual.blocks ?? {}).length > 0) kinds.push("手动批改与删段");
         const inserted = Object.values(manual.insertBlocksAfter ?? {}).reduce(
           (sum, items) => sum + ((items as string[] | undefined)?.length ?? 0),
           0,
         );
-        if (inserted > 0) kinds.push(translator("新增段落"));
+        if (inserted > 0) kinds.push("新增段落");
       }
       const manualDraft = manualEditorByScope[section.key];
       if (manualDraft && (manualDraft.blockIndex !== null || manualDraft.addingBlock !== null)) {
-        kinds.push(translator("未完成的手动编辑"));
+        kinds.push("未完成的手动编辑");
       }
       const inlineDraft = inlineEditorByScope[section.key];
-      if (inlineDraft && inlineDraft.key !== null) kinds.push(translator("未完成的 AI 原地微调"));
+      if (inlineDraft && inlineDraft.key !== null) kinds.push("未完成的 AI 原地微调");
       const prefix = section.key + ":";
-      if (Object.keys(drafts).some((draftKey) => draftKey.startsWith(prefix))) kinds.push(translator("AI 修订选择"));
+      if (Object.keys(drafts).some((draftKey) => draftKey.startsWith(prefix))) kinds.push("AI 修订选择");
       if (kinds.length > 0) list.push({ key: section.key, title: section.title, kinds });
     }
     return list;
-  }, [reviewScopes, manualByScope, manualEditorByScope, inlineEditorByScope, drafts, translator]);
+  }, [reviewScopes, manualByScope, manualEditorByScope, inlineEditorByScope, drafts]);
   const otherScopeEdits = React.useMemo(
     () => scopeEditSummaries.filter((entry) => entry.key !== scopeKey),
     [scopeEditSummaries, scopeKey],
   );
+  // 确认面板条目保存词条键而非已翻译文案：面板打开期间切换语言时，系统文案需跟随重译。
+  const editKindLabel = (kind: string) => {
+    if (kind === "手动批改与删段") return t("手动批改与删段");
+    if (kind === "新增段落") return t("新增段落");
+    if (kind === "未完成的手动编辑") return t("未完成的手动编辑");
+    if (kind === "未完成的 AI 原地微调") return t("未完成的 AI 原地微调");
+    if (kind === "AI 修订选择") return t("AI 修订选择");
+    return kind;
+  };
   // 清除指定 scope 的全部临时草稿：已提交章节不得再恢复已经应用的旧内容。
   const clearScopeEdits = React.useCallback((key: string) => {
     setManualByScope((current) => {
@@ -929,7 +938,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     const inlineOwner = inlineEditorByScope[submitScopeKey];
     const manualOwner = manualEditorByScope[submitScopeKey];
     if (!scope || scope.key !== submitScopeKey || (inlineOwner && inlineOwner.scopeKey !== submitScopeKey) || (manualOwner && manualOwner.scopeKey !== submitScopeKey)) {
-      setError(translator("应用失败"));
+      setError(t("应用失败"));
       return;
     }
     // 其他章节的未提交编辑不得被静默丢弃：先给出明确确认，且确认必须对应当前编辑状态。
@@ -985,7 +994,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
         return findLockViolations(b.text, afterVal, locks).length > 0;
       });
       if (aiBlocked || manualBlocked) {
-        setError(translator("存在会修改锁定金句的段落，请先还原或解锁"));
+        setError(t("存在会修改锁定金句的段落，请先还原或解锁"));
         return;
       }
     }
@@ -1008,7 +1017,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
         const saved=result.changes.find(c=>c.id===change.id);
         applySuccessCleanup(submitScopeKey, options?.discardOthers);
         if (options?.keepOthers) {
-          setReviewNotice(translator("本章已提交；其他章节的未提交编辑已保留，请继续处理。"));
+          setReviewNotice(t("本章已提交；其他章节的未提交编辑已保留，请继续处理。"));
           return;
         }
         const id=scope?.chapterId || saved?.appliedId || saved?.targetId;
@@ -1018,14 +1027,14 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
         broadcastRun(result);notifyDataChanged("agent");
         applySuccessCleanup(submitScopeKey, options?.discardOthers);
         if (options?.keepOthers) {
-          setReviewNotice(translator("本章已处理；其他章节的未提交编辑已保留，请继续处理。"));
+          setReviewNotice(t("本章已处理；其他章节的未提交编辑已保留，请继续处理。"));
           return;
         }
       }
       onClose();
     }catch(e){
-      const detail=e instanceof ApiError?describeLockViolations(e.details,chapterLocks,translator):null;
-      setError(detail?`${e instanceof Error?e.message:translator("应用失败")}：${detail}`:e instanceof Error?e.message:translator("应用失败"));
+      const detail=e instanceof ApiError?describeLockViolations(e.details,chapterLocks,t):null;
+      setError(detail?`${e instanceof Error?e.message:t("应用失败")}：${detail}`:e instanceof Error?e.message:t("应用失败"));
     }
     finally{busyRef.current=false;setBusy(false);}
   };
@@ -1038,7 +1047,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     if (!guard) return;
     if (guard.revision !== editRevisionRef.current) {
       setCrossScopeGuard(null);
-      setReviewNotice(translator("编辑内容已变化，原确认已失效，请重新确认。"));
+      setReviewNotice(t("编辑内容已变化，原确认已失效，请重新确认。"));
       return;
     }
     const nextMode = guard.intent === "reject" ? "none" : resolveSubmitMode();
@@ -1073,7 +1082,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
   const renderReasons=(item:(typeof units)[number])=>{
     const reasons=reasonsFor(item);
     if(!reasons.length)return null;
-    return <p className='text-ink-2 leading-relaxed text-[11px] font-sans py-1.5 px-2.5 bg-surface-2/60 border-line/60 border rounded mb-3'><span className='text-ink-4 mr-1'>{translator("修改理由：")}</span>{reasons.join("；")}</p>;
+    return <p className='text-ink-2 leading-relaxed text-[11px] font-sans py-1.5 px-2.5 bg-surface-2/60 border-line/60 border rounded mb-3'><span className='text-ink-4 mr-1'>{t("修改理由：")}</span>{reasons.join("；")}</p>;
   };
   const renderChange=(item:(typeof units)[number])=>{
     const index=units.indexOf(item);
@@ -1095,11 +1104,11 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
       <button type="button" disabled={busy} className={cn("text-[10px] font-sans mb-1", draft.decision?"text-jade":"text-danger/80")} onClick={()=>reopenCollapsed(item.id)}>
         {draft.decision
           ? (outcome.isCustomized
-              ? translator("已微调保留 · 重新审阅")
+              ? t("已微调保留 · 重新审阅")
               : outcome.isPartial
-                ? translator("已部分保留 {accepted}/{total} · 重新审阅", { accepted: outcome.acceptedHunks, total: outcome.totalHunks })
-                : translator("已保留 · 重新审阅"))
-          : translator("已还原 · 重新审阅")}
+                ? t("已部分保留 {accepted}/{total} · 重新审阅", { accepted: outcome.acceptedHunks, total: outcome.totalHunks })
+                : t("已保留 · 重新审阅"))
+          : t("已还原 · 重新审阅")}
       </button>
       {renderReasons(item)}
       <p className={cn("whitespace-pre-wrap", draft.decision?"":"text-ink-3")}>{draft.decision?outcome.effectiveText:item.beforeText}</p>
@@ -1108,14 +1117,14 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     return <section key={item.id} data-change-index={index} data-review-stop={stopIdx} className='pt-3 border-line/70 border-t my-7'>
       <div className='text-[11px] font-sans gap-2 items-center flex-wrap flex mb-4'>
         <span className='text-accent font-mono mr-1'>{String(index+1).padStart(2,"0")}</span>
-        <span className='text-ink-4'>{item.beforeText?(item.afterText?translator("文字修订"):translator("删去段落")):translator("新增正文")}</span>
+        <span className='text-ink-4'>{item.beforeText?(item.afterText?t("文字修订"):t("删去段落")):t("新增正文")}</span>
         {originsFor(item).map((origin) => {
           const badge =
             origin === "logic_fix"
-              ? { label: translator("逻辑修复"), cls: "dark:text-amber-300 text-amber-700 bg-amber-500/10 border-amber-500/30" }
+              ? { label: t("逻辑修复"), cls: "dark:text-amber-300 text-amber-700 bg-amber-500/10 border-amber-500/30" }
               : origin === "rewrite"
-                ? { label: translator("改写"), cls: "dark:text-violet-300 text-violet-700 bg-violet-500/10 border-violet-500/30" }
-                : { label: translator("文风润色"), cls: "text-jade bg-jade-soft border-jade/30" };
+                ? { label: t("改写"), cls: "dark:text-violet-300 text-violet-700 bg-violet-500/10 border-violet-500/30" }
+                : { label: t("文风润色"), cls: "text-jade bg-jade-soft border-jade/30" };
           return (
             <span
               key={origin}
@@ -1125,21 +1134,21 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
             </span>
           );
         })}
-        {outcome.isCustomized?<span className='text-accent text-[10px] py-0.5 px-2 bg-accent/10 border-accent/25 border rounded-full items-center inline-flex'>{translator("已微调")}</span>:null}
-        {!outcome.isCustomized && outcome.isPartial?<span className='text-gold tabular-nums text-[10px] py-0.5 px-2 bg-gold-soft border-gold/25 border rounded-full items-center inline-flex'>{translator("部分保留 {accepted}/{total}",{accepted:outcome.acceptedHunks,total:outcome.totalHunks})}</span>:null}
-        {!outcome.isCustomized && Boolean(draft?.hunkChoices) && outcome.acceptedHunks===0 && outcome.totalHunks>0?<span className='text-ink-3 tabular-nums text-[10px] py-0.5 px-2 bg-surface-2 border-line-strong border rounded-full items-center inline-flex'>{translator("已全退回 0/{total}",{total:outcome.totalHunks})}</span>:null}
-        {locked?<span className='text-gold text-[10px] py-0.5 px-2 bg-gold-soft border-gold/25 border rounded-full gap-1 items-center inline-flex' title={itemLocks.map(lock=>`「${lock.quote}」${lock.ambiguous?`（${translator("第 {count} 处",{count:lock.occurrenceIndex+1})}）`:""}`).join("\n")}><LockKeyhole className='size-3'/>{translator("锁定金句")}</span>:null}
-        {violated?<span className='text-danger text-[10px] py-0.5 px-2 bg-danger/10 border-danger/25 border rounded-full gap-1 items-center inline-flex'><TriangleAlert className='size-3'/>{translator("违反锁金句")}</span>:null}
+        {outcome.isCustomized?<span className='text-accent text-[10px] py-0.5 px-2 bg-accent/10 border-accent/25 border rounded-full items-center inline-flex'>{t("已微调")}</span>:null}
+        {!outcome.isCustomized && outcome.isPartial?<span className='text-gold tabular-nums text-[10px] py-0.5 px-2 bg-gold-soft border-gold/25 border rounded-full items-center inline-flex'>{t("部分保留 {accepted}/{total}",{accepted:outcome.acceptedHunks,total:outcome.totalHunks})}</span>:null}
+        {!outcome.isCustomized && Boolean(draft?.hunkChoices) && outcome.acceptedHunks===0 && outcome.totalHunks>0?<span className='text-ink-3 tabular-nums text-[10px] py-0.5 px-2 bg-surface-2 border-line-strong border rounded-full items-center inline-flex'>{t("已全退回 0/{total}",{total:outcome.totalHunks})}</span>:null}
+        {locked?<span className='text-gold text-[10px] py-0.5 px-2 bg-gold-soft border-gold/25 border rounded-full gap-1 items-center inline-flex' title={itemLocks.map(lock=>`「${lock.quote}」${lock.ambiguous?`（${t("第 {count} 处",{count:lock.occurrenceIndex+1})}）`:""}`).join("\n")}><LockKeyhole className='size-3'/>{t("锁定金句")}</span>:null}
+        {violated?<span className='text-danger text-[10px] py-0.5 px-2 bg-danger/10 border-danger/25 border rounded-full gap-1 items-center inline-flex'><TriangleAlert className='size-3'/>{t("违反锁金句")}</span>:null}
         {pending && !wholeBatch?<div className={cn("items-center flex-wrap flex ml-auto",touchMode?"pt-1 gap-2 w-full":"gap-1")}>
-          {canEdit && !isEditing?<button type="button" disabled={busy} className={cn("disabled:opacity-40 hover:bg-surface-2 transition-colors text-ink-2 py-1 px-2.5 rounded-full gap-1 items-center inline-flex",touchActionClass)} onClick={()=>startInlineEdit(item)}><Pencil className='size-3'/>{translator("微调")}</button>:null}
-          {hasFineTuning && !isEditing?<button type="button" disabled={busy} className={cn("disabled:opacity-40 hover:text-ink hover:bg-surface-2 transition-colors text-ink-3 py-1 px-2.5 rounded-full gap-1 items-center inline-flex",touchActionClass)} onClick={()=>resetToAi(item.id)}>{translator("重置为 AI 建议")}</button>:null}
-          <button type="button" disabled={busy||violated} title={violated?translator("此段会修改锁定金句，请先还原或解锁"):undefined} className={cn("disabled:opacity-40 hover:bg-accent/20 transition-colors text-accent py-1 px-3 bg-accent/10 rounded-full gap-1 items-center inline-flex",touchActionClass)} onClick={()=>choose(item.id,true)}><Check className='size-3'/>{hasFineTuning?translator("确认当前"):translator("保留")}</button>
-          <button type="button" disabled={busy} className={cn("disabled:opacity-40 hover:bg-surface-2 transition-colors text-ink-3 py-1 px-2.5 rounded-full gap-1 items-center inline-flex",touchActionClass)} onClick={()=>choose(item.id,false)}><RotateCcw className='size-3'/>{translator("还原")}</button>
-        </div>:!pending?<span className='text-ink-4 ml-auto'>{translator("历史快照")}</span>:null}
+          {canEdit && !isEditing?<button type="button" disabled={busy} className={cn("disabled:opacity-40 hover:bg-surface-2 transition-colors text-ink-2 py-1 px-2.5 rounded-full gap-1 items-center inline-flex",touchActionClass)} onClick={()=>startInlineEdit(item)}><Pencil className='size-3'/>{t("微调")}</button>:null}
+          {hasFineTuning && !isEditing?<button type="button" disabled={busy} className={cn("disabled:opacity-40 hover:text-ink hover:bg-surface-2 transition-colors text-ink-3 py-1 px-2.5 rounded-full gap-1 items-center inline-flex",touchActionClass)} onClick={()=>resetToAi(item.id)}>{t("重置为 AI 建议")}</button>:null}
+          <button type="button" disabled={busy||violated} title={violated?t("此段会修改锁定金句，请先还原或解锁"):undefined} className={cn("disabled:opacity-40 hover:bg-accent/20 transition-colors text-accent py-1 px-3 bg-accent/10 rounded-full gap-1 items-center inline-flex",touchActionClass)} onClick={()=>choose(item.id,true)}><Check className='size-3'/>{hasFineTuning?t("确认当前"):t("保留")}</button>
+          <button type="button" disabled={busy} className={cn("disabled:opacity-40 hover:bg-surface-2 transition-colors text-ink-3 py-1 px-2.5 rounded-full gap-1 items-center inline-flex",touchActionClass)} onClick={()=>choose(item.id,false)}><RotateCcw className='size-3'/>{t("还原")}</button>
+        </div>:!pending?<span className='text-ink-4 ml-auto'>{t("历史快照")}</span>:null}
       </div>
       {renderReasons(item)}
       {item.beforeText?<div className='pl-4 border-line-strong border-l mb-5'>
-        <span className='text-ink-4 tracking-widest text-[10px] font-sans block mb-1'>{translator("原文")}</span>
+        <span className='text-ink-4 tracking-widest text-[10px] font-sans block mb-1'>{t("原文")}</span>
         <p className='text-ink-3 whitespace-pre-wrap'>
           {item.type==="changed" && tokens.length>0
             ? tokens.map((token,i)=>{
@@ -1149,11 +1158,11 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                 const accepted = isHunkAccepted(hunk.id, draft);
                 const tip = accepted
                   ? (hunk.kind==="delete"
-                      ? translator("点击保留原文「{before}」（取消删除）",{before:hunk.beforeText})
-                      : translator("点击保留原文「{before}」（退回 AI 改为「{after}」）",{before:hunk.beforeText,after:hunk.afterText}))
+                      ? t("点击保留原文「{before}」（取消删除）",{before:hunk.beforeText})
+                      : t("点击保留原文「{before}」（退回 AI 改为「{after}」）",{before:hunk.beforeText,after:hunk.afterText}))
                   : (hunk.kind==="delete"
-                      ? translator("已保留原文 · 点击重新采纳删除「{before}」",{before:hunk.beforeText})
-                      : translator("已保留原文 · 点击重新采纳 AI 改为「{after}」",{after:hunk.afterText}));
+                      ? t("已保留原文 · 点击重新采纳删除「{before}」",{before:hunk.beforeText})
+                      : t("已保留原文 · 点击重新采纳 AI 改为「{after}」",{after:hunk.afterText}));
                 const cls = accepted
                   ? "decoration-[1.5px] decoration-danger/60 line-through text-danger px-0.5 bg-danger/10 rounded-[3px]"
                   : "ring-line-strong ring-inset ring-1 text-ink px-0.5 bg-surface-2 rounded-[3px]";
@@ -1173,8 +1182,8 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
       </div>:null}
       {item.afterText || isEditing || outcome.isCustomized?<div className='pl-4 border-accent/30 border-l-2'>
         <div className='text-[10px] font-sans gap-2 items-center flex mb-1'>
-          <span className='text-accent/80 tracking-widest'>{item.beforeText?translator("修订稿"):translator("新稿")}</span>
-          {canEdit && !isEditing?<span className='text-ink-4'>{canToggleHunks?translator("点击高亮逐处切换 · 双击正文可微调"):translator("双击正文可微调")}</span>:null}
+          <span className='text-accent/80 tracking-widest'>{item.beforeText?t("修订稿"):t("新稿")}</span>
+          {canEdit && !isEditing?<span className='text-ink-4'>{canToggleHunks?t("点击高亮逐处切换 · 双击正文可微调"):t("双击正文可微调")}</span>:null}
         </div>
         {isEditing?<div className='space-y-2'>
           <textarea
@@ -1193,19 +1202,19 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
               }
             }}
             rows={Math.max(3, Math.min(10, Math.ceil(editValue.length / 34)))}
-            aria-label={translator("原地微调修订稿")}
+            aria-label={t("原地微调修订稿")}
             className='focus:border-accent outline-none text-ink leading-[1.9] text-[16px] font-serif py-2 px-3 bg-paper border-accent/40 border rounded-lg resize-y w-full'
           />
           <div className='text-[11px] font-sans gap-2 items-center flex-wrap flex'>
-            <span className='text-ink-4'>{translator("Ctrl+Enter 完成 · Esc 取消")}</span>
+            <span className='text-ink-4'>{t("Ctrl+Enter 完成 · Esc 取消")}</span>
             <div className='gap-1.5 items-center flex ml-auto'>
-              <Button size="sm" variant="ghost" className='text-[11px] px-2.5 h-7' onClick={cancelInlineEdit}>{translator("取消")}</Button>
-              <Button size="sm" variant="primary" className='text-[11px] px-3 h-7' icon={<Check className='size-3'/>} onClick={()=>commitInlineEdit(item)}>{translator("完成")}</Button>
+              <Button size="sm" variant="ghost" className='text-[11px] px-2.5 h-7' onClick={cancelInlineEdit}>{t("取消")}</Button>
+              <Button size="sm" variant="primary" className='text-[11px] px-3 h-7' icon={<Check className='size-3'/>} onClick={()=>commitInlineEdit(item)}>{t("完成")}</Button>
             </div>
           </div>
         </div>:outcome.isCustomized?<p
           className={cn("text-ink whitespace-pre-wrap", canEdit && "ring-accent/20 ring-1 py-1 px-2 bg-accent/[0.04] rounded-md cursor-text")}
-          title={canEdit?translator("双击继续微调"):undefined}
+          title={canEdit?t("双击继续微调"):undefined}
           onDoubleClick={()=>canEdit && startInlineEdit(item)}
         >{outcome.effectiveText}</p>:<p
           className={cn("whitespace-pre-wrap", canEdit && "cursor-text")}
@@ -1220,8 +1229,8 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                 if (hunk.kind==="replace") {
                   const text = accepted ? hunk.afterText : hunk.beforeText;
                   const tip = accepted
-                    ? translator("点击还原此改动（恢复为「{before}」）",{before:hunk.beforeText})
-                    : translator("已保留原文 · 点击重新采纳 AI 改为「{after}」",{after:hunk.afterText});
+                    ? t("点击还原此改动（恢复为「{before}」）",{before:hunk.beforeText})
+                    : t("已保留原文 · 点击重新采纳 AI 改为「{after}」",{after:hunk.afterText});
                   const cls = accepted
                     ? "underline-offset-4 decoration-jade/40 underline text-jade px-0.5 bg-jade-soft rounded-[3px]"
                     : "text-ink-2 px-0.5 bg-surface-2 border-ink-4/60 border-dashed border rounded-[3px]";
@@ -1242,8 +1251,8 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                     return accepted ? null : <span key={hunk.id} className='text-ink-2 px-0.5 bg-surface-2 border-ink-4/60 border-dashed border rounded-[3px]'>{hunk.beforeText}</span>;
                   }
                   const tip = accepted
-                    ? translator("已采纳删除「{before}」· 点击恢复原文",{before:hunk.beforeText})
-                    : translator("已保留原文 · 点击重新采纳删除「{before}」",{before:hunk.beforeText});
+                    ? t("已采纳删除「{before}」· 点击恢复原文",{before:hunk.beforeText})
+                    : t("已保留原文 · 点击重新采纳删除「{before}」",{before:hunk.beforeText});
                   return <button
                     key={hunk.id}
                     type="button"
@@ -1263,8 +1272,8 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                 }
                 // insert
                 const tip = accepted
-                  ? translator("点击取消新增「{after}」",{after:hunk.afterText})
-                  : translator("已跳过新增「{after}」· 点击重新采纳",{after:hunk.afterText});
+                  ? t("点击取消新增「{after}」",{after:hunk.afterText})
+                  : t("已跳过新增「{after}」· 点击重新采纳",{after:hunk.afterText});
                 const cls = accepted
                   ? "underline-offset-4 decoration-jade/40 underline text-jade px-0.5 bg-jade-soft rounded-[3px]"
                   : "line-through text-ink-4 leading-snug text-[12px] font-sans px-1 bg-surface-2/60 border-ink-4/40 border-dashed border rounded-[3px] mx-0.5";
@@ -1319,20 +1328,20 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
           >
             {resolved.deleteBlock ? (
               <span className='text-danger text-[10px] py-0.5 px-2 bg-danger/10 border-danger/25 border rounded-full items-center inline-flex'>
-                {translator("已标记删段")}
+                {t("已标记删段")}
               </span>
             ) : resolved.mode === "customText" ? (
               <span className='dark:text-sky-300 text-sky-700 text-[10px] py-0.5 px-2 bg-sky-500/10 border-sky-500/30 border rounded-full items-center inline-flex'>
-                {translator("手动微调")}
+                {t("手动微调")}
               </span>
             ) : resolved.mode === "markup" ? (
               <span className='dark:text-sky-300 text-sky-700 tabular-nums text-[10px] py-0.5 px-2 bg-sky-500/10 border-sky-500/30 border rounded-full items-center inline-flex'>
-                {translator("手动批改 {count} 处", { count: resolved.opCount })}
+                {t("手动批改 {count} 处", { count: resolved.opCount })}
               </span>
             ) : null}
             {blockViolated ? (
               <span className='text-danger text-[10px] py-0.5 px-2 bg-danger/10 border-danger/25 border rounded-full gap-1 items-center inline-flex'>
-                <TriangleAlert className='size-3' />{translator("违反锁金句")}
+                <TriangleAlert className='size-3' />{t("违反锁金句")}
               </span>
             ) : null}
             {touchMode ? (
@@ -1343,7 +1352,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                 className='hover:bg-surface-2 transition-colors text-ink-2 text-[12px] py-1.5 px-3 border-line border rounded-full gap-1 items-center min-h-9 inline-flex ml-auto'
                 onClick={() => { setUndoConfirm(null); setTouchSheetBlock(blockIndex); }}
               >
-                <Pencil className='size-3.5' />{translator("批改")}
+                <Pencil className='size-3.5' />{t("批改")}
               </button>
             ) : null}
             <div className={cn("gap-1 items-center flex-wrap flex ml-auto", touchMode && "hidden")}>
@@ -1354,7 +1363,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                   className='disabled:opacity-40 hover:text-ink hover:bg-surface-2 transition-colors text-ink-3 py-0.5 px-2 rounded-full gap-1 items-center inline-flex'
                   onClick={() => startManualBlockEdit(blockIndex)}
                 >
-                  <Pencil className='size-3' />{translator("微调")}
+                  <Pencil className='size-3' />{t("微调")}
                 </button>
               ) : null}
               <button
@@ -1363,7 +1372,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                 className='disabled:opacity-40 hover:text-ink hover:bg-surface-2 transition-colors text-ink-3 py-0.5 px-2 rounded-full gap-1 items-center inline-flex'
                 onClick={() => startAddAfter(blockIndex)}
               >
-                <Plus className='size-3' />{translator("段后加段")}
+                <Plus className='size-3' />{t("段后加段")}
               </button>
               <button
                 type="button"
@@ -1376,7 +1385,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                 )}
                 onClick={() => toggleDeleteManualBlock(blockIndex)}
               >
-                {resolved.deleteBlock ? <><RotateCcw className='size-3' />{translator("还原")}</> : <><Trash2 className='size-3' />{translator("删此段")}</>}
+                {resolved.deleteBlock ? <><RotateCcw className='size-3' />{t("还原")}</> : <><Trash2 className='size-3' />{t("删此段")}</>}
               </button>
               {resolved.modified && !resolved.deleteBlock && !isEditing ? (
                 <button
@@ -1385,7 +1394,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                   className='disabled:opacity-40 hover:text-ink hover:bg-surface-2 transition-colors text-ink-3 py-0.5 px-2 rounded-full gap-1 items-center inline-flex'
                   onClick={() => updateManualBlock(blockIndex, undefined)}
                 >
-                  <RotateCcw className='size-3' />{translator("还原")}
+                  <RotateCcw className='size-3' />{t("还原")}
                 </button>
               ) : null}
             </div>
@@ -1410,14 +1419,14 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                 }
               }}
               rows={Math.max(3, Math.min(10, Math.ceil(manualEditValue.length / 34)))}
-              aria-label={translator("微调上下文段落")}
+              aria-label={t("微调上下文段落")}
               className='focus:border-sky-500 outline-none text-ink leading-[1.9] text-[16px] font-serif py-2 px-3 bg-paper border-sky-500/40 border rounded-lg resize-y w-full'
             />
             <div className='text-[11px] font-sans gap-2 items-center flex-wrap flex'>
-              <span className='text-ink-4'>{translator("Ctrl+Enter 完成 · Esc 取消")}</span>
+              <span className='text-ink-4'>{t("Ctrl+Enter 完成 · Esc 取消")}</span>
               <div className='gap-1.5 items-center flex ml-auto'>
-                <Button size="sm" variant="ghost" className='text-[11px] px-2.5 h-7' onClick={cancelManualBlockEdit}>{translator("取消")}</Button>
-                <Button size="sm" variant="primary" className='text-[11px] px-3 h-7' icon={<Check className='size-3' />} onClick={() => commitManualBlockEdit(blockIndex)}>{translator("完成")}</Button>
+                <Button size="sm" variant="ghost" className='text-[11px] px-2.5 h-7' onClick={cancelManualBlockEdit}>{t("取消")}</Button>
+                <Button size="sm" variant="primary" className='text-[11px] px-3 h-7' icon={<Check className='size-3' />} onClick={() => commitManualBlockEdit(blockIndex)}>{t("完成")}</Button>
               </div>
             </div>
           </div>
@@ -1428,7 +1437,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
         ) : resolved.mode === "customText" ? (
           <p
             className={cn("whitespace-pre-wrap", canManualMarkup && "cursor-text")}
-            title={canManualMarkup ? translator("双击继续微调") : undefined}
+            title={canManualMarkup ? t("双击继续微调") : undefined}
             onDoubleClick={() => canManualMarkup && startManualBlockEdit(blockIndex)}
           >
             {diffInline(original, resolved.effectiveText).map((seg, i) => {
@@ -1462,7 +1471,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                     type="button"
                     data-markup-op={seg.opId} disabled={busy}
                     data-markup-kind="deleted"
-                    title={translator("点击撤销此批改")}
+                    title={t("点击撤销此批改")}
                     className='hover:bg-danger/20 transition-colors decoration-[1.5px] decoration-danger/60 line-through text-danger align-baseline px-0.5 bg-danger/10 rounded-[3px] cursor-pointer inline'
                     onDoubleClick={(e) => e.stopPropagation()}
                     onClick={(e) => {
@@ -1482,7 +1491,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                   type="button"
                   data-markup-op={seg.opId}
                   data-markup-kind="inserted"
-                  title={translator("点击撤销此批改")}
+                  title={t("点击撤销此批改")}
                   className='dark:text-sky-300 hover:bg-sky-500/25 transition-colors underline-offset-4 decoration-sky-500/50 underline text-sky-700 align-baseline px-0.5 bg-sky-500/15 rounded-[3px] cursor-pointer inline'
                   onDoubleClick={(e) => e.stopPropagation()}
                   onClick={(e) => {
@@ -1515,7 +1524,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
             {insertedAfter.map((para, idx) => (
               <div key={idx} className='py-1.5 px-2.5 bg-sky-500/[0.06] rounded-md'>
                 <div className='text-[10px] font-sans gap-2 items-center flex mb-1'>
-                  <span className='dark:text-sky-300 text-sky-700'>{translator("新增段落")}</span>
+                  <span className='dark:text-sky-300 text-sky-700'>{t("新增段落")}</span>
                   {canManualMarkup ? (
                     <button
                       type="button"
@@ -1523,7 +1532,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                       disabled={busy}
                       onClick={() => removeInsertedParagraph(blockIndex, idx)}
                     >
-                      {translator("撤销此批改")}
+                      {t("撤销此批改")}
                     </button>
                   ) : null}
                 </div>
@@ -1551,15 +1560,15 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                 }
               }}
               rows={3}
-              placeholder={translator("输入要插入此段之后的新段落正文…")}
-              aria-label={translator("段后新增段落")}
+              placeholder={t("输入要插入此段之后的新段落正文…")}
+              aria-label={t("段后新增段落")}
               className='focus:border-sky-500 outline-none text-ink leading-[1.9] text-[16px] font-serif py-1.5 px-2.5 bg-surface border-line/70 border rounded resize-y w-full'
             />
             <div className='text-[11px] font-sans gap-2 items-center flex-wrap flex'>
-              <span className='text-ink-4'>{translator("Ctrl+Enter 添加 · Esc 取消")}</span>
+              <span className='text-ink-4'>{t("Ctrl+Enter 添加 · Esc 取消")}</span>
               <div className='gap-1.5 items-center flex ml-auto'>
-                <Button size="sm" variant="ghost" className='text-[11px] px-2.5 h-7' onClick={cancelAddAfter}>{translator("取消")}</Button>
-                <Button size="sm" variant="primary" className='text-[11px] px-3 h-7' disabled={!addAfterValue.trim()} icon={<Plus className='size-3' />} onClick={() => commitAddAfter(blockIndex)}>{translator("添加段落")}</Button>
+                <Button size="sm" variant="ghost" className='text-[11px] px-2.5 h-7' onClick={cancelAddAfter}>{t("取消")}</Button>
+                <Button size="sm" variant="primary" className='text-[11px] px-3 h-7' disabled={!addAfterValue.trim()} icon={<Plus className='size-3' />} onClick={() => commitAddAfter(blockIndex)}>{t("添加段落")}</Button>
               </div>
             </div>
           </div>
@@ -1574,84 +1583,84 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
         <span className='text-accent bg-accent/10 rounded-lg justify-center items-center shrink-0 size-8 flex mt-0.5'><FilePenLine className='size-4'/></span>
         <div className='font-sans flex-1 min-w-0'>
           <div className='gap-y-1 gap-x-2 items-center flex-wrap flex'>
-            <span className='text-ink font-medium text-[13px]'>{pending?translator("审阅修订"):translator("修订存档")}</span>
+            <span className='text-ink font-medium text-[13px]'>{pending?t("审阅修订"):t("修订存档")}</span>
             <span className='text-ink-4 tabular-nums text-[10px]'>
               {pending
                 ? hasManualEdits
-                  ? translator("AI 修订 {reviewed}/{total} · 手动批改 {manual} 处", { reviewed, total: units.length, manual: manualStats.totalMarks })
-                  : translator("{reviewed} / {total} 已审阅", { reviewed, total: units.length })
-                : translator("{n} 处改动", { n: units.length, count: units.length })}
+                  ? t("AI 修订 {reviewed}/{total} · 手动批改 {manual} 处", { reviewed, total: units.length, manual: manualStats.totalMarks })
+                  : t("{reviewed} / {total} 已审阅", { reviewed, total: units.length })
+                : t("{n} 处改动", { n: units.length, count: units.length })}
             </span>
           </div>
           <p className='text-ink-3 text-[11px] truncate mt-1'>{scope?.title}</p>
         </div>
-        <button type="button" className='hover:text-ink hover:bg-surface-2 transition-colors text-ink-4 rounded-full justify-center items-center shrink-0 size-7 flex' aria-label={translator("返回正文编辑")} disabled={busy} onClick={onClose}><X className='size-3.5'/></button>
+        <button type="button" className='hover:text-ink hover:bg-surface-2 transition-colors text-ink-4 rounded-full justify-center items-center shrink-0 size-7 flex' aria-label={t("返回正文编辑")} disabled={busy} onClick={onClose}><X className='size-3.5'/></button>
       </div>
       <div className='pt-3 pb-3 px-3 gap-1 items-center flex-wrap flex'>
-        {total>1?<div className='gap-1 items-center flex mr-auto'><Button size="sm" variant="ghost" className='text-[11px] px-2 h-7' icon={<ArrowUp className='size-3'/>} onClick={()=>jump(offset+active-1)}>{translator("上一处")}</Button><span className='text-ink-4 tabular-nums text-[10px] font-mono px-1'>{offset+active+1}/{total}</span><Button size="sm" variant="ghost" className='text-[11px] px-2 h-7' icon={<ArrowDown className='size-3'/>} onClick={()=>jump(offset+active+1)}>{translator("下一处")}</Button></div>:null}
-        {total===1?<Button size="sm" variant="ghost" className='text-[11px] px-2 h-7 mr-auto' icon={<LocateFixed className='size-3'/>} onClick={()=>jump(0)}>{translator("定位改动")}</Button>:null}
-        {pending?<><Button size="sm" variant="ghost" className='text-[11px] px-2 h-7' disabled={busy} onClick={()=>void finish("none")}>{translator("全部还原")}</Button><Button size="sm" variant="secondary" className='hover:bg-accent/20 shadow-none text-accent text-[11px] px-3 bg-accent/10 border-accent/20 h-7 ml-auto' loading={busy} disabled={!units.length && !hasManualEdits} icon={<Check className='size-3'/>} onClick={()=>void finish(wholeBatch || (!reviewed && !hasManualEdits) ? "all" : "reviewed")}>{wholeBatch ? translator("应用此项") : (reviewed || hasManualEdits) ? translator("确认审阅结果") : translator("全部保留")}</Button></>:null}
+        {total>1?<div className='gap-1 items-center flex mr-auto'><Button size="sm" variant="ghost" className='text-[11px] px-2 h-7' icon={<ArrowUp className='size-3'/>} onClick={()=>jump(offset+active-1)}>{t("上一处")}</Button><span className='text-ink-4 tabular-nums text-[10px] font-mono px-1'>{offset+active+1}/{total}</span><Button size="sm" variant="ghost" className='text-[11px] px-2 h-7' icon={<ArrowDown className='size-3'/>} onClick={()=>jump(offset+active+1)}>{t("下一处")}</Button></div>:null}
+        {total===1?<Button size="sm" variant="ghost" className='text-[11px] px-2 h-7 mr-auto' icon={<LocateFixed className='size-3'/>} onClick={()=>jump(0)}>{t("定位改动")}</Button>:null}
+        {pending?<><Button size="sm" variant="ghost" className='text-[11px] px-2 h-7' disabled={busy} onClick={()=>void finish("none")}>{t("全部还原")}</Button><Button size="sm" variant="secondary" className='hover:bg-accent/20 shadow-none text-accent text-[11px] px-3 bg-accent/10 border-accent/20 h-7 ml-auto' loading={busy} disabled={!units.length && !hasManualEdits} icon={<Check className='size-3'/>} onClick={()=>void finish(wholeBatch || (!reviewed && !hasManualEdits) ? "all" : "reviewed")}>{wholeBatch ? t("应用此项") : (reviewed || hasManualEdits) ? t("确认审阅结果") : t("全部保留")}</Button></>:null}
       </div>
       {crossScopeGuard ? (
         <div data-testid="agent-cross-scope-guard" className='py-3 px-4 bg-paper/70 border-line/60 border-t space-y-2'>
           <p className='text-ink text-[11px] font-sans'>
             {crossScopeGuard.intent === "reject"
-              ? translator("其他章节仍有未提交的编辑。还原当前章节会放弃本章全部修订并恢复原文。")
-              : translator("其他章节仍有未提交的编辑。提交当前章节只会写入本章已确认的修订。")}
+              ? t("其他章节仍有未提交的编辑。还原当前章节会放弃本章全部修订并恢复原文。")
+              : t("其他章节仍有未提交的编辑。提交当前章节只会写入本章已确认的修订。")}
           </p>
           <ul className='text-ink-3 text-[11px] font-sans space-y-1'>
             {crossScopeGuard.entries.map((entry) => (
-              <li key={entry.key}>{entry.title}：{entry.kinds.join("、")}</li>
+              <li key={entry.key}>{entry.title}：{entry.kinds.map(editKindLabel).join("、")}</li>
             ))}
           </ul>
           <div className='gap-2 items-center flex-wrap flex'>
-            <Button size="sm" variant="ghost" className='text-[11px] px-2.5 h-7' onClick={()=>{setCrossScopeGuard(null);setReviewNotice("");}}>{translator("返回处理")}</Button>
+            <Button size="sm" variant="ghost" className='text-[11px] px-2.5 min-h-7 h-auto py-1 leading-snug max-w-full text-center' onClick={()=>{setCrossScopeGuard(null);setReviewNotice("");}}>{t("返回处理")}</Button>
             {crossScopeGuard.canKeepOthers ? (
               <Button
                 size="sm"
                 variant="secondary"
-                className='text-[11px] px-2.5 h-7'
+                className='text-[11px] px-2.5 min-h-7 h-auto py-1 leading-snug max-w-full text-center'
                 onClick={() => confirmCrossScopeGuard("keep")}
               >
                 {crossScopeGuard.intent === "reject"
-                  ? translator("仅还原当前章节并保留其他章节编辑")
-                  : translator("仅提交本章并保留其他章节编辑")}
+                  ? t("仅还原当前章节并保留其他章节编辑")
+                  : t("仅提交本章并保留其他章节编辑")}
               </Button>
             ) : null}
             <Button
               size="sm"
               variant="ghost"
-              className='text-danger text-[11px] px-2.5 h-7'
+              className='text-danger text-[11px] px-2.5 min-h-7 h-auto py-1 leading-snug max-w-full text-center'
               onClick={() => confirmCrossScopeGuard("discard")}
             >
               {crossScopeGuard.intent === "reject"
-                ? translator("放弃其他章节编辑并还原当前章节")
-                : translator("放弃其他章节编辑并提交本章")}
+                ? t("放弃其他章节编辑并还原当前章节")
+                : t("放弃其他章节编辑并提交本章")}
             </Button>
           </div>
           <ul className='text-ink-4 text-[10px] font-sans space-y-1'>
-            <li>{translator("返回处理：不做任何提交，所有章节的编辑保持不变。")}</li>
+            <li>{t("返回处理：不做任何提交，所有章节的编辑保持不变。")}</li>
             {crossScopeGuard.canKeepOthers ? (
               <li>
                 {crossScopeGuard.intent === "reject"
-                  ? translator("仅还原当前章节并保留其他章节编辑：只放弃本章修订，其他章节的编辑继续保留。")
-                  : translator("仅提交本章并保留其他章节编辑：只提交本章修订，其他章节的编辑继续保留。")}
+                  ? t("仅还原当前章节并保留其他章节编辑：只放弃本章修订，其他章节的编辑继续保留。")
+                  : t("仅提交本章并保留其他章节编辑：只提交本章修订，其他章节的编辑继续保留。")}
               </li>
             ) : (
-              <li>{translator("本次操作会结束本轮审阅，无法同时保留其他章节编辑，请先返回处理其他章节。")}</li>
+              <li>{t("本次操作会结束本轮审阅，无法同时保留其他章节编辑，请先返回处理其他章节。")}</li>
             )}
             <li>
               {crossScopeGuard.intent === "reject"
-                ? translator("放弃其他章节编辑并还原当前章节：丢弃上面列出的编辑，并放弃本章全部修订。")
-                : translator("放弃其他章节编辑并提交本章：丢弃上面列出的编辑，并只提交本章修订。")}
+                ? t("放弃其他章节编辑并还原当前章节：丢弃上面列出的编辑，并放弃本章全部修订。")
+                : t("放弃其他章节编辑并提交本章：丢弃上面列出的编辑，并只提交本章修订。")}
             </li>
           </ul>
         </div>
       ) : null}
       <div className='py-2 px-4 bg-paper/40 border-line/60 border-t'>
         <div className='text-ink-4 leading-relaxed text-[10px] gap-y-1 gap-x-3 items-center flex-wrap flex'>
-          {pending?<><span className='gap-1 items-center inline-flex'><span aria-hidden className='ring-jade/40 ring-1 bg-jade-soft rounded-[2px] size-2'/><span className='text-jade'>{translator("新增")}</span></span><span className='gap-1 items-center inline-flex'><span aria-hidden className='ring-danger/40 ring-1 bg-danger/15 rounded-[2px] size-2'/><span className='text-danger/80'>{translator("删除（划线）")}</span></span><span className='gap-1 items-center inline-flex'><span aria-hidden className='ring-sky-500/40 ring-1 bg-sky-500/20 rounded-[2px] size-2'/><span className='dark:text-sky-300 text-sky-700'>{translator("手动批改")}</span></span><span className='gap-1 items-center inline-flex'><span aria-hidden className='bg-surface-2 border-ink-4/60 border-dashed border rounded-[2px] size-2'/><span className='text-ink-3'>{translator("已退回原文")}</span></span></>:null}
-          <span>{pending?wholeBatch?translator("此候选会整体应用，包含正文和其他章节改动。"):translator("「全部保留」会直接写入修订。可点击高亮片段逐处开关、划选未改动段落进行划线删除/替换/插入或双击微调，最后点「确认审阅结果」原子落盘。"):translator("本轮修改的历史快照，关闭即可返回当前正文。")}</span>
+          {pending?<><span className='gap-1 items-center inline-flex'><span aria-hidden className='ring-jade/40 ring-1 bg-jade-soft rounded-[2px] size-2'/><span className='text-jade'>{t("新增")}</span></span><span className='gap-1 items-center inline-flex'><span aria-hidden className='ring-danger/40 ring-1 bg-danger/15 rounded-[2px] size-2'/><span className='text-danger/80'>{t("删除（划线）")}</span></span><span className='gap-1 items-center inline-flex'><span aria-hidden className='ring-sky-500/40 ring-1 bg-sky-500/20 rounded-[2px] size-2'/><span className='dark:text-sky-300 text-sky-700'>{t("手动批改")}</span></span><span className='gap-1 items-center inline-flex'><span aria-hidden className='bg-surface-2 border-ink-4/60 border-dashed border rounded-[2px] size-2'/><span className='text-ink-3'>{t("已退回原文")}</span></span></>:null}
+          <span>{pending?wholeBatch?t("此候选会整体应用，包含正文和其他章节改动。"):t("「全部保留」会直接写入修订。可点击高亮片段逐处开关、划选未改动段落进行划线删除/替换/插入或双击微调，最后点「确认审阅结果」原子落盘。"):t("本轮修改的历史快照，关闭即可返回当前正文。")}</span>
         </div>
         {error?<p role="alert" className='text-danger text-[11px] mt-2'>{error}</p>:null}
         {reviewNotice?<p data-testid="agent-review-notice" className='text-ink-2 text-[11px] mt-2'>{reviewNotice}</p>:null}
@@ -1681,28 +1690,28 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                 }
               }}
             >
-              <Strikethrough className='size-3' />{translator("划线删除")}
+              <Strikethrough className='size-3' />{t("划线删除")}
             </button>
             <button
               type="button"
               className='hover:bg-surface-2 transition-colors text-ink py-1 px-2 rounded gap-1 items-center inline-flex'
               onClick={() => setSelectionPopup({ ...selectionPopup, mode: "replace", inputValue: selectionPopup.selectedText })}
             >
-              {translator("替换")}
+              {t("替换")}
             </button>
             <button
               type="button"
               className='dark:text-sky-300 hover:bg-sky-500/10 transition-colors text-sky-700 py-1 px-2 rounded gap-1 items-center inline-flex'
               onClick={() => setSelectionPopup({ ...selectionPopup, mode: "insert", inputValue: "" })}
             >
-              {translator("前/后插入")}
+              {t("前/后插入")}
             </button>
             <button
               type="button"
               className='hover:text-ink hover:bg-surface-2 transition-colors text-ink-3 py-1 px-2 rounded gap-1 items-center inline-flex'
               onClick={() => startManualBlockEdit(selectionPopup.blockIndex)}
             >
-              <Pencil className='size-3' />{translator("整段微调")}
+              <Pencil className='size-3' />{t("整段微调")}
             </button>
           </div>
         ) : (
@@ -1714,14 +1723,14 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                   className={cn("py-0.5 px-1.5 rounded", selectionPopup.insertSide === "before" ? "shadow-xs text-ink bg-surface" : "text-ink-3")}
                   onClick={() => setSelectionPopup({ ...selectionPopup, insertSide: "before" })}
                 >
-                  {translator("前插")}
+                  {t("前插")}
                 </button>
                 <button
                   type="button"
                   className={cn("py-0.5 px-1.5 rounded", selectionPopup.insertSide === "after" ? "shadow-xs text-ink bg-surface" : "text-ink-3")}
                   onClick={() => setSelectionPopup({ ...selectionPopup, insertSide: "after" })}
                 >
-                  {translator("后插")}
+                  {t("后插")}
                 </button>
               </div>
             ) : null}
@@ -1740,7 +1749,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                   setSelectionPopup(null);
                 }
               }}
-              placeholder={selectionPopup.mode === "replace" ? translator("输入替换文本…") : translator("输入插入文本…")}
+              placeholder={selectionPopup.mode === "replace" ? t("输入替换文本…") : t("输入插入文本…")}
               className='focus:border-accent outline-none text-ink text-[12px] px-2 bg-paper border-line-strong border rounded w-44 h-7'
             />
             <button
@@ -1749,7 +1758,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
               className='disabled:opacity-40 text-white text-[11px] px-2 bg-accent rounded items-center h-7 inline-flex'
               onClick={submitSelectionPopup}
             >
-              {translator("确定")}
+              {t("确定")}
             </button>
             <button
               type="button"
@@ -1762,15 +1771,15 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
         )}
       </div>
     ) : null}
-    <div className='text-ink-2 leading-[2.1] text-[17px] font-serif'>{additions(null)}{blocks.map((b,bi)=><React.Fragment key={b.id}>{byId.has(b.id)?renderChange(byId.get(b.id)!):renderContextBlock(b,bi)}{additions(b.id)}</React.Fragment>)}{!units.length?<p>{translator("内容没有变化。")}</p>:null}</div>
+    <div className='text-ink-2 leading-[2.1] text-[17px] font-serif'>{additions(null)}{blocks.map((b,bi)=><React.Fragment key={b.id}>{byId.has(b.id)?renderChange(byId.get(b.id)!):renderContextBlock(b,bi)}{additions(b.id)}</React.Fragment>)}{!units.length?<p>{t("内容没有变化。")}</p>:null}</div>
     {touchMode && pending ? (
       <div
         data-testid="agent-touch-confirm-bar"
         className='backdrop-blur shadow-sm py-2.5 px-3 bg-surface/95 border-line/80 border rounded-xl gap-2 items-center flex-wrap flex mt-6 z-20 sticky'
         style={{bottom:"var(--yf-bottom-pad, 0px)"}}
       >
-        <Button size="sm" variant="ghost" className='min-h-10' disabled={busy} onClick={()=>void finish("none")}>{translator("全部还原")}</Button>
-        <Button size="sm" variant="primary" className='px-4 min-h-10 ml-auto' loading={busy} disabled={!units.length && !hasManualEdits} icon={<Check className='size-3'/>} onClick={()=>void finish(wholeBatch || (!reviewed && !hasManualEdits) ? "all" : "reviewed")}>{wholeBatch ? translator("应用此项") : (reviewed || hasManualEdits) ? translator("确认审阅结果") : translator("全部保留")}</Button>
+        <Button size="sm" variant="ghost" className='min-h-10' disabled={busy} onClick={()=>void finish("none")}>{t("全部还原")}</Button>
+        <Button size="sm" variant="primary" className='px-4 min-h-10 ml-auto' loading={busy} disabled={!units.length && !hasManualEdits} icon={<Check className='size-3'/>} onClick={()=>void finish(wholeBatch || (!reviewed && !hasManualEdits) ? "all" : "reviewed")}>{wholeBatch ? t("应用此项") : (reviewed || hasManualEdits) ? t("确认审阅结果") : t("全部保留")}</Button>
       </div>
     ) : null}
     {touchMode && touchSheetBlock !== null && canManualMarkup && blocks[touchSheetBlock] ? (
