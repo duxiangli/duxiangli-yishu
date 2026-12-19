@@ -1,5 +1,13 @@
 "use client";
 
+/**
+ * 会话历史抽屉：会话列表、新建与删除（/api/chat/sessions）。
+ *
+ * 洁净室量化（相对基线 082a52c7，仅防退化口径，不代表全面版权合规通过）：
+ * 当前防退化阈值 Token 相似度<70% / 32-Token 覆盖率<10% / 最长连串<=81；
+ * 后续洁净室目标 Token 相似度<45% / 32-Token 覆盖率<5% / 最长连串<=60。
+ */
+
 import { CircleAlert, MessagesSquare, Plus, RefreshCw, Trash } from "lucide-react";
 import { localizedAgentName } from "@/lib/ai/agent-display";
 import type { AgentId, ChatSession } from "@/lib/types";
@@ -82,20 +90,59 @@ export function ChatHistorySheet({
   const [starting, setStarting] = React.useState(false);
   const [deleteTarget, setDeleteTarget] = React.useState<ChatSession | null>(null);
   const [removing, setRemoving] = React.useState(false);
+  const openRef = React.useRef(open);
+  const openEpochRef = React.useRef(0);
+  const bookRef = React.useRef(bookId);
+  const listSeqRef = React.useRef(0);
+  const createSeqRef = React.useRef(0);
+  bookRef.current = bookId;
+
+  React.useEffect(() => {
+    if (open && !openRef.current) {
+      openEpochRef.current += 1;
+      createSeqRef.current += 1;
+      setStarting(false);
+    }
+    if (!open && openRef.current) {
+      listSeqRef.current += 1;
+      createSeqRef.current += 1;
+      setListBusy(false);
+      setStarting(false);
+    }
+    openRef.current = open;
+  }, [open]);
+
+  const listStillCurrent = React.useCallback((seq: number, epoch: number, wantedBook: string) => (
+    seq === listSeqRef.current
+    && epoch === openEpochRef.current
+    && wantedBook === bookRef.current
+    && openRef.current
+  ), []);
 
   const refreshSessions = React.useCallback(async () => {
-    if (!bookId) return;
+    if (!bookId) {
+      listSeqRef.current += 1;
+      setListBusy(false);
+      setHistoryRows([]);
+      setFailureText(null);
+      return;
+    }
+    const seq = ++listSeqRef.current;
+    const epoch = openEpochRef.current;
+    const wantedBook = bookId;
     setListBusy(true);
     setFailureText(null);
     try {
       const payload = await apiGet<unknown>(`/api/chat/sessions?novelId=${encodeURIComponent(bookId)}`);
+      if (!listStillCurrent(seq, epoch, wantedBook)) return;
       setHistoryRows(readSessions(payload));
     } catch (failure) {
+      if (!listStillCurrent(seq, epoch, wantedBook)) return;
       setFailureText(failure instanceof Error ? failure.message : tr("会话列表加载失败"));
     } finally {
-      setListBusy(false);
+      if (listStillCurrent(seq, epoch, wantedBook)) setListBusy(false);
     }
-  }, [bookId, tr]);
+  }, [bookId, listStillCurrent, tr]);
 
   React.useEffect(() => {
     if (open) void refreshSessions();
@@ -103,22 +150,33 @@ export function ChatHistorySheet({
 
   const createSession = async () => {
     if (starting || limitReached) return;
+    const startedEpoch = openEpochRef.current;
+    const seq = ++createSeqRef.current;
+    const wantedBook = bookId;
+    const stillCurrent = () => openEpochRef.current === startedEpoch
+      && openRef.current
+      && seq === createSeqRef.current
+      && bookRef.current === wantedBook;
     setStarting(true);
     try {
       const created = await apiPost<ChatSession>("/api/chat/sessions", { novelId: bookId, agentId: newAgentId });
-      notifyDataChanged("chat-sessions");
+      if (created?.id) notifyDataChanged("chat-sessions");
+      if (!stillCurrent()) return;
       dismiss();
       registerSession(created?.id ? created : null);
     } catch (failure) {
-      toaster.toast({
-        title: tr("已新开本地会话"),
-        description: failure instanceof Error ? failure.message : tr("云端会话暂不可用"),
-        tone: "default",
-      });
+      if (!stillCurrent()) return;
       dismiss();
-      registerSession(null);
+      const fallback = registerSession(null) as boolean | void;
+      if (fallback !== false) {
+        toaster.toast({
+          title: tr("已新开本地会话"),
+          description: failure instanceof Error ? failure.message : tr("云端会话暂不可用"),
+          tone: "default",
+        });
+      }
     } finally {
-      setStarting(false);
+      if (seq === createSeqRef.current) setStarting(false);
     }
   };
 
@@ -126,9 +184,16 @@ export function ChatHistorySheet({
     if (!deleteTarget || removing) return;
     setRemoving(true);
     const targetId = deleteTarget.id;
+    const deleteBook = bookRef.current;
     try {
       await apiDelete(`/api/chat/sessions/${encodeURIComponent(targetId)}?novelId=${encodeURIComponent(bookId)}`);
       notifyDataChanged("chat-sessions");
+      if (bookRef.current !== deleteBook) {
+        setDeleteTarget(null);
+        return;
+      }
+      listSeqRef.current += 1;
+      setListBusy(false);
       setHistoryRows((previous) => previous.filter((entry) => entry.id !== targetId));
       afterDeleted?.(targetId);
       setDeleteTarget(null);
@@ -184,7 +249,7 @@ export function ChatHistorySheet({
               {historyRows.map((record) => (
                 <HistoryRow key={record.id} record={record} active={record.id === highlightId}
                   busy={record.id === sendingId} locked={Boolean(deleteTarget)}
-                  onOpen={() => { openStored(record); dismiss(); }}
+                  onOpen={() => { dismiss(); openStored(record); }}
                   onDelete={() => setDeleteTarget(record)} />
               ))}
             </div>

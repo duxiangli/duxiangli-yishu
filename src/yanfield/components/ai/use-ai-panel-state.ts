@@ -46,6 +46,7 @@ type SnapshotMap = Record<string, HandOffDetail["snapshot"]>;
 
 interface WorkspaceModel {
   drafts: Record<string, string>;
+  draftRevisions: Record<string, number>;
   mentionByKey: Record<string, MentionRef[]>;
   snapshots: SnapshotMap;
   context: ContextConfig;
@@ -59,6 +60,7 @@ interface WorkspaceModel {
 type WorkspaceEvent =
   | { type: "draftSet"; key: string; value: string }
   | { type: "draftsUpdate"; action: React.SetStateAction<Record<string, string>> }
+  | { type: "consumeDraft"; key: string; revision: number; value: string }
   | { type: "mentionsSet"; key: string; list: MentionRef[] }
   | { type: "snapshotsUpdate"; action: React.SetStateAction<SnapshotMap> }
   | { type: "contextUpdate"; action: React.SetStateAction<ContextConfig> }
@@ -68,6 +70,7 @@ type WorkspaceEvent =
   | { type: "blockedTagsUpdate"; action: React.SetStateAction<string[]> }
   | { type: "unreadUpdate"; action: React.SetStateAction<boolean> }
   | { type: "consumeHandOff"; detail: HandOffDetail; key: string }
+  | { type: "mergeDrafts"; survivorKey: string; absorbedKey: string }
   | { type: "clearTask" };
 
 function resolveAction<T>(action: React.SetStateAction<T>, previous: T): T {
@@ -129,6 +132,7 @@ function applyHandOff(model: WorkspaceModel, detail: HandOffDetail, key: string)
   return {
     ...base,
     drafts: { ...model.drafts, [key]: detail.prompt },
+    draftRevisions: { ...model.draftRevisions, [key]: (model.draftRevisions[key] ?? 0) + 1 },
     mentionByKey: { ...model.mentionByKey, [key]: detail.reference ? [detail.reference] : [] },
     snapshots: { ...model.snapshots, [key]: undefined },
     task: taskFromHandOff(detail),
@@ -138,9 +142,29 @@ function applyHandOff(model: WorkspaceModel, detail: HandOffDetail, key: string)
 function workspaceEvent(model: WorkspaceModel, event: WorkspaceEvent): WorkspaceModel {
   switch (event.type) {
     case "draftSet":
-      return { ...model, drafts: { ...model.drafts, [event.key]: event.value } };
-    case "draftsUpdate":
-      return { ...model, drafts: resolveAction(event.action, model.drafts) };
+      return {
+        ...model,
+        drafts: { ...model.drafts, [event.key]: event.value },
+        draftRevisions: { ...model.draftRevisions, [event.key]: (model.draftRevisions[event.key] ?? 0) + 1 },
+      };
+    case "draftsUpdate": {
+      const drafts = resolveAction(event.action, model.drafts);
+      if (drafts === model.drafts) return model;
+      const draftRevisions = { ...model.draftRevisions };
+      for (const key of new Set([...Object.keys(model.drafts), ...Object.keys(drafts)])) {
+        if ((drafts[key] ?? "") !== (model.drafts[key] ?? "")) draftRevisions[key] = (draftRevisions[key] ?? 0) + 1;
+      }
+      return { ...model, drafts, draftRevisions };
+    }
+    case "consumeDraft": {
+      if ((model.draftRevisions[event.key] ?? 0) !== event.revision) return model;
+      if ((model.drafts[event.key] ?? "") !== event.value) return model;
+      return {
+        ...model,
+        drafts: { ...model.drafts, [event.key]: "" },
+        draftRevisions: { ...model.draftRevisions, [event.key]: event.revision + 1 },
+      };
+    }
     case "mentionsSet":
       return { ...model, mentionByKey: { ...model.mentionByKey, [event.key]: event.list } };
     case "snapshotsUpdate":
@@ -159,6 +183,16 @@ function workspaceEvent(model: WorkspaceModel, event: WorkspaceEvent): Workspace
       return { ...model, unread: resolveAction(event.action, model.unread) };
     case "consumeHandOff":
       return applyHandOff(model, event.detail, event.key);
+    case "mergeDrafts": {
+      const moved = model.drafts[event.absorbedKey] ?? "";
+      if (!moved) return model;
+      const kept = model.drafts[event.survivorKey] ?? "";
+      const next = !kept ? moved : kept === moved ? kept : kept + "\n" + moved;
+      const draftRevisions = { ...model.draftRevisions };
+      if (next !== kept) draftRevisions[event.survivorKey] = (draftRevisions[event.survivorKey] ?? 0) + 1;
+      draftRevisions[event.absorbedKey] = (draftRevisions[event.absorbedKey] ?? 0) + 1;
+      return { ...model, drafts: { ...model.drafts, [event.survivorKey]: next, [event.absorbedKey]: "" }, draftRevisions };
+    }
     case "clearTask":
       return { ...model, task: null };
     default:
@@ -171,6 +205,7 @@ function buildInitialModel(novelId: string): WorkspaceModel {
   const mentionsKey = `ai-panel:${novelId}:mentions`;
   return {
     drafts: readSession<Record<string, string>>(draftsKey) ?? {},
+    draftRevisions: {},
     mentionByKey: readSession<Record<string, MentionRef[]>>(mentionsKey) ?? {},
     snapshots: {},
     context: createContextConfig(null),
@@ -281,6 +316,8 @@ export function useAiPanelState({
   }, []);
 
   const draft = model.drafts[activeKey] ?? "";
+  const draftRevision = model.draftRevisions[activeKey] ?? 0;
+  const draftToken = { key: activeKey, revision: draftRevision, value: draft };
   const mentions = model.mentionByKey[activeKey] ?? EMPTY_MENTIONS;
 
   const writeDraft = React.useCallback(
@@ -321,6 +358,19 @@ export function useAiPanelState({
   );
   const setUnread = React.useCallback(
     (action: React.SetStateAction<boolean>) => send({ type: "unreadUpdate", action }),
+    [],
+  );
+  const mergeDrafts = React.useCallback(
+    (survivorKey: string, absorbedKey: string) => send({ type: "mergeDrafts", survivorKey, absorbedKey }),
+    [],
+  );
+  const consumeDraft = React.useCallback(
+    (token: { key: string; revision: number; value: string }) => send({
+      type: "consumeDraft",
+      key: token.key,
+      revision: token.revision,
+      value: token.value,
+    }),
     [],
   );
 
@@ -408,8 +458,12 @@ export function useAiPanelState({
     style,
     handleStyleChange: changeStyle,
     draft,
+    draftRevision,
+    draftToken,
     setDraft: writeDraft,
     setDrafts,
+    mergeDrafts,
+    consumeDraft,
     referenceSnapshots: model.snapshots,
     setReferenceSnapshots: setSnapshots,
     mode: model.mode,
