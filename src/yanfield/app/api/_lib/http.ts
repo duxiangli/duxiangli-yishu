@@ -4,7 +4,7 @@
  * 类型解析采用注册表驱动（`COERCERS`）：新增字段类型只需登记一个转换器，
  * 不需要改动 `pickFields` 的分发结构。
  */
-import { ApiError as RouteFailure, readJson } from "@/lib/api-utils";
+import { readJson, ApiError } from "@/lib/api-utils";
 import { AGENTS, AI_FEATURE_LABEL, ARCHIVE_STATUS_LABEL, CHAPTER_STATUS_LABEL, CHARACTER_ROLE_LABEL, CUSTOM_AGENT, FORESHADOW_STATUS_LABEL, NOVEL_STATUS_LABEL, WORLD_CATEGORY_LABEL, WORLD_IMPORTANCE_LABEL } from "@/lib/types";
 import type { AgentId } from "@/lib/types";
 
@@ -14,7 +14,7 @@ export function isObject(value: unknown): value is Json {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-const rejected = (key: string, reason: string): RouteFailure => new RouteFailure(`字段 ${key} ${reason}`, 400);
+const rejected = (key: string, reason: string): ApiError => new ApiError(`字段 ${key} ${reason}`, 400);
 
 /* ------------------------------ 基础转换器 ------------------------------ */
 
@@ -56,24 +56,24 @@ const jsonValue = (input: unknown, key: string): unknown => {
   return input;
 };
 
-export type FieldType = "str" | "num" | "bool" | "str|null" | "num|null" | "str[]" | "obj" | "json";
+export type FieldType = "json" | "obj" | "str[]" | "num|null" | "str|null" | "bool" | "num" | "str";
 export type FieldSpec = Record<string, FieldType>;
 
 type Coercer = (input: unknown, key: string) => unknown;
 
 /** 字段类型 → 转换器；`null` 联合类型仅在字面量 null 时短路。 */
 const COERCERS: Readonly<Record<FieldType, Coercer>> = {
-  str: textValue,
-  num: finiteNumber,
-  bool: truthValue,
-  "str|null": (input, key) => (input === null ? null : textValue(input, key)),
-  "num|null": (input, key) => (input === null ? null : finiteNumber(input, key)),
-  "str[]": textArray,
+  json: jsonValue,
   obj: (input, key) => {
     if (!isObject(input)) throw rejected(key, "必须是对象");
     return input;
   },
-  json: jsonValue,
+  "str[]": textArray,
+  "num|null": (input, key) => (input === null ? null : finiteNumber(input, key)),
+  "str|null": (input, key) => (input === null ? null : textValue(input, key)),
+  bool: truthValue,
+  num: finiteNumber,
+  str: textValue,
 };
 
 /* ------------------------------ 请求体 ------------------------------ */
@@ -82,7 +82,7 @@ const COERCERS: Readonly<Record<FieldType, Coercer>> = {
 export async function readBody(request: Request): Promise<Json> {
   const parsed = await readJson<unknown>(request);
   if (!isObject(parsed) || Object.keys(parsed).length === 0) {
-    throw new RouteFailure("请求体不能为空", 400);
+    throw new ApiError("请求体不能为空", 400);
   }
   return parsed;
 }
@@ -91,7 +91,7 @@ export async function readBody(request: Request): Promise<Json> {
 export async function readOptionalBody(request: Request): Promise<Json> {
   const parsed = await readJson<unknown>(request);
   if (parsed === null || parsed === undefined) return {};
-  if (!isObject(parsed)) throw new RouteFailure("请求体必须是 JSON 对象", 400);
+  if (!isObject(parsed)) throw new ApiError("请求体必须是 JSON 对象", 400);
   return parsed;
 }
 
@@ -113,10 +113,10 @@ export function optionalSyncId(body: Json): string | null | undefined {
 /* ------------------------------ 字段白名单 ------------------------------ */
 
 /** 按 spec 从 body 中拾取字段并强校验类型（未传字段不出现） */
-export function pickFields<T extends object = Record<string, unknown>>(body: Json, spec: FieldSpec): Partial<T> {
+export function pickFields<T extends object = Record<string, unknown>>(source: Json, spec: FieldSpec): Partial<T> {
   const output: Record<string, unknown> = {};
   for (const key of Object.keys(spec)) {
-    const raw = body[key];
+    const raw = source[key];
     if (raw === undefined) continue;
     const coerce = COERCERS[spec[key]];
     if (!coerce) continue;
@@ -128,7 +128,7 @@ export function pickFields<T extends object = Record<string, unknown>>(body: Jso
 /** 必填非空字符串（自动 trim） */
 export function requireString(body: Json, key: string, label = key): string {
   const raw = body[key];
-  if (typeof raw !== "string" || raw.trim() === "") throw new RouteFailure(`${label}不能为空`, 400);
+  if (typeof raw !== "string" || raw.trim() === "") throw new ApiError(`${label}不能为空`, 400);
   return raw.trim();
 }
 
@@ -141,15 +141,15 @@ export function optionalString(body: Json, key: string): string | undefined {
 
 /** 可选枚举字段 */
 export function pickEnum<T extends string>(
-  body: Json,
+  source: Json,
   key: string,
   allowed: readonly T[],
-  label = key,
+  label: string = key,
 ): T | undefined {
-  const raw = body[key];
+  const raw = source[key];
   if (raw === undefined) return undefined;
   if (typeof raw !== "string" || !allowed.includes(raw as T)) {
-    throw new RouteFailure(`${label}取值不合法`, 400);
+    throw new ApiError(`${label}取值不合法`, 400);
   }
   return raw as T;
 }
@@ -157,22 +157,23 @@ export function pickEnum<T extends string>(
 /** 必填非空数组（元素类型由调用方校验） */
 export function requireArray(body: Json, key: string, label = key): unknown[] {
   const raw = body[key];
-  if (!Array.isArray(raw) || raw.length === 0) throw new RouteFailure(`${label}不能为空`, 400);
+  if (!Array.isArray(raw) || raw.length === 0) throw new ApiError(`${label}不能为空`, 400);
   return raw;
 }
 
 /* ------------------------------ 查询参数 ------------------------------ */
 
 export function queryParam(request: Request, key: string): string | undefined {
-  const raw = new URL(request.url).searchParams.get(key);
-  const trimmed = raw?.trim();
-  return trimmed ? trimmed : undefined;
+  const found = new URL(request.url).searchParams.get(key);
+  if (found === null) return undefined;
+  const text = found.trim();
+  return text.length > 0 ? text : undefined;
 }
 
-export function requireQueryParam(request: Request, key: string, label = key): string {
-  const value = queryParam(request, key);
-  if (!value) throw new RouteFailure(`缺少查询参数 ${label}`, 400);
-  return value;
+export function requireQueryParam(request: Request, key: string, label: string = key): string {
+  const found = queryParam(request, key);
+  if (found === undefined) throw new ApiError(`缺少查询参数 ${label}`, 400);
+  return found;
 }
 
 /* ------------------------------ 枚举常量 ------------------------------ */

@@ -1,131 +1,323 @@
 "use client";
 
 /**
- * 伏笔编辑 Sheet
- * 编辑：GET/PATCH /api/foreshadows/[id]；新建：POST /api/foreshadows；删除：DELETE /api/foreshadows/[id]
+ * 伏笔编辑：默认 Sheet 形态，写作台里换成可拖动的 FloatWindow。
+ * 读写：GET/PATCH /api/foreshadows/[id]，新建 POST /api/foreshadows，删除 DELETE /api/foreshadows/[id]。
  */
-import * as React from "react";
-import { Sparkles, Trash2 } from "lucide-react";
-import { Button, ConfirmDialog, Select, Sheet, Textarea, useToast } from "@/components/ui/kit";
-import { CardEditorDocument, CardEditorHero, CardEditorSection } from "./CardEditorDocument";
+import { useState, useRef, useReducer, useEffect } from "react";
+import { Trash2, Sparkles } from "lucide-react";
+import { CardEditorDocument, CardEditorSection, CardEditorHero } from "./CardEditorDocument";
 import { FloatWindow } from "@/components/editor/FloatWindow";
+import { apiDelete, apiPost, apiPatch, notifyDataChanged, useApi } from "@/lib/client/api";
+import { stripChapterNumber, unwrapEntity, useErrorToast } from "@/components/outline/form-kit";
 import { referenceCardInAssistant } from "@/lib/editor/hand-off";
 import { ModelKeyHint } from "@/components/ai/ModelKeyHint";
-import { apiDelete, apiPatch, apiPost, notifyDataChanged, useApi } from "@/lib/client/api";
 import { FORESHADOW_STATUS_LABEL, type Foreshadow, type ForeshadowStatus } from "@/lib/types";
-import { stripChapterNumber, unwrapEntity, useErrorToast } from "@/components/outline/form-kit";
+import { Textarea, Select, ConfirmDialog, Button, Sheet, useToast } from "@/components/ui/kit";
 import { useT } from "@/lib/i18n";
 
-interface ForeshadowDraft { title: string; description: string; plantedChapterId: string | null; payoffChapterId: string | null; status: ForeshadowStatus; notes: string; }
-const freshForeshadow = (): ForeshadowDraft => ({ title: "", description: "", plantedChapterId: null, payoffChapterId: null, status: "planted", notes: "" });
-const copyForeshadow = (item: Foreshadow): ForeshadowDraft => ({ title: item.title, description: item.description, plantedChapterId: item.plantedChapterId, payoffChapterId: item.payoffChapterId, status: item.status, notes: item.notes });
+type Translate = ReturnType<typeof useT>;
+type Choice = { value: string; label: string };
+type ChapterRef = { id: string; orderIndex: number; title: string };
 
-const ACTIONS = "card-editor-actions flex items-center gap-2 [&_a:focus-visible]:outline-none [&_a:focus-visible]:ring-2 [&_a:focus-visible]:ring-accent/60 [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-accent/60";
-const SPARK = "font-semibold text-[#315b80] hover:bg-[#315b80]/[0.07] hover:text-[#20496e] dark:text-[#9dc4e7] dark:hover:bg-[#9dc4e7]/10 dark:hover:text-[#c1dbee]";
+type ForeshadowDraft = {
+  title: string;
+  description: string;
+  notes: string;
+  status: ForeshadowStatus;
+  payoffChapterId: string | null;
+  plantedChapterId: string | null;
+};
 
-export function ForeshadowEditor({ open, novelId, foreshadow, chapters, onClose, onSaved, onDeleted, presentation = "sheet" }: {
-  open: boolean; novelId: string; foreshadow: Foreshadow | null;
-  chapters: { id: string; orderIndex: number; title: string }[];
-  onClose: () => void; onSaved: (saved: Foreshadow) => void; onDeleted: () => void;
+type DraftAction =
+  | { kind: "set"; part: Partial<ForeshadowDraft> }
+  | { kind: "load"; next: ForeshadowDraft };
+
+function reduceDraft(state: ForeshadowDraft, action: DraftAction): ForeshadowDraft {
+  return action.kind === "load" ? action.next : { ...state, ...action.part };
+}
+
+function blankDraft(): ForeshadowDraft {
+  return { title: "", description: "", notes: "", status: "planted", payoffChapterId: null, plantedChapterId: null };
+}
+
+function draftOf(item: Foreshadow): ForeshadowDraft {
+  return {
+    title: item.title,
+    description: item.description,
+    notes: item.notes,
+    status: item.status,
+    payoffChapterId: item.payoffChapterId,
+    plantedChapterId: item.plantedChapterId,
+  };
+}
+
+/** 状态下拉：写作进度枚举 → 本地化标签。 */
+function statusChoices(tr: Translate): Choice[] {
+  return Object.keys(FORESHADOW_STATUS_LABEL).map((value) => ({
+    value,
+    label: tr(FORESHADOW_STATUS_LABEL[value as ForeshadowStatus]),
+  }));
+}
+
+function chapterLabel(chapter: ChapterRef, tr: Translate): string {
+  const order = chapter.orderIndex + 1;
+  return tr("第 {order} 章 · {title}", { order, title: stripChapterNumber(chapter.title, tr) });
+}
+
+/** 章节下拉：第一项留空表示未关联。 */
+function chapterChoices(chapters: ChapterRef[], tr: Translate): Choice[] {
+  const list: Choice[] = [{ value: "", label: tr("未关联") }];
+  for (const chapter of chapters) list.push({ value: chapter.id, label: chapterLabel(chapter, tr) });
+  return list;
+}
+
+const ACTION_BAR =
+  "card-editor-actions flex items-center gap-2 [&_*:focus-visible]:outline-none [&_*:focus-visible]:ring-2 [&_*:focus-visible]:ring-accent/50";
+
+type ForeshadowEditorProps = {
+  novelId: string;
+  chapters: ChapterRef[];
+  foreshadow: Foreshadow | null;
+  onDeleted: () => void;
+  onSaved: (saved: Foreshadow) => void;
+  onClose: () => void;
+  open: boolean;
   /** 写作台里用可拖动的窗口，不盖成整页。 */
   presentation?: "sheet" | "float";
-}) {
-  const tr = useT(); const { toast } = useToast();
-  const isEdit = Boolean(foreshadow);
-  const detailApi = useApi<Foreshadow>(open && foreshadow ? `/api/foreshadows/${foreshadow.id}` : null);
-  const [values, setValues] = React.useState<ForeshadowDraft>(() => (foreshadow ? copyForeshadow(foreshadow) : freshForeshadow()));
-  const [busy, setBusy] = React.useState(false); const dirtyRef = React.useRef(false); const stampRef = React.useRef(foreshadow?.updatedAt);
-  const [removing, setRemoving] = React.useState(false); const [askDelete, setAskDelete] = React.useState(false);
-  const [recordId, setRecordId] = React.useState<string | null>(foreshadow?.id ?? null); const [folded, setFolded] = React.useState(false);
-  const mountKey = open ? (foreshadow?.id ?? "new") : "closed"; const [lastMount, setLastMount] = React.useState(mountKey);
-  if (lastMount !== mountKey) { setLastMount(mountKey); dirtyRef.current = false; if (open) setFolded(false); }
-  const initKey = `${open ? 1 : 0}:${foreshadow?.id ?? "new"}:${detailApi.data?.updatedAt ?? foreshadow?.updatedAt ?? ""}`;
-  const seenKey = React.useRef("");
-  useErrorToast(detailApi.error, "伏笔详情加载失败");
-  const source = foreshadow ? (detailApi.data && detailApi.data.id === foreshadow.id ? detailApi.data : foreshadow) : null;
-  React.useEffect(() => {
-    if (seenKey.current === initKey) return;
-    seenKey.current = initKey;
-    if (!open || dirtyRef.current) return;
-    stampRef.current = source?.updatedAt; setRecordId(source?.id ?? null); setValues(source ? copyForeshadow(source) : freshForeshadow());
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initKey, open]);
+};
 
-  const setField = <K extends keyof ForeshadowDraft>(key: K, value: ForeshadowDraft[K]) => { dirtyRef.current = true; setValues((prev) => ({ ...prev, [key]: value })); };
-  const chapterLabel = (id: string | null): string | null => {
-    const chapter = chapters.find((item) => item.id === id);
-    return chapter ? tr("第 {order} 章 · {title}", { order: chapter.orderIndex + 1, title: stripChapterNumber(chapter.title, tr) }) : null;
+export function ForeshadowEditor(props: ForeshadowEditorProps) {
+  const { open, novelId, foreshadow: record, chapters, onClose, onSaved, onDeleted, presentation = "sheet" } = props;
+  const tr = useT();
+  const { toast } = useToast();
+  const creating = record === null;
+  const detailApi = useApi<Foreshadow>(open && record ? `/api/foreshadows/${record.id}` : null);
+
+  const [draft, dispatch] = useReducer(reduceDraft, record, (seed) => (seed ? draftOf(seed) : blankDraft()));
+  const [saving, setSaving] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [folded, setFolded] = useState(false);
+  const [savedId, setSavedId] = useState<string | null>(record?.id ?? null);
+  const touched = useRef(false);
+  const baseStamp = useRef(record?.updatedAt);
+
+  const session = `${open ? 1 : 0}/${record?.id ?? "fresh"}`;
+  const lastSession = useRef(session);
+
+  useEffect(() => {
+    if (lastSession.current === session) return;
+    lastSession.current = session;
+    touched.current = false;
+    if (!open) return;
+    baseStamp.current = record?.updatedAt;
+    setSavedId(record?.id ?? null);
+    setFolded(false);
+    dispatch({ kind: "load", next: record ? draftOf(record) : blankDraft() });
+  }, [session, open, record]);
+
+  const remoteStamp = detailApi.data && record && detailApi.data.id === record.id ? detailApi.data.updatedAt : "";
+  useErrorToast(detailApi.error, "读取伏笔详情失败");
+
+  useEffect(() => {
+    if (!open || !record || !remoteStamp || !detailApi.data) return;
+    if (detailApi.data.id !== record.id || touched.current) return;
+    baseStamp.current = detailApi.data.updatedAt;
+    setSavedId(record.id);
+    dispatch({ kind: "load", next: draftOf(detailApi.data) });
+  }, [remoteStamp, open, record, detailApi.data]);
+
+  const patch = (part: Partial<ForeshadowDraft>) => {
+    touched.current = true;
+    dispatch({ kind: "set", part });
   };
-  const chapterChoices = [{ value: "", label: tr("未关联") }, ...chapters.map((chapter) => ({ value: chapter.id, label: tr("第 {order} 章 · {title}", { order: chapter.orderIndex + 1, title: stripChapterNumber(chapter.title, tr) }) }))];
 
-  const persist = async () => {
-    const title = values.title.trim();
-    if (!title) { toast({ title: tr("请先填写伏笔标题"), tone: "error" }); return; }
-    setBusy(true);
+  const commit = async () => {
+    const nextTitle = draft.title.trim();
+    if (nextTitle.length === 0) {
+      toast({ title: tr("伏笔标题不能为空"), tone: "error" });
+      return;
+    }
+    setSaving(true);
     try {
-      const payload = { ...values, title };
-      const saved = recordId ? await apiPatch<Foreshadow>(`/api/foreshadows/${recordId}`, { ...payload, expectedUpdatedAt: stampRef.current }) : await apiPost<Foreshadow>("/api/foreshadows", { novelId, ...payload });
-      const entity = unwrapEntity(saved);
-      setRecordId(entity.id); onSaved(entity); notifyDataChanged("foreshadows");
-      toast({ title: isEdit ? tr("伏笔已保存") : tr("已新建伏笔"), description: title, tone: "success" }); onClose();
-    } catch (err) { toast({ title: tr("保存伏笔失败"), description: err instanceof Error ? err.message : String(err), tone: "error" }); } finally { setBusy(false); }
+      const body = { ...draft, title: nextTitle };
+      const reply = savedId
+        ? await apiPatch<Foreshadow>(`/api/foreshadows/${savedId}`, { ...body, expectedUpdatedAt: baseStamp.current })
+        : await apiPost<Foreshadow>("/api/foreshadows", { novelId, ...body });
+      const entity = unwrapEntity(reply);
+      notifyDataChanged("foreshadows");
+      setSavedId(entity.id);
+      onSaved(entity);
+      toast({ title: creating ? tr("新伏笔已创建") : tr("伏笔已保存"), description: nextTitle, tone: "success" });
+      onClose();
+    } catch (cause) {
+      toast({ title: tr("保存失败，请重试"), description: String(cause instanceof Error ? cause.message : cause), tone: "error" });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const erase = async () => {
-    if (!foreshadow) return;
+    if (!record) return;
     setRemoving(true);
     try {
-      await apiDelete(`/api/foreshadows/${foreshadow.id}`);
-      setAskDelete(false); onDeleted(); notifyDataChanged("foreshadows");
-      toast({ title: tr("伏笔已删除"), description: foreshadow.title, tone: "success" }); onClose();
-    } catch (err) { toast({ title: tr("删除伏笔失败"), description: err instanceof Error ? err.message : String(err), tone: "error" }); } finally { setRemoving(false); }
+      await apiDelete(`/api/foreshadows/${record.id}`);
+      setAsking(false);
+      notifyDataChanged("foreshadows");
+      onDeleted();
+      toast({ title: tr("已删除这条伏笔"), description: record.title, tone: "success" });
+      onClose();
+    } catch (cause) {
+      toast({ title: tr("删除失败，请重试"), description: String(cause instanceof Error ? cause.message : cause), tone: "error" });
+    } finally {
+      setRemoving(false);
+    }
   };
 
-  const launchAssistant = () => { referenceCardInAssistant("foreshadow", recordId, values.title.trim() || tr("新伏笔"), { ...values }); if (presentation === "float") setFolded(true); };
-  const plantedTitle = chapterLabel(values.plantedChapterId);
-  const payoffTitle = chapterLabel(values.payoffChapterId);
-  const sub = [tr(FORESHADOW_STATUS_LABEL[values.status]), plantedTitle ? tr("埋于{ref}", { ref: plantedTitle }) : tr("未关联埋设章")].filter(Boolean).join(" · ");
+  const askAssistant = () => {
+    const seed = draft.title.trim() || tr("新伏笔");
+    referenceCardInAssistant("foreshadow", savedId, seed, { ...draft });
+    if (presentation === "float") setFolded(true);
+  };
 
-  const actionBar = (
-    <div className={ACTIONS}>
-      {isEdit ? <Button variant="ghost" className="text-ink-4 hover:text-danger" size="sm" icon={<Trash2 className="size-3.5" />} onClick={() => setAskDelete(true)}>{tr("删除")}</Button> : null}
-      <div className="ml-auto flex items-center gap-2">
-        <Button variant="ghost" size="sm" onClick={onClose}>{tr("取消")}</Button>
-        <Button variant="primary" className="min-w-20 bg-accent text-accent-ink hover:bg-accent-hover" size="sm" loading={busy} onClick={persist}>{recordId ? tr("保存") : tr("创建伏笔")}</Button>
+  const chapterText = (id: string | null): string | null => {
+    const hit = chapters.find((chapter) => chapter.id === id);
+    return hit ? chapterLabel(hit, tr) : null;
+  };
+
+  const plantedText = chapterText(draft.plantedChapterId);
+  const payoffText = chapterText(draft.payoffChapterId);
+  const subtitle = [
+    tr(FORESHADOW_STATUS_LABEL[draft.status]),
+    plantedText ? tr("埋于{ref}", { ref: plantedText }) : tr("未关联埋设章"),
+  ].join(" · ");
+  const heading = creating ? tr(presentation === "float" ? "新伏笔" : "新建伏笔") : tr("编辑伏笔");
+
+  const body = (
+    <>
+      <CardEditorDocument key={`${savedId ?? "fresh"}@${open ? 1 : 0}`}>
+        <CardEditorHero
+          kind="伏笔"
+          value={draft.title}
+          onChange={(title) => patch({ title })}
+          subtitle={subtitle}
+          actions={
+            <Button
+              variant="ghost"
+              size="sm"
+              className="font-semibold text-accent hover:bg-accent-soft"
+              icon={<Sparkles className="size-3.5" />}
+              onClick={askAssistant}
+            >
+              {tr("AI 助手")}
+            </Button>
+          }
+        />
+        <ModelKeyHint />
+
+        <CardEditorSection title="基本信息" hint={tr("一句话让读者记住它；状态决定统计口径。")}>
+          <Select
+            value={draft.status}
+            options={statusChoices(tr)}
+            onChange={(event) => patch({ status: event.target.value as ForeshadowStatus })}
+            label={tr("状态")}
+          />
+        </CardEditorSection>
+
+        <CardEditorSection title="说明" hint={tr("埋点、记忆点与回收方式。")}>
+          <Textarea
+            rows={4}
+            placeholder={tr("写清埋点与回收方式。")}
+            hint={tr("把埋点与回收写清，续写时才不会提前泄底。")}
+            value={draft.description}
+            onChange={(event) => patch({ description: event.target.value })}
+          />
+        </CardEditorSection>
+
+        <CardEditorSection title="章节" hint={tr("标出埋设与回收章节，档案与大纲会据此对齐。")}>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Select
+              value={draft.plantedChapterId ?? ""}
+              options={chapterChoices(chapters, tr)}
+              onChange={(event) => patch({ plantedChapterId: event.target.value || null })}
+              label={tr("埋设章节")}
+            />
+            <Select
+              value={draft.payoffChapterId ?? ""}
+              options={chapterChoices(chapters, tr)}
+              onChange={(event) => patch({ payoffChapterId: event.target.value || null })}
+              hint={payoffText ? tr("计划回收：{ref}", { ref: payoffText }) : tr("还没想好可以留空。")}
+              label={tr("回收章节")}
+            />
+          </div>
+        </CardEditorSection>
+
+        <CardEditorSection title="备注" hint={tr("补充线索与提醒，供助手参考。")}>
+          <Textarea
+            rows={3}
+            placeholder={tr("写作提醒（可选）。")}
+            value={draft.notes}
+            onChange={(event) => patch({ notes: event.target.value })}
+          />
+        </CardEditorSection>
+
+        {detailApi.loading && <p className="text-[11px] text-ink-4">{tr("正在同步伏笔详情…")}</p>}
+      </CardEditorDocument>
+
+      {record ? (
+        <ConfirmDialog
+          danger
+          open={asking}
+          loading={removing}
+          confirmText={tr("删除")}
+          description={tr("「{title}」的伏笔登记会被删除，且无法恢复。", { title: record.title })}
+          title={tr("删除这条伏笔？")}
+          onClose={() => setAsking(false)}
+          onConfirm={() => void erase()}
+        />
+      ) : null}
+    </>
+  );
+
+  const footer = (
+    <div className={ACTION_BAR}>
+      {record ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="text-ink-4 hover:text-danger"
+          icon={<Trash2 className="size-3.5" />}
+          onClick={() => setAsking(true)}
+        >
+          {tr("删除")}
+        </Button>
+      ) : null}
+      <div className="ml-auto flex items-center gap-1.5">
+        <Button variant="ghost" size="sm" onClick={onClose}>
+          {tr("取消")}
+        </Button>
+        <Button variant="primary" size="sm" className="min-w-24" loading={saving} onClick={() => void commit()}>
+          {savedId ? tr("保存") : tr("创建伏笔")}
+        </Button>
       </div>
     </div>
   );
 
-  const panel = (
-    <>
-      <CardEditorDocument key={`${open}:${recordId ?? "new"}`}>
-        <CardEditorHero kind="伏笔" value={values.title} onChange={(value) => setField("title", value)} subtitle={sub} actions={<Button variant="ghost" size="sm" className={SPARK} icon={<Sparkles className="size-3.5" />} onClick={launchAssistant}>{tr("AI 助手")}</Button>} />
-        <ModelKeyHint />
-        <CardEditorSection title="基本信息" hint={tr("一句话让读者记住它，状态决定统计里算不算「未收」。")}>
-          <div className="grid gap-3">
-            <Select label={tr("状态")} value={values.status} onChange={(event) => setField("status", event.target.value as ForeshadowStatus)} options={Object.entries(FORESHADOW_STATUS_LABEL).map(([value, label]) => ({ value, label: tr(label) }))} />
-          </div>
-        </CardEditorSection>
-        <CardEditorSection title="说明" hint={tr("埋了什么、读者该记住什么、将来怎么回收。")}>
-          <Textarea label="" rows={4} value={values.description} placeholder={tr("埋了什么、读者该记住什么、将来怎么回收。")} onChange={(event) => setField("description", event.target.value)} hint={tr("写清「埋什么、怎么收」，AI 续写时才不会提前泄底。")} />
-        </CardEditorSection>
-        <CardEditorSection title="章节" hint={tr("标出埋设与回收的章节，故事档案与大纲会按这里对齐。")}>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Select label={tr("埋设章节")} value={values.plantedChapterId ?? ""} onChange={(event) => setField("plantedChapterId", event.target.value || null)} options={chapterChoices} />
-            <Select label={tr("回收章节")} value={values.payoffChapterId ?? ""} onChange={(event) => setField("payoffChapterId", event.target.value || null)} options={chapterChoices} hint={payoffTitle ? tr("计划回收：{ref}", { ref: payoffTitle }) : tr("还没想好可以留空。")} />
-          </div>
-        </CardEditorSection>
-        <CardEditorSection title="备注" hint={tr("补充线索、回收计划和写作提醒，可供助手参考。")}>
-          <Textarea label="" rows={3} value={values.notes} placeholder={tr("写作提醒、注意事项（可选）。")} onChange={(event) => setField("notes", event.target.value)} />
-        </CardEditorSection>
-        {detailApi.loading ? <p className="text-[11px] text-ink-3">{tr("正在获取伏笔最新详情…")}</p> : null}
-      </CardEditorDocument>
-      <ConfirmDialog open={askDelete} title={tr("删除这条伏笔？")} description={tr("「{title}」的登记会被删除。此操作不可撤销。", { title: foreshadow?.title ?? "" })} confirmText={tr("删除")} danger loading={removing} onConfirm={() => void erase()} onClose={() => setAskDelete(false)} />
-    </>
-  );
-
   if (presentation === "float") {
-    return <FloatWindow open={open} title={isEdit ? tr("编辑伏笔") : tr("新伏笔")} minimized={folded} onMinimizedChange={setFolded} onClose={onClose} className="card-editor-window" footer={actionBar}>{panel}</FloatWindow>;
+    return (
+      <FloatWindow
+        className="card-editor-window"
+        footer={footer}
+        onClose={onClose}
+        minimized={folded}
+        onMinimizedChange={setFolded}
+        open={open}
+        title={heading}
+      >
+        {body}
+      </FloatWindow>
+    );
   }
-  return <Sheet open={open} onClose={onClose} title={isEdit ? tr("编辑伏笔") : tr("新建伏笔")} width={640} footer={actionBar}>{panel}</Sheet>;
+  return <Sheet title={heading} width={640} footer={footer} onClose={onClose} open={open}>{body}</Sheet>;
 }

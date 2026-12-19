@@ -4,25 +4,23 @@ import * as React from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { apiPatch, apiPost, notifyDataChanged } from "@/lib/client/api";
 import type { ChapterVersionSummary } from "@/lib/chapter-version";
-import type { SelectionInfo, TreeActions } from "@/lib/editor/types";
-import type { Chapter, MemeConfig } from "@/lib/types";
+import type { NovelTree, SelectionInfo, TreeActions } from "@/lib/editor/types";
 import { useT } from "@/lib/i18n";
-import { ConfirmDialog, Sheet } from "@/components/ui/kit";
+import type { Chapter, MemeConfig } from "@/lib/types";
+import { ConfirmDialog, Sheet, useToast } from "@/components/ui/kit";
 import { NarrativeWorkbenchHost } from "@/components/narrative/NarrativeWorkbenchHost";
-import { ReviewWorkbenchHost, type ReviewLocateTarget } from "@/components/review/ReviewWorkbenchHost";
 import { openReviewWorkbench } from "@/components/review/open";
+import { ReviewWorkbenchHost, type ReviewLocateTarget } from "@/components/review/ReviewWorkbenchHost";
 import { SandboxWorkbenchHost } from "@/components/sandbox/SandboxWorkbenchHost";
+import { openSandboxWorkbench } from "@/components/sandbox/open";
 import { openSparkInbox } from "@/components/spark/open";
 import { UniverseWorkbenchHost } from "@/components/universe/UniverseWorkbenchHost";
 import { openUniverseWorkbench } from "@/components/universe/open";
-import { openSandboxWorkbench } from "@/components/sandbox/open";
-import type { NovelTree } from "@/lib/editor/types";
 import { ChapterHistory } from "./ChapterHistory";
 import { CommandPalette } from "./CommandPalette";
 import { LeftPanel, type EditorLeftTab } from "./LeftPanel";
 import { ReferenceWindowsHost } from "./ReferenceWindows";
 import { WritingToolsPanel } from "./WritingToolsPanel";
-import { useToast } from "@/components/ui/kit";
 
 interface EditorWorkbenchOverlaysProps {
   novelId: string;
@@ -63,148 +61,165 @@ interface EditorWorkbenchOverlaysProps {
   openLeftTab: (tab: EditorLeftTab) => void;
 }
 
-/**
- * 写作台配套弹窗、窄屏目录抽屉与全局工作台宿主组件。
- */
-export function EditorWorkbenchOverlays({
-  novelId,
-  tree,
-  loading,
-  chapters,
-  chapterId,
-  volumeId,
-  title,
-  content,
-  tab,
-  setTab,
-  directoryActions,
-  selectChapter,
-  memeEnabled,
-  memeConfig,
+function HistorySlot({ historyChapterId, chapterId, onCloseHistory, withSavedChapter, syncSavedChapter }: EditorWorkbenchOverlaysProps) {
+  if (!historyChapterId || historyChapterId !== chapterId) return null;
+  const targetId = historyChapterId;
+  const createSnapshot = () => withSavedChapter(targetId, (expectedUpdatedAt) =>
+    apiPost<ChapterVersionSummary>(`/api/chapters/${targetId}/versions`, { expectedUpdatedAt }),
+  );
+  const restoreSnapshot = (versionId: string) => withSavedChapter(targetId, async (expectedUpdatedAt) => {
+    const restored = await apiPatch<Chapter>(`/api/chapters/${targetId}/versions/${versionId}`, { expectedUpdatedAt });
+    syncSavedChapter(restored);
+    notifyDataChanged("archives");
+  });
+  return (
+    <ChapterHistory
+      key={targetId}
+      chapterId={targetId}
+      onClose={onCloseHistory}
+      onCreate={createSnapshot}
+      onRestore={restoreSnapshot}
+    />
+  );
+}
+
+function DiscardConfirm({ discardRecoveryOpen, discardRecoveryLoading, onCloseDiscardRecovery, onConfirmDiscardRecovery }: EditorWorkbenchOverlaysProps) {
+  const tr = useT();
+  const titleText = tr("丢弃临时草稿？");
+  const descriptionText = tr("临时草稿将被删除，无法撤销；数据库中已保存的章节不会改变。");
+  const confirmLabel = tr("丢弃草稿");
+  const dismiss = () => {
+    if (!discardRecoveryLoading) onCloseDiscardRecovery();
+  };
+  return (
+    <ConfirmDialog
+      loading={discardRecoveryLoading}
+      danger
+      confirmText={confirmLabel}
+      description={descriptionText}
+      title={titleText}
+      open={discardRecoveryOpen}
+      onClose={dismiss}
+      onConfirm={onConfirmDiscardRecovery}
+    />
+  );
+}
+
+function DirectoryDrawer({
+  isDesktop, drawerLeftOpen, immersive, closeNarrowDrawer, novelId, tree, loading,
+  chapterId, volumeId, tab, setTab, directoryActions, selectChapter, memeEnabled, memeConfig,
   closeNarrowDrawerAfterInsert,
-  isDesktop,
-  drawerLeftOpen,
-  immersive,
-  closeNarrowDrawer,
-  historyChapterId,
-  onCloseHistory,
-  withSavedChapter,
-  syncSavedChapter,
-  discardRecoveryOpen,
-  discardRecoveryLoading,
-  onCloseDiscardRecovery,
-  onConfirmDiscardRecovery,
-  flush,
-  selection,
-  locateComment,
-  writingToolsOpen,
-  onCloseWritingTools,
-  ambient,
-  paletteOpen,
-  setPaletteOpen,
-  openLeftTab,
 }: EditorWorkbenchOverlaysProps) {
   const tr = useT();
+  const sheetTitle = tr("目录与资料");
+  const panelProps = {
+    actions: directoryActions,
+    onSelectChapter: selectChapter,
+    memeConfig,
+    memeEnabled,
+    novelId,
+    tree,
+    loading,
+    currentChapterId: chapterId,
+    currentVolumeId: volumeId,
+    tab,
+    onTabChange: setTab,
+    onMemeInserted: closeNarrowDrawerAfterInsert,
+  };
+  return (
+    <Sheet
+      layer="drawer"
+      side="left"
+      width={356}
+      title={sheetTitle}
+      onClose={closeNarrowDrawer}
+      open={!isDesktop && drawerLeftOpen && !immersive}
+    >
+      <div className="flex h-full min-h-0 flex-col">
+        <LeftPanel {...panelProps} />
+      </div>
+    </Sheet>
+  );
+}
 
+function WorkbenchHosts({
+  novelId, chapterId, chapters, selection, flush, locateComment, selectChapter,
+}: EditorWorkbenchOverlaysProps) {
+  const reviewProps = {
+    locateComment,
+    selection,
+    chapters,
+    flush,
+    currentChapterId: chapterId,
+    novelId,
+  };
+  const sandboxProps = {
+    selection,
+    chapters,
+    flush,
+    currentChapterId: chapterId,
+    novelId,
+  };
   return (
     <>
-      {historyChapterId && historyChapterId === chapterId ? (
-        <ChapterHistory
-          key={historyChapterId}
-          chapterId={historyChapterId}
-          onClose={onCloseHistory}
-          onCreate={() => withSavedChapter(historyChapterId, (expectedUpdatedAt) =>
-            apiPost<ChapterVersionSummary>(`/api/chapters/${historyChapterId}/versions`, { expectedUpdatedAt }),
-          )}
-          onRestore={(versionId) => withSavedChapter(historyChapterId, async (expectedUpdatedAt) => {
-            const restored = await apiPatch<Chapter>(`/api/chapters/${historyChapterId}/versions/${versionId}`, { expectedUpdatedAt });
-            syncSavedChapter(restored);
-            notifyDataChanged("archives");
-          })}
-        />
-      ) : null}
-
-      <ConfirmDialog
-        open={discardRecoveryOpen}
-        title={tr("丢弃临时草稿？")}
-        description={tr("临时草稿将被删除，无法撤销；数据库中已保存的章节不会改变。")}
-        confirmText={tr("丢弃草稿")}
-        danger
-        loading={discardRecoveryLoading}
-        onClose={onCloseDiscardRecovery}
-        onConfirm={onConfirmDiscardRecovery}
-      />
-
-      <Sheet
-        open={!isDesktop && drawerLeftOpen && !immersive}
-        onClose={closeNarrowDrawer}
-        title={tr("目录与资料")}
-        width={356}
-        side="left"
-        layer="drawer"
-      >
-        <div className="flex h-full min-h-0 flex-col">
-          <LeftPanel
-            novelId={novelId}
-            tree={tree}
-            loading={loading}
-            currentChapterId={chapterId}
-            currentVolumeId={volumeId}
-            tab={tab}
-            onTabChange={setTab}
-            actions={directoryActions}
-            onSelectChapter={selectChapter}
-            memeEnabled={memeEnabled}
-            memeConfig={memeConfig}
-            onMemeInserted={closeNarrowDrawerAfterInsert}
-          />
-        </div>
-      </Sheet>
-
       <ReferenceWindowsHost novelId={novelId} />
-      <NarrativeWorkbenchHost novelId={novelId} currentChapterId={chapterId} onSelectChapter={selectChapter} />
+      <NarrativeWorkbenchHost onSelectChapter={selectChapter} currentChapterId={chapterId} novelId={novelId} />
       <UniverseWorkbenchHost key={novelId} novelId={novelId} />
-      <ReviewWorkbenchHost
-        key={novelId}
-        novelId={novelId}
-        currentChapterId={chapterId}
-        chapters={chapters}
-        flush={flush}
-        selection={selection}
-        locateComment={locateComment}
-      />
-      <SandboxWorkbenchHost
-        key={novelId}
-        novelId={novelId}
-        currentChapterId={chapterId}
-        chapters={chapters}
-        selection={selection}
-        flush={flush}
-      />
+      <ReviewWorkbenchHost key={novelId} {...reviewProps} />
+      <SandboxWorkbenchHost key={novelId} {...sandboxProps} />
+    </>
+  );
+}
 
+function PanelLayer({
+  writingToolsOpen, onCloseWritingTools, novelId, chapterId, title, content, ambient,
+  paletteOpen, setPaletteOpen, chapters, selectChapter, openLeftTab,
+}: EditorWorkbenchOverlaysProps) {
+  const toolsProps = {
+    ambient,
+    content,
+    chapterTitle: title,
+    chapterId: chapterId ?? "",
+    novelId,
+    onClose: onCloseWritingTools,
+    open: writingToolsOpen,
+  };
+  const paletteProps = {
+    onOpenChange: setPaletteOpen,
+    chapters,
+    novelId,
+    open: paletteOpen,
+    onOpenChapter: selectChapter,
+    onOpenTab: openLeftTab,
+  };
+  return (
+    <>
       <WritingToolsPanel
-        open={writingToolsOpen}
-        onClose={onCloseWritingTools}
-        novelId={novelId}
-        chapterId={chapterId ?? ""}
-        chapterTitle={title}
-        content={content}
-        ambient={ambient}
+        {...toolsProps}
         onOpenSpark={() => {
           onCloseWritingTools();
           openSparkInbox({ novelId, chapterId });
         }}
       />
-
       <CommandPalette
-        open={paletteOpen}
-        onOpenChange={setPaletteOpen}
-        novelId={novelId}
-        chapters={chapters}
-        onOpenChapter={selectChapter}
-        onOpenTab={openLeftTab}
+        {...paletteProps}
         onOpenReview={() => openReviewWorkbench({ novelId, tab: "audit" })}
       />
+    </>
+  );
+}
+
+/**
+ * 写作台配套弹窗、窄屏目录抽屉与全局工作台宿主组件。
+ */
+export function EditorWorkbenchOverlays(props: EditorWorkbenchOverlaysProps) {
+  return (
+    <>
+      <HistorySlot {...props} />
+      <DiscardConfirm {...props} />
+      <DirectoryDrawer {...props} />
+      <WorkbenchHosts {...props} />
+      <PanelLayer {...props} />
     </>
   );
 }
@@ -223,6 +238,61 @@ interface UseWorkbenchDeepLinksOptions {
   flush: () => Promise<void>;
 }
 
+interface RouteEntry {
+  router: ReturnType<typeof useRouter>;
+  pathname: string;
+  searchString: string;
+}
+
+type RouteRef = { current: RouteEntry };
+
+const TAB_LINK_NAMES = new Set(["toc", "outline", "codex", "archives", "relations"]);
+
+function replaceRouteQuery(routeRef: RouteRef, params: URLSearchParams) {
+  const query = params.toString();
+  const route = routeRef.current;
+  route.searchString = query;
+  route.router.replace(query ? `${route.pathname}?${query}` : route.pathname);
+}
+
+function dropRouteParam(routeRef: RouteRef, key: string) {
+  const params = new URLSearchParams(routeRef.current.searchString);
+  params.delete(key);
+  replaceRouteQuery(routeRef, params);
+}
+
+function writeChapterToQuery(query: URLSearchParams, chapterId: string | null) {
+  query.delete("chapter");
+  if (chapterId) query.set("chapterId", chapterId);
+  else query.delete("chapterId");
+}
+
+function useQueryLaunch(args: {
+  routeRef: RouteRef;
+  identity: string;
+  active: boolean;
+  ready: boolean;
+  param: string;
+  applied: React.MutableRefObject<boolean>;
+  run: () => void;
+}) {
+  const { routeRef, identity, active, ready, param, applied, run } = args;
+  const runRef = React.useRef(run);
+  React.useEffect(() => {
+    runRef.current = run;
+  });
+  React.useEffect(() => {
+    if (!active) {
+      applied.current = false;
+      return;
+    }
+    if (applied.current || !ready) return;
+    applied.current = true;
+    runRef.current();
+    dropRouteParam(routeRef, param);
+  }, [identity, active, ready, param, applied, routeRef]);
+}
+
 /**
  * 同步写作台 URL 查询参数（tab/chapterId/universe/review/sandbox）与页面导航 helper。
  */
@@ -238,137 +308,122 @@ export function useWorkbenchDeepLinks({
   setWritingToolsOpen,
   dispatchNarrowDrawer,
 }: UseWorkbenchDeepLinksOptions) {
+  const tr = useT();
   const router = useRouter();
+  const { toast } = useToast();
   const pathname = usePathname();
   const searchString = useSearchParams().toString();
-  const { toast } = useToast();
-  const tr = useT();
 
-  const searchParams = new URLSearchParams(searchString);
-  const linkedChapterId = (searchParams.get("chapterId") ?? searchParams.get("chapter"))?.trim() || null;
-  const linkedTab = searchParams.get("tab");
-  const linkedUniverse = searchParams.get("universe") === "1";
-  const linkedReview = searchParams.get("review") === "1";
-  const linkedSandbox = searchParams.get("sandbox") === "1";
+  const query = new URLSearchParams(searchString);
+  const linkedChapterId = (query.get("chapterId") ?? query.get("chapter"))?.trim() || null;
+  const linkedTab = query.get("tab");
+  const linkedUniverse = query.get("universe") === "1";
+  const linkedReview = query.get("review") === "1";
+  const linkedSandbox = query.get("sandbox") === "1";
 
-  const routeRef = React.useRef({ router, pathname, searchString });
+  const routeRef = React.useRef<RouteEntry>({ router, pathname, searchString });
   routeRef.current = { router, pathname, searchString };
-  const appliedTabLink = React.useRef<string | null>(null);
-  const appliedUniverseLink = React.useRef(false);
-  const appliedReviewLink = React.useRef(false);
-  const appliedSandboxLink = React.useRef(false);
-  const seenChapterLink = React.useRef<string | null>(null);
+  const tabLinkRef = React.useRef<string | null>(null);
+  const universeLinkRef = React.useRef(false);
+  const reviewLinkRef = React.useRef(false);
+  const sandboxLinkRef = React.useRef(false);
+  const chapterLinkRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
     if (!linkedTab) {
-      appliedTabLink.current = null;
+      tabLinkRef.current = null;
       return;
     }
-    if (!panelWidth || appliedTabLink.current === linkedTab) return;
-    appliedTabLink.current = linkedTab;
-    const nextTab = linkedTab === "bible" ? "codex" : linkedTab;
-    if (nextTab === "toc" || nextTab === "outline" || nextTab === "codex" || nextTab === "archives" || nextTab === "relations" || (nextTab === "memes" && memeEnabled)) {
-      setTab(nextTab);
+    if (!panelWidth || tabLinkRef.current === linkedTab) return;
+    tabLinkRef.current = linkedTab;
+    const target = linkedTab === "bible" ? "codex" : linkedTab;
+    const allowed = TAB_LINK_NAMES.has(target) || (target === "memes" && memeEnabled);
+    if (allowed) {
+      setTab(target as EditorLeftTab);
       if (isDesktop) setLeftOpen(true);
       else if (!linkedUniverse && !linkedReview && !linkedSandbox) dispatchNarrowDrawer({ type: "open", side: "left" });
     }
-    const route = routeRef.current;
-    const params = new URLSearchParams(route.searchString);
-    params.delete("tab");
-    route.searchString = params.toString();
-    route.router.replace(route.searchString ? `${route.pathname}?${route.searchString}` : route.pathname);
+    dropRouteParam(routeRef, "tab");
   }, [linkedTab, linkedUniverse, linkedReview, linkedSandbox, panelWidth, isDesktop, setTab, setLeftOpen, memeEnabled, dispatchNarrowDrawer]);
 
   React.useEffect(() => {
-    appliedUniverseLink.current = false;
-    appliedReviewLink.current = false;
-    appliedSandboxLink.current = false;
+    universeLinkRef.current = false;
+    reviewLinkRef.current = false;
+    sandboxLinkRef.current = false;
   }, [novelId]);
 
-  React.useEffect(() => {
-    if (!linkedUniverse) {
-      appliedUniverseLink.current = false;
-      return;
-    }
-    if (appliedUniverseLink.current || !panelWidth) return;
-    appliedUniverseLink.current = true;
-    dispatchNarrowDrawer({ type: "close" });
-    setPaletteOpen(false);
-    openUniverseWorkbench({ novelId, view: "universes" });
-    const route = routeRef.current;
-    const params = new URLSearchParams(route.searchString);
-    params.delete("universe");
-    route.searchString = params.toString();
-    route.router.replace(route.searchString ? `${route.pathname}?${route.searchString}` : route.pathname);
-  }, [linkedUniverse, panelWidth, novelId, dispatchNarrowDrawer, setPaletteOpen]);
+  useQueryLaunch({
+    routeRef,
+    identity: novelId,
+    active: linkedUniverse,
+    ready: panelWidth > 0,
+    param: "universe",
+    applied: universeLinkRef,
+    run: () => {
+      dispatchNarrowDrawer({ type: "close" });
+      setPaletteOpen(false);
+      openUniverseWorkbench({ novelId, view: "universes" });
+    },
+  });
 
-  React.useEffect(() => {
-    if (!linkedReview) {
-      appliedReviewLink.current = false;
-      return;
-    }
-    if (appliedReviewLink.current || !panelWidth) return;
-    appliedReviewLink.current = true;
-    dispatchNarrowDrawer({ type: "close" });
-    setPaletteOpen(false);
-    setWritingToolsOpen(false);
-    openReviewWorkbench({ novelId, tab: "audit" });
-    const route = routeRef.current;
-    const params = new URLSearchParams(route.searchString);
-    params.delete("review");
-    route.searchString = params.toString();
-    route.router.replace(route.searchString ? `${route.pathname}?${route.searchString}` : route.pathname);
-  }, [linkedReview, panelWidth, novelId, dispatchNarrowDrawer, setPaletteOpen, setWritingToolsOpen]);
+  useQueryLaunch({
+    routeRef,
+    identity: novelId,
+    active: linkedReview,
+    ready: panelWidth > 0,
+    param: "review",
+    applied: reviewLinkRef,
+    run: () => {
+      dispatchNarrowDrawer({ type: "close" });
+      setPaletteOpen(false);
+      setWritingToolsOpen(false);
+      openReviewWorkbench({ novelId, tab: "audit" });
+    },
+  });
 
-  React.useEffect(() => {
-    if (!linkedSandbox) {
-      appliedSandboxLink.current = false;
-      return;
+  useQueryLaunch({
+    routeRef,
+    identity: novelId,
+    active: linkedSandbox,
+    ready: panelWidth > 0,
+    param: "sandbox",
+    applied: sandboxLinkRef,
+    run: () => {
+      dispatchNarrowDrawer({ type: "close" });
+      setPaletteOpen(false);
+      setWritingToolsOpen(false);
+      openSandboxWorkbench({ novelId, tab: "sandbox" });
+    },
+  });
+
+  const syncChapterRoute = React.useCallback((id: string | null) => {
+    chapterLinkRef.current = id;
+    const entry = routeRef.current;
+    const nextQuery = new URLSearchParams(entry.searchString);
+    writeChapterToQuery(nextQuery, id);
+    const serialized = nextQuery.toString();
+    if (serialized !== entry.searchString) {
+      entry.searchString = serialized;
+      entry.router.replace(serialized ? `${entry.pathname}?${serialized}` : entry.pathname);
     }
-    if (appliedSandboxLink.current || !panelWidth) return;
-    appliedSandboxLink.current = true;
-    dispatchNarrowDrawer({ type: "close" });
-    setPaletteOpen(false);
-    setWritingToolsOpen(false);
-    openSandboxWorkbench({ novelId, tab: "sandbox" });
-    const route = routeRef.current;
-    const params = new URLSearchParams(route.searchString);
-    params.delete("sandbox");
-    route.searchString = params.toString();
-    route.router.replace(route.searchString ? `${route.pathname}?${route.searchString}` : route.pathname);
-  }, [linkedSandbox, panelWidth, novelId, dispatchNarrowDrawer, setPaletteOpen, setWritingToolsOpen]);
+    const location = new URL(window.location.href);
+    const hasLegacy = location.searchParams.has("chapter");
+    if (location.searchParams.get("chapterId") !== id || hasLegacy) {
+      writeChapterToQuery(location.searchParams, id);
+      window.history.replaceState(window.history.state, "", location);
+    }
+  }, []);
 
   React.useEffect(() => {
     if ((tab as string) === "research") setTab("archives");
   }, [tab, setTab]);
-
-  const syncChapterRoute = React.useCallback((id: string | null) => {
-    seenChapterLink.current = id;
-    const route = routeRef.current;
-    const params = new URLSearchParams(route.searchString);
-    params.delete("chapter");
-    if (id) params.set("chapterId", id);
-    else params.delete("chapterId");
-    const query = params.toString();
-    if (query !== route.searchString) {
-      route.searchString = query;
-      route.router.replace(query ? `${route.pathname}?${query}` : route.pathname);
-    }
-    const url = new URL(window.location.href);
-    if (url.searchParams.get("chapterId") !== id || url.searchParams.has("chapter")) {
-      url.searchParams.delete("chapter");
-      if (id) url.searchParams.set("chapterId", id);
-      else url.searchParams.delete("chapterId");
-      window.history.replaceState(window.history.state, "", url);
-    }
-  }, []);
 
   return {
     router,
     pathname,
     linkedChapterId,
     routeRef,
-    seenChapterLink,
+    seenChapterLink: chapterLinkRef,
     syncChapterRoute,
     toast,
     tr,

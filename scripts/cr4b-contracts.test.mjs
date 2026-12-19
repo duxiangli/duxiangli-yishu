@@ -385,22 +385,17 @@ const isPlural = (value) =>
   }
   assert.ok(currentLong.length > 500, `长英文句子数量异常少：${currentLong.length}`);
 
-  const coreSource = fs.readFileSync(abs("src/yanfield/lib/i18n/core.ts"), "utf8");
-  const legacyCore = coreSource.includes("The DSH client locale service");
   if (!baselineAvailable) {
-    console.log("[cr4b] H2 baseline unavailable; skipped reuse-rate assertion");
-  } else if (legacyCore) {
-    // 旧实现上先跑绿：此断言仅在重写完成后生效
-    console.log("[cr4b] H2 legacy implementation detected; reuse-rate gate enforced after rewrite");
-  } else {
-    const reused = currentLong.filter((value) => baselineLong.has(value)).length;
-    const reuseRate = reused / currentLong.length;
-    console.log(`[cr4b] H2 long-sentence reuse: ${reused}/${currentLong.length} = ${(reuseRate * 100).toFixed(2)}%`);
-    assert.ok(
-      reuseRate < 0.15,
-      `长英文句子相对基线原样复用率必须 < 15%，实际 ${(reuseRate * 100).toFixed(2)}%`,
-    );
+    // Fail-Closed：基线不可用时必须报错退出，绝不跳过断言还返回 0
+    assert.fail("缺少上游基线提交，无法执行长句复用率门禁");
   }
+  const reused = currentLong.filter((value) => baselineLong.has(value)).length;
+  const reuseRate = reused / currentLong.length;
+  console.log(`[cr4b] H2 long-sentence reuse: ${reused}/${currentLong.length} = ${(reuseRate * 100).toFixed(2)}%`);
+  assert.ok(
+    reuseRate < 0.15,
+    `长英文句子相对基线原样复用率必须 < 15%，实际 ${(reuseRate * 100).toFixed(2)}%`,
+  );
 
   console.log("[cr4b] H2 dictionaries passed (entries/placeholders/merge-order)");
 }

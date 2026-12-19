@@ -1,38 +1,42 @@
-import { redirect } from "next/navigation";
+import * as router from "next/navigation";
 
-type ParamValue = string | string[] | undefined;
+type ParamText = string | string[] | undefined;
+type NovelRouteParams = Promise<{ novelId: string }>;
+type CodexQuery = Promise<Record<string, ParamText>>;
 
-/** 旧设定页 tab 参数 → 写作台「设定」左栏内的聚焦分类 */
-const LEGACY_TAB_FOCUS: Record<string, string> = {
-  character: "characters", characters: "characters",
-  world: "world", worlds: "world",
-  foreshadow: "foreshadows", foreshadows: "foreshadows",
-};
+/** 旧设定页的 tab 取值 → 写作台「设定」左栏的分类键。 */
+const TAB_TO_FOCUS: ReadonlyArray<readonly [string, string]> = [
+  ["character", "characters"],
+  ["characters", "characters"],
+  ["world", "world"],
+  ["worlds", "world"],
+  ["foreshadow", "foreshadows"],
+  ["foreshadows", "foreshadows"],
+];
 
-function pickParam(value: ParamValue): string | null {
-  const first = Array.isArray(value) ? value[0] : value;
-  const trimmed = first?.trim();
-  return trimmed ? trimmed : null;
+function lookupFocus(tab: string): string | null {
+  const hit = TAB_TO_FOCUS.find(([key]) => key === tab);
+  return hit ? hit[1] : null;
+}
+
+function firstText(input: ParamText): string | null {
+  const first = Array.isArray(input) ? input.at(0) : input;
+  if (first === undefined) return null;
+  const text = first.trim();
+  return text.length === 0 ? null : text;
 }
 
 /**
- * 旧设定页：写作台已内置左栏「设定」，这里只做跳转，保持旧链接可用。
- * 旧链接的 chapter（定位章节）与 tab=foreshadows（蓝图页入口）都要保留。
+ * 旧设定页：写作台左栏已内置「设定」，这里只负责把旧链接转成 tab=codex，
+ * 同时保留定位章节（chapter / chapterId）与聚焦分类（tab → focus / focus）。
  */
-export default async function BiblePage({
-  params,
-  searchParams,
-}: {
-  params: Promise<{ novelId: string }>;
-  searchParams: Promise<Record<string, ParamValue>>;
-}) {
-  const { novelId } = await params;
-  const query = await searchParams;
-  const next = new URLSearchParams({ tab: "codex" });
-  const chapterId = pickParam(query.chapter) ?? pickParam(query.chapterId);
-  if (chapterId) next.set("chapterId", chapterId);
-  const legacyTab = pickParam(query.tab) ?? "";
-  const focus = LEGACY_TAB_FOCUS[legacyTab] ?? pickParam(query.focus);
-  if (focus) next.set("focus", focus);
-  redirect(`/editor/${novelId}?${next.toString()}`);
+export default async function BibleRedirect(context: { searchParams: CodexQuery; params: NovelRouteParams }) {
+  const { novelId } = await context.params;
+  const query = await context.searchParams;
+  const out = new URLSearchParams([["tab", "codex"]]);
+  const chapter = firstText(query.chapter) ?? firstText(query.chapterId);
+  if (chapter !== null) out.set("chapterId", chapter);
+  const focus = lookupFocus(firstText(query.tab) ?? "") ?? firstText(query.focus);
+  if (focus !== null) out.set("focus", focus);
+  router.redirect(`/editor/${novelId}?${out.toString()}`);
 }

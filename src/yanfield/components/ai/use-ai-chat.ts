@@ -1,185 +1,397 @@
 "use client";
 
-/**
- * AI 对话状态机（面板私有 hook）。
- *
- * 状态集中放在一个快照对象里：会话标签、当前标签、流式标记与模型名。
- * - 标签最多 3 个，各自维护消息列表与 sessionId；
- * - 首次发送时才懒创建服务端会话，创建失败整轮降级为本地会话；
- * - streamAiChat 订阅 SSE 并把事件合成为助手消息，支持显式中止；
- * - 外部接流（资料助手 / 任务编排）走 beginExchange → patchExchange → endExchange。
- */
-import * as React from "react";
-import { chatTitleFromMessage, isDefaultChatTitle } from "@/lib/chat-title";
-import { ApiError, apiDelete, apiGet, apiPost, streamAiChat } from "@/lib/client/api";
 import { uid } from "@/lib/ui/cn";
 import { readSession, writeSession } from "@/lib/ui/session-cache";
-import type {
-  AgentId,
-  AiAction,
-  AiChatRequest,
-  AiStreamEvent,
-  AiUsage,
-  ChatMessage,
-  ChatSession,
-} from "@/lib/types";
+import { chatTitleFromMessage, isDefaultChatTitle } from "@/lib/chat-title";
+import * as React from "react";
+import { ApiError, apiDelete, apiGet, apiPost, streamAiChat } from "@/lib/client/api";
 import type { ChatExtras, ChatTab, SendChatInput, UIMessage } from "./types";
 import { composeChatMessage, isAbortError, modeToRequestMode, toRequestMentions, toUiMessage } from "./utils";
 import { humanizeAiError } from "./errors";
+import type { AgentId, AiAction, AiChatRequest, AiStreamEvent, AiUsage, ChatMessage, ChatSession } from "@/lib/types";
 
 export const MAX_SESSION_TABS = 3;
 const HISTORY_WINDOW = 120;
 const PAGE_LIMIT = 80;
 
 export interface UseAiChatOptions {
-  novelId: string; chapterId?: string | null; defaultAgentId: AgentId;
+  defaultAgentId: AgentId;
+  chapterId?: string | null;
+  novelId: string;
+  onSessionMerged?: (survivorKey: string, absorbedKey: string) => void;
 }
 
 export interface EndExchangeOptions {
   persist?: boolean;
 }
 
+type OpenFailReason = "max-tabs" | "load-failed" | "context-changed" | "cancelled";
+
+export type OpenSessionResult = { ok: true } | { ok: false; reason: OpenFailReason };
+export type SessionPrepareResult =
+  | { ok: true; sessionId: string; tabKey: string }
+  | { ok: false; reason: "unavailable" | "cancelled" | "context-changed" | "closed" };
+export type TabPresence = "active" | "background" | "missing";
+
+export interface UseAiChatResult {
+  endExchange: (options?: EndExchangeOptions) => Promise<void>;
+  patchExchange: (assistantId: string, patch: Partial<UIMessage>) => void;
+  prepareSession: () => Promise<string | null>;
+  prepareSessionForSend: () => Promise<SessionPrepareResult>;
+  tabStatus: (key: string) => TabPresence;
+  beginExchange: (userText: string, replaceId?: string, reference?: AiAction) => string;
+  loadOlderMessages: (tabKey: string) => Promise<boolean>;
+  openSession: (session: ChatSession) => Promise<OpenSessionResult>;
+  setAgent: (agentId: AgentId) => void;
+  closeSession: (sessionId: string) => void;
+  closeTab: (key: string) => void;
+  newTab: () => boolean;
+  selectTab: (key: string) => void;
+  removeMessage: (messageId: string) => Promise<void>;
+  retry: (messageId: string, extras: ChatExtras) => Promise<void>;
+  stop: () => void;
+  send: (input: SendChatInput) => Promise<void>;
+  modelLabel: string | null;
+  streamingTabKey: string | null;
+  streaming: boolean;
+  activeTab: ChatTab;
+  activeKey: string;
+  tabs: ChatTab[];
+}
+
 interface ExchangeTicket {
-  assistantId: string; tabKey: string; agentId: AgentId; userText: string; reference?: AiAction;
+  reference?: AiAction;
+  userText: string;
+  agentId: AgentId;
+  tabKey: string;
+  assistantId: string;
+}
+
+interface CreationToken {
+  tabKey: string;
+  novelId: string;
+  startDeleteSeq: number;
+  valid: boolean;
+  reason: "cancelled" | "closed" | "context-changed";
+}
+
+interface DriveTask {
+  controller: AbortController;
+  tabKey: string;
+  assistantId: string;
+  createToken: CreationToken | null;
+  relay: StreamAccumulator | null;
 }
 
 interface TurnRecord {
-  content: string;
-  reasoning?: string;
-  actions?: AiAction[];
+  error?: string;
+  usage?: AiUsage | null;
+  model?: string;
+  provider?: string;
   status?: ChatMessage["status"];
-  provider?: string; model?: string; usage?: AiUsage | null; error?: string;
+  actions?: AiAction[];
+  reasoning?: string;
+  content: string;
 }
 
-export type OpenSessionResult =
-  | { ok: true }
-  | { ok: false; reason: "max-tabs" | "load-failed" | "context-changed" };
-
-export interface UseAiChatResult {
-  tabs: ChatTab[];
-  activeKey: string;
-  activeTab: ChatTab;
-  streaming: boolean;
-  streamingTabKey: string | null;
+interface ChatSnapshot {
   modelLabel: string | null;
-  send: (input: SendChatInput) => Promise<void>;
-  stop: () => void;
-  retry: (messageId: string, extras: ChatExtras) => Promise<void>;
-  removeMessage: (messageId: string) => Promise<void>;
-  selectTab: (key: string) => void;
-  newTab: () => boolean;
-  closeTab: (key: string) => void;
-  closeSession: (sessionId: string) => void;
-  setAgent: (agentId: AgentId) => void;
-  openSession: (session: ChatSession) => Promise<OpenSessionResult>;
-  loadOlderMessages: (tabKey: string) => Promise<boolean>;
-  beginExchange: (userText: string, replaceId?: string, reference?: AiAction) => string;
-  prepareSession: () => Promise<string | null>;
-  patchExchange: (assistantId: string, patch: Partial<UIMessage>) => void;
-  endExchange: (options?: EndExchangeOptions) => Promise<void>;
+  streamingTabKey: string | null;
+  streaming: boolean;
+  activeKey: string;
+  tabs: ChatTab[];
+  restoredMerges?: [string, string][];
 }
+
+type ChatAction =
+  | { type: "replace"; snapshot: ChatSnapshot }
+  | { type: "patch"; patch: Partial<ChatSnapshot> }
+  | { type: "patch-tabs"; patch: (tabs: ChatTab[]) => ChatTab[]; extra?: Partial<ChatSnapshot> }
+  | { type: "patch-tab"; key: string; patch: (tab: ChatTab) => ChatTab }
+  | { type: "patch-message"; tabKey: string; messageId: string; patch: (message: UIMessage) => UIMessage }
+  | { type: "append"; tabKey: string; rows: UIMessage[] };
 
 /* ------------------------------ 快照与消息构造 ------------------------------ */
 
-interface ChatSnapshot {
-  tabs: ChatTab[];
-  activeKey: string;
-  streaming: boolean;
-  streamingTabKey: string | null;
-  modelLabel: string | null;
-}
-
-function blankTab(agentId: AgentId): ChatTab {
-  return { key: uid("tab"), sessionId: null, title: "", agentId, messages: [], createdAt: new Date().toISOString() };
-}
-
-function blankMessage(role: UIMessage["role"], content = ""): UIMessage {
-  return {
-    id: uid("msg"), role, content, actions: [], status: "complete",
-    provider: "", model: "", usage: null, error: "", createdAt: new Date().toISOString(),
+function makeTab(agentId: AgentId): ChatTab {
+  const stamp = new Date().toISOString();
+  const tab: ChatTab = {
+    key: uid("tab"),
+    createdAt: stamp,
+    agentId,
+    messages: [],
+    title: "",
+    sessionId: null,
   };
+  return tab;
 }
 
-function seedSnapshot(cacheKey: string, defaultAgentId: AgentId): ChatSnapshot {
-  const cached = readSession<{ tabs: ChatTab[]; activeKey: string }>(cacheKey);
+function makeMessage(role: UIMessage["role"], content = ""): UIMessage {
+  const stamp = new Date().toISOString();
+  const row: UIMessage = {
+    id: uid("msg"),
+    createdAt: stamp,
+    role,
+    content,
+    status: "complete",
+    actions: [],
+    error: "",
+    usage: null,
+    model: "",
+    provider: "",
+  };
+  return row;
+}
+
+function mergeCachedTabs(listed: ChatTab[], wantedActiveKey: string): { tabs: ChatTab[]; activeKey: string; merges: [string, string][] } {
+  const groups: { sid: string; tabs: ChatTab[] }[] = [];
+  const bySid = new Map<string, number>();
+  const seenKeys = new Set<string>();
+  for (const tab of listed) {
+    if (seenKeys.has(tab.key)) continue;
+    seenKeys.add(tab.key);
+    const sid = typeof tab.sessionId === "string" ? tab.sessionId.trim() : "";
+    if (!sid) {
+      groups.push({ sid: "", tabs: [tab] });
+      continue;
+    }
+    const existing = bySid.get(sid);
+    if (existing === undefined) {
+      bySid.set(sid, groups.length);
+      groups.push({ sid, tabs: [tab] });
+    } else {
+      groups[existing].tabs.push(tab);
+    }
+  }
+  const merges: [string, string][] = [];
+  const merged = groups.map((group) => {
+    const survivor = group.tabs.find((tab) => tab.key === wantedActiveKey) ?? group.tabs[0];
+    if (group.tabs.length > 1) {
+      for (const tab of group.tabs) {
+        if (tab !== survivor) merges.push([survivor.key, tab.key]);
+      }
+    }
+    const unique: UIMessage[] = [];
+    const byId = new Map<string, number>();
+    for (const tab of group.tabs) {
+      for (const item of tab.messages) {
+        const message = item.status === "streaming" ? { ...item, status: "complete" as const } : item;
+        const at = byId.get(message.id);
+        if (at === undefined) {
+          byId.set(message.id, unique.length);
+          unique.push(message);
+        } else if (!unique[at].content && message.content) {
+          unique[at] = { ...unique[at], ...message };
+        }
+      }
+    }
+    const timestamped = unique.every((message) => typeof message.createdAt === "string" && !Number.isNaN(Date.parse(message.createdAt)));
+    if (timestamped) unique.sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt));
+    const earliest = (tab: ChatTab) => {
+      const stamps = tab.messages.map((message) => Date.parse(message.createdAt)).filter((value) => !Number.isNaN(value));
+      return stamps.length > 0 ? Math.min(...stamps) : Number.POSITIVE_INFINITY;
+    };
+    const cursors = group.tabs.filter((tab) => typeof tab.olderMessagesCursor === "string" && tab.olderMessagesCursor.length > 0);
+    const flagged = cursors.filter((tab) => tab.hasOlderMessages);
+    const cursorSource = (flagged.length > 0 ? flagged : cursors).slice().sort((left, right) => earliest(left) - earliest(right))[0];
+    const mergedTab: ChatTab = {
+      ...survivor,
+      sessionId: group.sid || null,
+      title: survivor.title || group.tabs.find((tab) => tab.title)?.title || "",
+      messages: unique,
+    };
+    if (cursorSource) mergedTab.olderMessagesCursor = cursorSource.olderMessagesCursor;
+    if (group.tabs.some((tab) => tab.hasOlderMessages === true)) mergedTab.hasOlderMessages = true;
+    return mergedTab;
+  });
+  const activeIndex = merged.findIndex((tab) => tab.key === wantedActiveKey);
+  let tabs = merged;
+  if (tabs.length > MAX_SESSION_TABS) {
+    const chosen = new Set<number>();
+    if (activeIndex >= 0) chosen.add(activeIndex);
+    for (let index = 0; index < tabs.length && chosen.size < MAX_SESSION_TABS; index += 1) chosen.add(index);
+    tabs = tabs.filter((_, index) => chosen.has(index));
+  }
+  const activeKey = activeIndex >= 0 && tabs.some((tab) => tab.key === merged[activeIndex].key)
+    ? merged[activeIndex].key
+    : tabs[0]?.key ?? "";
+  return { tabs, activeKey, merges };
+}
+
+function initSnapshot(input: { cacheKey: string; defaultAgentId: AgentId }): ChatSnapshot {
+  const cached = readSession<{ tabs: ChatTab[]; activeKey: string }>(input.cacheKey);
   const listed = Array.isArray(cached?.tabs)
     ? cached.tabs.filter((tab) => Boolean(tab) && typeof tab.key === "string" && Array.isArray(tab.messages))
     : [];
   if (listed.length === 0) {
-    const only = blankTab(defaultAgentId);
-    return { tabs: [only], activeKey: only.key, streaming: false, streamingTabKey: null, modelLabel: null };
+    const single = makeTab(input.defaultAgentId);
+    return { tabs: [single], activeKey: single.key, streaming: false, streamingTabKey: null, modelLabel: null };
   }
-  // 卸载前尚未收尾的流式回复不会再继续：就地收尾，正文保留但不再转圈。
-  const tabs = listed.slice(0, MAX_SESSION_TABS).map((tab) => ({
-    ...tab,
-    messages: tab.messages.map((item) => (item.status === "streaming" ? { ...item, status: "complete" as const } : item)),
-  }));
-  const activeKey = tabs.some((tab) => tab.key === cached?.activeKey) ? cached!.activeKey : tabs[0].key;
-  return { tabs, activeKey, streaming: false, streamingTabKey: null, modelLabel: null };
+  const restored = mergeCachedTabs(listed, typeof cached?.activeKey === "string" ? cached.activeKey : "");
+  if (restored.tabs.length === 0) {
+    const single = makeTab(input.defaultAgentId);
+    return { tabs: [single], activeKey: single.key, streaming: false, streamingTabKey: null, modelLabel: null };
+  }
+  return { tabs: restored.tabs, activeKey: restored.activeKey, streaming: false, streamingTabKey: null, modelLabel: null, restoredMerges: restored.merges };
 }
 
 function frontOf(snapshot: { tabs: ChatTab[]; activeKey: string }): ChatTab {
   return snapshot.tabs.find((tab) => tab.key === snapshot.activeKey) ?? snapshot.tabs[0];
 }
 
-function rewriteTab(tabs: ChatTab[], key: string, fn: (tab: ChatTab) => ChatTab): ChatTab[] {
-  return tabs.map((tab) => (tab.key === key ? fn(tab) : tab));
+function rewriteTab(tabs: ChatTab[], key: string, patch: (tab: ChatTab) => ChatTab): ChatTab[] {
+  return tabs.map((tab) => (tab.key === key ? patch(tab) : tab));
 }
 
-function rewriteMessage(tabs: ChatTab[], tabKey: string, messageId: string, fn: (message: UIMessage) => UIMessage): ChatTab[] {
+function rewriteMessage(tabs: ChatTab[], tabKey: string, messageId: string, patch: (message: UIMessage) => UIMessage): ChatTab[] {
   return rewriteTab(tabs, tabKey, (tab) => ({
     ...tab,
-    messages: tab.messages.map((item) => (item.id === messageId ? fn(item) : item)),
+    messages: tab.messages.map((item) => (item.id === messageId ? patch(item) : item)),
   }));
 }
 
-function pageOf(payload: unknown): { items: UIMessage[]; hasMore: boolean; beforeId: string | null } {
-  const body = payload && typeof payload === "object"
+function appendToTab(tab: ChatTab, rows: UIMessage[]): ChatTab {
+  const speaker = rows.find((item) => item.role === "user");
+  const title = isDefaultChatTitle(tab.title) && speaker ? chatTitleFromMessage(speaker.content) : tab.title;
+  const combined = [...tab.messages, ...rows];
+  if (combined.length <= HISTORY_WINDOW) return { ...tab, title, messages: combined };
+  const kept = combined.slice(-HISTORY_WINDOW);
+  return {
+    ...tab,
+    title,
+    messages: kept,
+    olderMessagesCursor: kept[0]?.id ?? tab.olderMessagesCursor,
+    hasOlderMessages: true,
+  };
+}
+
+function nextActiveKeyAfterDeletion(allTabs: ChatTab[], kept: ChatTab[], removedKey: string): string | null {
+  const removedAt = allTabs.findIndex((entry) => entry.key === removedKey);
+  if (removedAt < 0) return null;
+  const chosen = kept[Math.min(removedAt, kept.length - 1)] ?? kept[kept.length - 1];
+  return chosen ? chosen.key : null;
+}
+
+function chatReducer(state: ChatSnapshot, action: ChatAction): ChatSnapshot {
+  switch (action.type) {
+    case "replace":
+      return action.snapshot;
+    case "patch":
+      return { ...state, ...action.patch };
+    case "patch-tabs":
+      return { ...state, tabs: action.patch(state.tabs), ...(action.extra ?? {}) };
+    case "patch-tab":
+      return { ...state, tabs: rewriteTab(state.tabs, action.key, action.patch) };
+    case "patch-message":
+      return { ...state, tabs: rewriteMessage(state.tabs, action.tabKey, action.messageId, action.patch) };
+    case "append":
+      return { ...state, tabs: rewriteTab(state.tabs, action.tabKey, (tab) => appendToTab(tab, action.rows)) };
+    default:
+      return state;
+  }
+}
+
+function decodePage(payload: unknown): { items: UIMessage[]; hasMore: boolean; beforeId: string | null } {
+  const envelope = payload && typeof payload === "object"
     ? (payload as { items?: unknown; hasMore?: unknown; beforeId?: unknown })
     : null;
-  const raw = Array.isArray(payload) ? payload : Array.isArray(body?.items) ? body.items : [];
-  const items = raw
+  const rows = Array.isArray(payload) ? payload : Array.isArray(envelope?.items) ? envelope.items : [];
+  const items = rows
     .filter((row): row is ChatMessage => Boolean(row) && typeof row === "object" && "role" in (row as object))
     .map(toUiMessage);
   return {
     items,
-    hasMore: body?.hasMore === true,
-    beforeId: typeof body?.beforeId === "string" ? body.beforeId : null,
+    hasMore: envelope?.hasMore === true,
+    beforeId: typeof envelope?.beforeId === "string" ? envelope.beforeId : null,
   };
 }
 
 function messagesEndpoint(sessionId: string, novelId: string, cursor?: string): string {
-  const head = `/api/chat/sessions/${encodeURIComponent(sessionId)}/messages?novelId=${encodeURIComponent(novelId)}&limit=${PAGE_LIMIT}`;
-  return cursor ? `${head}&before=${encodeURIComponent(cursor)}` : head;
+  const base = `/api/chat/sessions/${encodeURIComponent(sessionId)}/messages?limit=${PAGE_LIMIT}&novelId=${encodeURIComponent(novelId)}`;
+  return cursor ? `${base}&before=${encodeURIComponent(cursor)}` : base;
 }
 
-type SnapshotPatch = Partial<ChatSnapshot> | ((prev: ChatSnapshot) => Partial<ChatSnapshot>);
+function yieldToHostTick(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
+/* ------------------------------ 流式交接助手 ------------------------------ */
+
+class StreamAccumulator {
+  text = "";
+  reasoning = "";
+  provider = "";
+  model = "";
+  usage: AiUsage | null = null;
+  actions: AiAction[] = [];
+  failed = false;
+  private frame = 0;
+
+  constructor(
+    private readonly alive: () => boolean,
+    private readonly commit: (extra?: Partial<UIMessage>) => void,
+  ) {}
+
+  private emit(extra?: Partial<UIMessage>) {
+    if (!this.alive()) return;
+    this.commit(extra);
+  }
+
+  schedule() {
+    if (this.frame) return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = 0;
+      this.emit();
+    });
+  }
+
+  flush(extra?: Partial<UIMessage>) {
+    if (this.frame) cancelAnimationFrame(this.frame);
+    this.frame = 0;
+    this.emit(extra);
+  }
+
+  cancel() {
+    if (this.frame) cancelAnimationFrame(this.frame);
+    this.frame = 0;
+  }
+}
 
 /* ------------------------------ Hook ------------------------------ */
 
 export function useAiChat(options: UseAiChatOptions): UseAiChatResult {
-  const { novelId, chapterId, defaultAgentId } = options;
+  const { novelId, chapterId, defaultAgentId, onSessionMerged } = options;
   const cacheKey = `ai:${novelId}:${defaultAgentId}`;
-  const [snapshot, setSnapshot] = React.useState<ChatSnapshot>(() => seedSnapshot(cacheKey, defaultAgentId));
+  const [snapshot, dispatch] = React.useReducer(chatReducer, { cacheKey, defaultAgentId }, initSnapshot);
 
-  const patch = React.useCallback((change: SnapshotPatch) => {
-    setSnapshot((prev) => ({ ...prev, ...(typeof change === "function" ? change(prev) : change) }));
+  const stateRef = React.useRef(snapshot);
+  const commit = React.useCallback((action: ChatAction) => {
+    stateRef.current = chatReducer(stateRef.current, action);
+    dispatch(action);
   }, []);
 
-  const latest = React.useRef(snapshot);
-  latest.current = snapshot;
+  const abortRef = React.useRef<AbortController | null>(null);
+  const busyRef = React.useRef(false);
+  const mountedRef = React.useRef(false);
+  const serverOkRef = React.useRef<boolean | null>(null);
+  const activeTicket = React.useRef<ExchangeTicket | null>(null);
+  const ticketDraft = React.useRef<Map<string, Partial<UIMessage>>>(new Map());
+  const novelIdRef = React.useRef(novelId);
+  const priorNovel = React.useRef(novelId);
+  const userSeqRef = React.useRef(0);
+  const focusGuardRef = React.useRef(0);
+  const pendingOpensRef = React.useRef<Map<number, { sessionId: string; valid: boolean }>>(new Map());
+  const pendingCreatesRef = React.useRef<CreationToken[]>([]);
+  const deleteSeqRef = React.useRef(0);
+  const deletedSessionsRef = React.useRef<Map<string, number>>(new Map());
+  const activeDriveRef = React.useRef<DriveTask | null>(null);
+  const onSessionMergedRef = React.useRef(onSessionMerged);
+  onSessionMergedRef.current = onSessionMerged;
+  novelIdRef.current = novelId;
 
-  const aborter = React.useRef<AbortController | null>(null);
-  const runningRef = React.useRef(false);
-  const aliveRef = React.useRef(false);
-  const serverRef = React.useRef<boolean | null>(null);
-  const ticketRef = React.useRef<ExchangeTicket | null>(null);
-  const ticketPatches = React.useRef<Map<string, Partial<UIMessage>>>(new Map());
-  const novelRef = React.useRef(novelId);
-  const previousNovel = React.useRef(novelId);
-  novelRef.current = novelId;
-
-  const { tabs, activeKey, streaming, streamingTabKey, modelLabel } = snapshot;
+  const { tabs, activeKey, streaming, streamingTabKey, modelLabel, restoredMerges } = snapshot;
   const activeTab = frontOf(snapshot);
 
   React.useEffect(() => {
@@ -187,522 +399,765 @@ export function useAiChat(options: UseAiChatOptions): UseAiChatResult {
   }, [cacheKey, tabs, activeKey]);
 
   React.useEffect(() => {
-    if (previousNovel.current === novelId) return;
-    previousNovel.current = novelId;
-    aborter.current?.abort();
-    aborter.current = null;
-    runningRef.current = false;
-    serverRef.current = null;
-    ticketRef.current = null;
-    ticketPatches.current.clear();
-    const fresh = blankTab(defaultAgentId);
-    setSnapshot({ tabs: [fresh], activeKey: fresh.key, streaming: false, streamingTabKey: null, modelLabel: null });
+    if (!restoredMerges || restoredMerges.length === 0) return;
+    for (const [survivorKey, absorbedKey] of restoredMerges) {
+      onSessionMergedRef.current?.(survivorKey, absorbedKey);
+    }
+  }, [restoredMerges]);
+
+  React.useEffect(() => {
+    if (priorNovel.current === novelId) return;
+    priorNovel.current = novelId;
+    for (const token of pendingCreatesRef.current) {
+      token.valid = false;
+      token.reason = "context-changed";
+    }
+    pendingCreatesRef.current = [];
+    deleteSeqRef.current = 0;
+    deletedSessionsRef.current.clear();
+    activeDriveRef.current = null;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    busyRef.current = false;
+    serverOkRef.current = null;
+    activeTicket.current = null;
+    ticketDraft.current.clear();
+    const fresh = makeTab(defaultAgentId);
+    commit({ type: "replace", snapshot: { tabs: [fresh], activeKey: fresh.key, streaming: false, streamingTabKey: null, modelLabel: null } });
   }, [novelId, defaultAgentId]);
 
   React.useEffect(() => {
-    aliveRef.current = true;
-    return () => {
-      aliveRef.current = false;
-      aborter.current?.abort();
-      aborter.current = null;
-      runningRef.current = false;
-      ticketRef.current = null;
-      ticketPatches.current.clear();
+    mountedRef.current = true;
+    const teardown = () => {
+      mountedRef.current = false;
+      for (const token of pendingCreatesRef.current) {
+        token.valid = false;
+        token.reason = "closed";
+      }
+      pendingCreatesRef.current = [];
+      activeDriveRef.current = null;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      busyRef.current = false;
+      activeTicket.current = null;
+      ticketDraft.current.clear();
     };
+    return teardown;
   }, []);
 
-  /* ---------------- 内部读写助手 ---------------- */
+  const writeMessageRow = React.useCallback((tabKey: string, messageId: string, update: (message: UIMessage) => UIMessage) => {
+    commit({ type: "patch-message", tabKey, messageId, patch: update });
+  }, []);
 
-  const patchMessage = React.useCallback((tabKey: string, messageId: string, fn: (message: UIMessage) => UIMessage) => {
-    patch((prev) => ({ tabs: rewriteMessage(prev.tabs, tabKey, messageId, fn) }));
-  }, [patch]);
+  const appendRows = React.useCallback((tabKey: string, rows: UIMessage[]) => {
+    commit({ type: "append", tabKey, rows });
+  }, []);
 
-  const pushMessages = React.useCallback((tabKey: string, incoming: UIMessage[]) => {
-    patch((prev) => ({
-      tabs: rewriteTab(prev.tabs, tabKey, (tab) => {
-        const speaker = incoming.find((item) => item.role === "user");
-        const title = isDefaultChatTitle(tab.title) && speaker ? chatTitleFromMessage(speaker.content) : tab.title;
-        const combined = [...tab.messages, ...incoming];
-        if (combined.length <= HISTORY_WINDOW) return { ...tab, title, messages: combined };
-        const kept = combined.slice(-HISTORY_WINDOW);
-        return {
-          ...tab,
-          title,
-          messages: kept,
-          olderMessagesCursor: kept[0]?.id ?? tab.olderMessagesCursor,
-          hasOlderMessages: true,
-        };
-      }),
-    }));
-  }, [patch]);
-
-  const lookupByMessage = React.useCallback(
+  const findOwnerTab = React.useCallback(
     (messageId: string): ChatTab | null =>
-      latest.current.tabs.find((tab) => tab.messages.some((item) => item.id === messageId)) ?? null,
+      stateRef.current.tabs.find((tab) => tab.messages.some((item) => item.id === messageId)) ?? null,
     [],
   );
 
-  const ensureSession = React.useCallback(
-    async (tabKey: string, agentId: AgentId, existingId: string | null): Promise<string | null> => {
-      if (existingId) return existingId;
-      if (serverRef.current === false) return null;
-      try {
-        const created = await apiPost<ChatSession>("/api/chat/sessions", {
-          novelId: novelRef.current,
-          chapterId: chapterId ?? null,
-          agentId,
-        });
-        if (!created?.id) return null;
-        serverRef.current = true;
-        const id = created.id;
-        patch((prev) => ({ tabs: prev.tabs.map((tab) => (tab.key === tabKey ? { ...tab, sessionId: id } : tab)) }));
-        return id;
-      } catch {
-        serverRef.current = false;
-        return null;
+  const invalidatePendingOpens = React.useCallback((sessionId: string) => {
+    for (const token of pendingOpensRef.current.values()) {
+      if (token.sessionId === sessionId) token.valid = false;
+    }
+  }, []);
+
+  const invalidateCreatesForTab = React.useCallback((key: string, reason: CreationToken["reason"]) => {
+    for (const token of pendingCreatesRef.current) {
+      if (token.tabKey === key) {
+        token.valid = false;
+        token.reason = reason;
       }
+    }
+  }, []);
+
+  const claimSessionId = React.useCallback(
+    (tabKey: string, sessionId: string, wantedNovel: string): SessionPrepareResult => {
+      if (!mountedRef.current || novelIdRef.current !== wantedNovel) return { ok: false, reason: "context-changed" };
+      const now = stateRef.current;
+      const target = now.tabs.find((tab) => tab.key === tabKey);
+      if (!target) return { ok: false, reason: "closed" };
+      if (target.sessionId === sessionId) return { ok: true, sessionId, tabKey };
+      if (target.sessionId) return { ok: true, sessionId: target.sessionId, tabKey };
+      const bound = now.tabs.find((tab) => tab.sessionId === sessionId && tab.key !== tabKey);
+      if (!bound) {
+        commit({ type: "patch-tab", key: tabKey, patch: (tab) => ({ ...tab, sessionId }) });
+        return { ok: true, sessionId, tabKey };
+      }
+      const targetBusy = now.streamingTabKey === tabKey || activeTicket.current?.tabKey === tabKey;
+      if (target.messages.length === 0 && !targetBusy) {
+        commit({
+          type: "patch-tabs",
+          patch: (list) => list.filter((tab) => tab.key !== tabKey),
+          ...(now.activeKey === tabKey ? { extra: { activeKey: bound.key } } : {}),
+        });
+        onSessionMergedRef.current?.(bound.key, tabKey);
+        return { ok: true, sessionId, tabKey: bound.key };
+      }
+      const boundBusy = now.streamingTabKey === bound.key || activeTicket.current?.tabKey === bound.key;
+      if (boundBusy && !targetBusy) {
+        const boundKnown = new Set(bound.messages.map((message) => message.id));
+        const carriedForBound = target.messages.filter((message) => !boundKnown.has(message.id));
+        const mergedBound: ChatTab = {
+          ...bound,
+          sessionId,
+          messages: [...carriedForBound, ...bound.messages],
+          title: bound.title || target.title,
+          hasOlderMessages: target.hasOlderMessages ?? bound.hasOlderMessages,
+          olderMessagesCursor: target.olderMessagesCursor ?? bound.olderMessagesCursor,
+        };
+        const boundExtra: Partial<ChatSnapshot> = {};
+        if (now.activeKey === target.key) boundExtra.activeKey = bound.key;
+        commit({
+          type: "patch-tabs",
+          patch: (list) => list.map((tab) => (tab.key === bound.key ? mergedBound : tab)).filter((tab) => tab.key !== tabKey),
+          ...(Object.keys(boundExtra).length > 0 ? { extra: boundExtra } : {}),
+        });
+        onSessionMergedRef.current?.(bound.key, tabKey);
+        return { ok: true, sessionId, tabKey: bound.key };
+      }
+      const known = new Set(target.messages.map((message) => message.id));
+      const carried = bound.messages.filter((message) => !known.has(message.id));
+      const merged: ChatTab = {
+        ...target,
+        sessionId,
+        messages: [...carried, ...target.messages],
+        title: target.title || bound.title,
+        hasOlderMessages: target.hasOlderMessages ?? bound.hasOlderMessages,
+        olderMessagesCursor: target.olderMessagesCursor ?? bound.olderMessagesCursor,
+      };
+      const extra: Partial<ChatSnapshot> = {};
+      if (now.activeKey === bound.key) extra.activeKey = tabKey;
+      if (now.streamingTabKey === bound.key) extra.streamingTabKey = tabKey;
+      if (activeTicket.current?.tabKey === bound.key) activeTicket.current = { ...activeTicket.current, tabKey };
+      commit({
+        type: "patch-tabs",
+        patch: (list) => list.map((tab) => (tab.key === tabKey ? merged : tab)).filter((tab) => tab.key !== bound.key),
+        ...(Object.keys(extra).length > 0 ? { extra } : {}),
+      });
+      onSessionMergedRef.current?.(tabKey, bound.key);
+      return { ok: true, sessionId, tabKey };
     },
-    [chapterId, patch],
+    [commit],
   );
 
-  const persistTurn = React.useCallback(
+  const openServerSession = React.useCallback(
+    async (
+      tabKey: string,
+      agentId: AgentId,
+      existingId: string | null,
+      onToken?: (token: CreationToken) => void,
+    ): Promise<SessionPrepareResult> => {
+      if (!mountedRef.current) return { ok: false, reason: "closed" };
+      if (!stateRef.current.tabs.some((tab) => tab.key === tabKey)) return { ok: false, reason: "closed" };
+      const wantedNovel = novelIdRef.current;
+      if (existingId) return { ok: true, sessionId: existingId, tabKey };
+      if (serverOkRef.current === false) return { ok: false, reason: "unavailable" };
+      const token: CreationToken = { tabKey, novelId: wantedNovel, startDeleteSeq: deleteSeqRef.current, valid: true, reason: "cancelled" };
+      pendingCreatesRef.current.push(token);
+      onToken?.(token);
+      try {
+        const created = await apiPost<ChatSession>("/api/chat/sessions", {
+          agentId,
+          chapterId: chapterId ?? null,
+          novelId: wantedNovel,
+        });
+        await yieldToHostTick();
+        pendingCreatesRef.current = pendingCreatesRef.current.filter((item) => item !== token);
+        if (!token.valid) return { ok: false, reason: token.reason };
+        if (!mountedRef.current || novelIdRef.current !== wantedNovel) return { ok: false, reason: "context-changed" };
+        if (!created?.id) return { ok: false, reason: "unavailable" };
+        serverOkRef.current = true;
+        const deletedAt = deletedSessionsRef.current.get(created.id);
+        if (deletedAt !== undefined && deletedAt > token.startDeleteSeq) return { ok: false, reason: "cancelled" };
+        return claimSessionId(tabKey, created.id, wantedNovel);
+      } catch {
+        pendingCreatesRef.current = pendingCreatesRef.current.filter((item) => item !== token);
+        if (!token.valid) return { ok: false, reason: token.reason };
+        if (!mountedRef.current || novelIdRef.current !== wantedNovel) return { ok: false, reason: "context-changed" };
+        if (novelIdRef.current === wantedNovel) serverOkRef.current = false;
+        return { ok: false, reason: "unavailable" };
+      }
+    },
+    [chapterId, claimSessionId],
+  );
+
+  const saveTurnRows = React.useCallback(
     async (sessionId: string, userText: string, reply: TurnRecord, reference?: AiAction): Promise<boolean> => {
-      if (serverRef.current === false) return false;
+      if (serverOkRef.current === false) return false;
       const endpoint = `/api/chat/sessions/${encodeURIComponent(sessionId)}/messages`;
-      const userRow = { novelId: novelRef.current, role: "user", content: userText, actions: reference ? [reference] : [] };
+      const userRow = { actions: reference ? [reference] : [], content: userText, novelId: novelIdRef.current, role: "user" };
       const replyRow = {
-        novelId, role: "assistant", content: reply.content, reasoning: reply.reasoning ?? "", actions: reply.actions ?? [],
-        status: reply.status ?? "complete", provider: reply.provider ?? "", model: reply.model ?? "",
-        usage: reply.usage ?? null, error: reply.error ?? "",
+        actions: reply.actions ?? [],
+        content: reply.content,
+        error: reply.error ?? "",
+        model: reply.model ?? "",
+        novelId: novelIdRef.current,
+        provider: reply.provider ?? "",
+        reasoning: reply.reasoning ?? "",
+        role: "assistant",
+        status: reply.status ?? "complete",
+        usage: reply.usage ?? null,
       };
       try {
         await Promise.all([apiPost(endpoint, userRow), apiPost(endpoint, replyRow)]);
-        serverRef.current = true;
+        serverOkRef.current = true;
         return true;
       } catch {
-        serverRef.current = false;
+        serverOkRef.current = false;
         return false;
       }
     },
     [novelId],
   );
 
-  /* ---------------- SSE 流式驱动 ---------------- */
-
-  const runTurn = React.useCallback(
-    async (args: {
-      tabKey: string;
-      agentId: AgentId;
-      sessionId: string | null;
-      message: string;
-      extras: ChatExtras;
-    }) => {
+  const driveTurn = React.useCallback(
+    async (args: { tabKey: string; agentId: AgentId; sessionId: string | null; message: string; extras: ChatExtras }) => {
       const { tabKey, agentId, message, extras } = args;
-      const reply = blankMessage("assistant");
+      const reply = makeMessage("assistant");
       reply.status = "streaming";
-      pushMessages(tabKey, [reply]);
+      appendRows(tabKey, [reply]);
 
-      runningRef.current = true;
-      patch({ streaming: true, streamingTabKey: tabKey });
+      busyRef.current = true;
+      commit({ type: "patch", patch: { streaming: true, streamingTabKey: tabKey } });
       const controller = new AbortController();
-      aborter.current = controller;
+      abortRef.current = controller;
+      const task: DriveTask = { controller, tabKey, assistantId: reply.id, createToken: null, relay: null };
+      activeDriveRef.current = task;
 
-      const box = { text: "", reasoning: "", provider: "", model: "", usage: null as AiUsage | null, actions: [] as AiAction[] };
-      let broken = false;
-      let raf = 0;
-
-      const emit = (extra?: Partial<UIMessage>) => {
-        if (!aliveRef.current) return;
-        patchMessage(tabKey, reply.id, (item) => ({
-          ...item,
-          content: box.text,
-          reasoning: box.reasoning || undefined,
-          actions: [...box.actions],
-          provider: item.provider || box.provider,
-          model: item.model || box.model,
-          usage: box.usage,
-          ...extra,
-        }));
-      };
-      const queueEmit = () => {
-        if (raf) return;
-        raf = requestAnimationFrame(() => {
-          raf = 0;
-          emit();
-        });
-      };
-      const flushEmit = (extra?: Partial<UIMessage>) => {
-        if (raf) cancelAnimationFrame(raf);
-        raf = 0;
-        emit(extra);
-      };
+      let relay: StreamAccumulator;
+      relay = new StreamAccumulator(
+        () => mountedRef.current && abortRef.current === controller,
+        (extra) => {
+          writeMessageRow(tabKey, reply.id, (item) => ({
+            ...item,
+            content: relay.text,
+            reasoning: relay.reasoning || undefined,
+            actions: [...relay.actions],
+            provider: item.provider || relay.provider,
+            model: item.model || relay.model,
+            usage: relay.usage,
+            ...extra,
+          }));
+        },
+      );
+      task.relay = relay;
 
       const onStreamEvent = (event: AiStreamEvent) => {
-        if (!aliveRef.current || controller.signal.aborted) return;
+        if (!mountedRef.current || controller.signal.aborted || abortRef.current !== controller) return;
         switch (event.type) {
           case "meta":
-            box.provider = event.provider;
-            box.model = event.model;
-            patch({ modelLabel: `${event.provider} / ${event.model}` });
-            emit();
+            relay.provider = event.provider;
+            relay.model = event.model;
+            commit({ type: "patch", patch: { modelLabel: `${event.provider} / ${event.model}` } });
+            relay.flush();
             return;
           case "delta":
-            box.text += event.text;
-            queueEmit();
+            relay.text += event.text;
+            relay.schedule();
             return;
           case "reasoning":
-            box.reasoning += event.text;
-            queueEmit();
+            relay.reasoning += event.text;
+            relay.schedule();
             return;
           case "action":
-            box.actions.push(event.action);
-            flushEmit();
+            relay.actions.push(event.action);
+            relay.flush();
             return;
           case "done":
-            box.usage = event.usage ?? null;
-            flushEmit();
+            relay.usage = event.usage ?? null;
+            relay.flush();
             return;
           case "error": {
-            broken = true;
+            relay.failed = true;
             const info = humanizeAiError(event.message, { code: event.code });
-            flushEmit({ status: "error", error: event.message, errorTitle: info.title, errorHint: info.hint, errorAction: info.action });
+            relay.flush({ status: "error", error: event.message, errorTitle: info.title, errorHint: info.hint, errorAction: info.action });
           }
         }
       };
 
-      const sessionId = await ensureSession(tabKey, agentId, args.sessionId);
-
       try {
+        const outcome = await openServerSession(tabKey, agentId, args.sessionId, (token) => {
+          task.createToken = token;
+        });
+        if (abortRef.current !== controller) return;
+        if (!outcome.ok) {
+          if (outcome.reason !== "unavailable") {
+            busyRef.current = false;
+            abortRef.current = null;
+            if (activeDriveRef.current === task) activeDriveRef.current = null;
+            if (mountedRef.current) {
+              writeMessageRow(tabKey, reply.id, (item) => (item.status === "streaming" ? { ...item, status: "aborted" } : item));
+              commit({ type: "patch", patch: { streaming: false, streamingTabKey: null } });
+            }
+            return;
+          }
+        }
+        if (controller.signal.aborted || !stateRef.current.tabs.some((tab) => tab.key === tabKey)) return;
+        const sessionId = outcome.ok ? outcome.sessionId : null;
+        const pickedSelection = extras.selection?.trim() ? extras.selection : undefined;
         const request: AiChatRequest = {
-          novelId, chapterId: chapterId ?? null, sessionId: sessionId ?? null, agentId, message,
-          mode: modeToRequestMode(extras.mode), context: extras.context,
-          selection: extras.selection?.trim() ? extras.selection : undefined, presetId: extras.presetId ?? null,
           mentions: extras.mentions.length > 0 ? toRequestMentions(extras.mentions) : undefined,
+          presetId: extras.presetId ?? null,
+          selection: pickedSelection,
+          context: extras.context,
+          mode: modeToRequestMode(extras.mode),
+          message,
+          agentId,
+          sessionId: sessionId ?? null,
+          chapterId: chapterId ?? null,
+          novelId,
         };
-        await streamAiChat(request, { onEvent: onStreamEvent, signal: controller.signal });
-        if (!broken) flushEmit({ status: controller.signal.aborted ? "aborted" : "complete" });
+        await streamAiChat(request, { signal: controller.signal, onEvent: onStreamEvent });
+        if (!relay.failed) relay.flush({ status: controller.signal.aborted ? "aborted" : "complete" });
       } catch (error) {
         if (isAbortError(error)) {
-          flushEmit({ status: "aborted" });
+          relay.flush({ status: "aborted" });
         } else {
           const info = humanizeAiError(error, { status: error instanceof ApiError ? error.status : undefined });
           const reason = error instanceof Error ? error.message : String(error);
-          flushEmit({ status: "error", error: reason, errorTitle: info.title, errorHint: info.hint, errorAction: info.action });
+          relay.flush({ status: "error", error: reason, errorTitle: info.title, errorHint: info.hint, errorAction: info.action });
         }
       } finally {
-        if (raf) cancelAnimationFrame(raf);
-        if (aborter.current === controller) {
-          runningRef.current = false;
-          aborter.current = null;
-          if (aliveRef.current) patch({ streaming: false, streamingTabKey: null });
+        relay.cancel();
+        if (abortRef.current === controller) {
+          busyRef.current = false;
+          abortRef.current = null;
+          if (activeDriveRef.current === task) activeDriveRef.current = null;
+          if (mountedRef.current) commit({ type: "patch", patch: { streaming: false, streamingTabKey: null } });
         }
       }
     },
-    [novelId, chapterId, patch, patchMessage, pushMessages, ensureSession],
+    [novelId, chapterId, writeMessageRow, appendRows, openServerSession],
   );
-
-  /* ---------------- 外部接流（先于发送定义，供方法表使用） ---------------- */
 
   const beginExchange = React.useCallback(
     (userText: string, replaceId?: string, reference?: AiAction): string => {
-      const current = latest.current;
+      const current = stateRef.current;
       const tab = frontOf(current);
       const tabKey = tab?.key ?? current.activeKey;
-      const reply = blankMessage("assistant");
+      const reply = makeMessage("assistant");
       reply.status = "streaming";
       if (replaceId) {
         reply.id = replaceId;
-        const id = replaceId;
-        patch((prev) => ({
-          tabs: prev.tabs.map((item) =>
-            item.key === tabKey ? { ...item, messages: item.messages.map((msg) => (msg.id === id ? reply : msg)) } : item,
-          ),
-        }));
+        const pinnedId = replaceId;
+        commit({
+          type: "patch-tab",
+          key: tabKey,
+          patch: (item) => ({
+            ...item,
+            messages: item.messages.map((msg) => (msg.id === pinnedId ? reply : msg)),
+          }),
+        });
       } else {
-        const promptRow = blankMessage("user", userText);
+        const promptRow = makeMessage("user", userText);
         promptRow.actions = reference ? [reference] : [];
-        pushMessages(tabKey, [promptRow, reply]);
+        appendRows(tabKey, [promptRow, reply]);
       }
-      ticketRef.current = { assistantId: reply.id, tabKey, agentId: tab?.agentId ?? defaultAgentId, userText, reference };
-      ticketPatches.current.clear();
-      runningRef.current = true;
-      patch({ streaming: true, streamingTabKey: tabKey });
+      activeTicket.current = { assistantId: reply.id, tabKey, agentId: tab?.agentId ?? defaultAgentId, userText, reference };
+      ticketDraft.current.clear();
+      busyRef.current = true;
+      commit({ type: "patch", patch: { streaming: true, streamingTabKey: tabKey } });
       return reply.id;
     },
-    [defaultAgentId, patch, pushMessages],
+    [defaultAgentId, appendRows],
   );
 
   const patchExchange = React.useCallback(
     (assistantId: string, update: Partial<UIMessage>) => {
-      const ticket = ticketRef.current;
-      const owner = lookupByMessage(assistantId);
+      const ticket = activeTicket.current;
+      const owner = findOwnerTab(assistantId);
       const tabKey = owner?.key ?? (ticket?.assistantId === assistantId ? ticket.tabKey : null);
       if (!tabKey) return;
       if (ticket?.assistantId === assistantId) {
-        const merged = { ...(ticketPatches.current.get(assistantId) ?? {}), ...update };
-        ticketPatches.current.set(assistantId, merged);
+        const previousPatch = ticketDraft.current.get(assistantId) ?? {};
+        ticketDraft.current.set(assistantId, { ...previousPatch, ...update });
       }
-      patchMessage(tabKey, assistantId, (item) => ({ ...item, ...update }));
+      writeMessageRow(tabKey, assistantId, (item) => ({ ...item, ...update }));
     },
-    [lookupByMessage, patchMessage],
+    [findOwnerTab, writeMessageRow],
   );
 
-  const finishExchange = React.useCallback(
-    async (options?: EndExchangeOptions): Promise<void> => {
-      const ticket = ticketRef.current;
-      const tail = ticket ? { ...(ticketPatches.current.get(ticket.assistantId) ?? {}) } : null;
-      ticketRef.current = null;
-      ticketPatches.current.clear();
-      runningRef.current = false;
-      aborter.current = null;
-      patch({ streaming: false, streamingTabKey: null });
-
+  const closeExchange = React.useCallback(
+    async (endOptions?: EndExchangeOptions): Promise<void> => {
+      const ticket = activeTicket.current;
       if (!ticket) return;
-      const owner = lookupByMessage(ticket.assistantId);
+      const tail = { ...(ticketDraft.current.get(ticket.assistantId) ?? {}) };
+      activeTicket.current = null;
+      ticketDraft.current.clear();
+      busyRef.current = false;
+      abortRef.current = null;
+      commit({ type: "patch", patch: { streaming: false, streamingTabKey: null } });
+      const owner = findOwnerTab(ticket.assistantId);
       if (owner) {
-        patchMessage(owner.key, ticket.assistantId, (item) =>
+        writeMessageRow(owner.key, ticket.assistantId, (item) =>
           item.status === "streaming" ? { ...item, status: "complete" } : item,
         );
       }
-      if (options?.persist !== true || !tail) return;
+      if (endOptions?.persist !== true || !tail) return;
       const content = tail.content ?? "";
       if (!content.trim()) return;
-      const tab = latest.current.tabs.find((item) => item.key === ticket.tabKey);
+      const tab = stateRef.current.tabs.find((item) => item.key === ticket.tabKey);
       if (!tab) return;
       const terminal = tail.status === "error" || tail.status === "aborted" ? tail.status : "complete";
       let sessionId = tab.sessionId;
       if (!sessionId) {
-        sessionId = await ensureSession(tab.key, ticket.agentId, null);
+        const outcome = await openServerSession(tab.key, ticket.agentId, null);
+        if (outcome.ok) sessionId = outcome.sessionId;
       }
       if (!sessionId) return;
-      await persistTurn(sessionId, ticket.userText, {
-        content, reasoning: tail.reasoning, actions: tail.actions, status: terminal,
-        provider: tail.provider, model: tail.model, usage: tail.usage ?? null, error: tail.error ?? "",
+      await saveTurnRows(sessionId, ticket.userText, {
+        content,
+        reasoning: tail.reasoning,
+        actions: tail.actions,
+        status: terminal,
+        provider: tail.provider,
+        model: tail.model,
+        usage: tail.usage ?? null,
+        error: tail.error ?? "",
       }, ticket.reference);
     },
-    [lookupByMessage, patch, patchMessage, ensureSession, persistTurn],
+    [findOwnerTab, writeMessageRow, openServerSession, saveTurnRows],
   );
-
-  /* ---------------- 发送 / 重试 / 停止 ---------------- */
 
   const send = React.useCallback(
     async (input: SendChatInput) => {
       const text = input.text.trim();
-      if (!text || runningRef.current) return;
-      const current = frontOf(latest.current);
+      if (!text || busyRef.current) return;
+      const current = frontOf(stateRef.current);
       if (!current) return;
-      pushMessages(current.key, [blankMessage("user", text)]);
+      appendRows(current.key, [makeMessage("user", text)]);
       const extras: ChatExtras = {
-        mentions: input.mentions, mode: input.mode, context: input.context, selection: input.selection, presetId: input.presetId,
+        presetId: input.presetId,
+        selection: input.selection,
+        context: input.context,
+        mode: input.mode,
+        mentions: input.mentions,
       };
-      await runTurn({
-        tabKey: current.key, agentId: current.agentId, sessionId: current.sessionId,
-        message: composeChatMessage(text, input.mode), extras,
+      await driveTurn({
+        tabKey: current.key,
+        agentId: current.agentId,
+        sessionId: current.sessionId,
+        message: composeChatMessage(text, input.mode),
+        extras,
       });
     },
-    [pushMessages, runTurn],
+    [appendRows, driveTurn],
   );
 
   const retry = React.useCallback(
     async (messageId: string, extras: ChatExtras) => {
-      if (runningRef.current) return;
-      const current = frontOf(latest.current);
+      if (busyRef.current) return;
+      const current = frontOf(stateRef.current);
       if (!current) return;
       const at = current.messages.findIndex((item) => item.id === messageId);
       if (at < 0) return;
-      let ask = "";
-      for (let i = at - 1; i >= 0; i -= 1) {
-        if (current.messages[i].role === "user") {
-          ask = current.messages[i].content;
-          break;
-        }
-      }
+      const previousPrompt = current.messages.slice(0, at).reverse().find((item) => item.role === "user");
+      const ask = previousPrompt?.content ?? "";
       if (!ask) return;
-      patch((prev) => ({
-        tabs: prev.tabs.map((tab) => (tab.key === current.key ? { ...tab, messages: tab.messages.slice(0, at) } : tab)),
-      }));
-      await runTurn({
-        tabKey: current.key, agentId: current.agentId, sessionId: current.sessionId,
-        message: composeChatMessage(ask, extras.mode), extras,
+      commit({
+        type: "patch-tabs",
+        patch: (list) => list.map((tab) => (tab.key === current.key ? { ...tab, messages: tab.messages.slice(0, at) } : tab)),
+      });
+      await driveTurn({
+        tabKey: current.key,
+        agentId: current.agentId,
+        sessionId: current.sessionId,
+        message: composeChatMessage(ask, extras.mode),
+        extras,
       });
     },
-    [patch, runTurn],
+    [driveTurn],
   );
 
   const stop = React.useCallback(() => {
-    aborter.current?.abort();
+    const controller = abortRef.current;
+    if (!controller) return;
+    const task = activeDriveRef.current;
+    if (!task || task.controller !== controller) {
+      controller.abort();
+      return;
+    }
+    if (task.createToken) {
+      task.createToken.valid = false;
+      task.createToken.reason = "cancelled";
+    }
+    if (mountedRef.current && abortRef.current === controller) {
+      task.relay?.flush({ status: "aborted" });
+    } else {
+      task.relay?.cancel();
+    }
+    controller.abort();
+    abortRef.current = null;
+    busyRef.current = false;
+    if (activeDriveRef.current === task) activeDriveRef.current = null;
+    if (mountedRef.current) commit({ type: "patch", patch: { streaming: false, streamingTabKey: null } });
   }, []);
 
-  const removeMessage = React.useCallback(
-    async (messageId: string) => {
-      const current = latest.current;
-      const tab = current.tabs.find((item) => item.key === current.activeKey);
-      const found = tab?.messages.find((item) => item.id === messageId);
-      if (!tab || !found) return;
-      if (tab.sessionId) {
-        const who = encodeURIComponent(novelRef.current);
-        await apiDelete(`/api/chat/sessions/${encodeURIComponent(tab.sessionId)}/messages/${encodeURIComponent(messageId)}?novelId=${who}`);
-      }
-      patch((prev) => ({
-        tabs: prev.tabs.map((item) =>
-          item.key === tab.key ? { ...item, messages: item.messages.filter((row) => row.id !== messageId) } : item,
-        ),
-      }));
-    },
-    [patch],
-  );
-
-  /* ---------------- 标签与会话管理 ---------------- */
+  const removeMessage = React.useCallback(async (targetId: string) => {
+    const now = stateRef.current;
+    const owner = now.tabs.find((entry) => entry.key === now.activeKey);
+    if (!owner || !owner.messages.some((row) => row.id === targetId)) return;
+    const sid = owner.sessionId;
+    if (sid) {
+      const query = encodeURIComponent(novelIdRef.current);
+      const endpoint = `/api/chat/sessions/${encodeURIComponent(sid)}/messages/${encodeURIComponent(targetId)}?novelId=${query}`;
+      await apiDelete(endpoint);
+    }
+    commit({
+      type: "patch-tab",
+      key: owner.key,
+      patch: (entry) => ({ ...entry, messages: entry.messages.filter((row) => row.id !== targetId) }),
+    });
+  }, []);
 
   const selectTab = React.useCallback((key: string) => {
-    patch({ activeKey: key });
-  }, [patch]);
+    if (!stateRef.current.tabs.some((tab) => tab.key === key)) return;
+    focusGuardRef.current = ++userSeqRef.current;
+    commit({ type: "patch", patch: { activeKey: key } });
+  }, [commit]);
 
   const addTab = React.useCallback((): boolean => {
-    const current = latest.current;
+    const current = stateRef.current;
     if (current.tabs.length >= MAX_SESSION_TABS) return false;
     const anchor = frontOf(current);
-    const spawned = blankTab(anchor?.agentId ?? defaultAgentId);
-    patch((prev) => ({ tabs: [...prev.tabs, spawned], activeKey: spawned.key }));
+    const spawned = makeTab(anchor?.agentId ?? defaultAgentId);
+    focusGuardRef.current = ++userSeqRef.current;
+    commit({
+      type: "patch-tabs",
+      patch: (list) => [...list, spawned],
+      extra: { activeKey: spawned.key },
+    });
     return true;
-  }, [defaultAgentId, patch]);
+  }, [defaultAgentId]);
 
   const closeTab = React.useCallback(
     (key: string) => {
-      const current = latest.current;
-      if (!current.tabs.some((tab) => tab.key === key)) return;
-      if (runningRef.current && current.streamingTabKey === key) aborter.current?.abort();
-      const remaining = current.tabs.filter((tab) => tab.key !== key);
-      if (remaining.length === 0) {
-        const replacement = blankTab(defaultAgentId);
-        patch({ tabs: [replacement], activeKey: replacement.key });
+      const now = stateRef.current;
+      const target = now.tabs.find((entry) => entry.key === key);
+      if (!target) return;
+      focusGuardRef.current = ++userSeqRef.current;
+      if (target.sessionId) invalidatePendingOpens(target.sessionId);
+      invalidateCreatesForTab(key, "closed");
+      if (activeDriveRef.current?.tabKey === key) activeDriveRef.current = null;
+      const ticket = activeTicket.current;
+      const streamingHere = now.streamingTabKey === key || ticket?.tabKey === key;
+      if (streamingHere) {
+        abortRef.current?.abort();
+        abortRef.current = null;
+        busyRef.current = false;
+        if (ticket?.tabKey === key) activeTicket.current = null;
+        ticketDraft.current.clear();
+      }
+      const streamPatch: Partial<ChatSnapshot> = streamingHere ? { streaming: false, streamingTabKey: null } : {};
+      const kept = now.tabs.filter((entry) => entry.key !== key);
+      if (kept.length === 0) {
+        const fresh = makeTab(defaultAgentId);
+        commit({ type: "patch", patch: { tabs: [fresh], activeKey: fresh.key, ...streamPatch } });
         return;
       }
-      if (current.activeKey === key) {
-        const index = current.tabs.findIndex((tab) => tab.key === key);
-        const next = remaining[Math.min(index, remaining.length - 1)] ?? remaining[remaining.length - 1];
-        patch({ tabs: remaining, activeKey: next.key });
-        return;
-      }
-      patch({ tabs: remaining });
+      const nextKey = now.activeKey === key ? nextActiveKeyAfterDeletion(now.tabs, kept, key) : null;
+      commit({ type: "patch", patch: nextKey ? { tabs: kept, activeKey: nextKey, ...streamPatch } : { tabs: kept, ...streamPatch } });
     },
-    [defaultAgentId, patch],
+    [defaultAgentId, invalidatePendingOpens, invalidateCreatesForTab],
   );
 
   const closeSession = React.useCallback(
     (sessionId: string) => {
-      const current = latest.current;
-      const dropping = current.tabs.filter((tab) => tab.sessionId === sessionId);
-      if (dropping.length === 0) return;
-      if (current.streamingTabKey && dropping.some((tab) => tab.key === current.streamingTabKey)) aborter.current?.abort();
-      const remaining = current.tabs.filter((tab) => tab.sessionId !== sessionId);
-      if (remaining.length === 0) {
-        const replacement = blankTab(defaultAgentId);
-        patch({ tabs: [replacement], activeKey: replacement.key });
+      focusGuardRef.current = ++userSeqRef.current;
+      if (sessionId) {
+        deleteSeqRef.current += 1;
+        deletedSessionsRef.current.set(sessionId, deleteSeqRef.current);
+      }
+      invalidatePendingOpens(sessionId);
+      const now = stateRef.current;
+      const dropped = now.tabs.filter((entry) => entry.sessionId === sessionId);
+      for (const entry of dropped) invalidateCreatesForTab(entry.key, "closed");
+      if (dropped.length === 0) return;
+      const droppedKeys = new Set(dropped.map((entry) => entry.key));
+      if (activeDriveRef.current && droppedKeys.has(activeDriveRef.current.tabKey)) activeDriveRef.current = null;
+      const ticket = activeTicket.current;
+      const streamingHere =
+        Boolean(now.streamingTabKey && droppedKeys.has(now.streamingTabKey))
+        || Boolean(ticket && droppedKeys.has(ticket.tabKey));
+      if (streamingHere) {
+        abortRef.current?.abort();
+        abortRef.current = null;
+        busyRef.current = false;
+        if (ticket && droppedKeys.has(ticket.tabKey)) activeTicket.current = null;
+        ticketDraft.current.clear();
+      }
+      const streamPatch: Partial<ChatSnapshot> = streamingHere ? { streaming: false, streamingTabKey: null } : {};
+      const kept = now.tabs.filter((entry) => entry.sessionId !== sessionId);
+      if (kept.length === 0) {
+        const fresh = makeTab(defaultAgentId);
+        commit({ type: "patch", patch: { tabs: [fresh], activeKey: fresh.key, ...streamPatch } });
         return;
       }
-      if (dropping.some((tab) => tab.key === current.activeKey)) {
-        const index = current.tabs.findIndex((tab) => tab.key === current.activeKey);
-        patch({ tabs: remaining, activeKey: remaining[Math.min(index, remaining.length - 1)]?.key ?? remaining[0].key });
+      const removedActive = dropped.some((entry) => entry.key === now.activeKey);
+      if (removedActive) {
+        const at = now.tabs.findIndex((entry) => entry.key === now.activeKey);
+        const nextKey = kept[Math.min(at, kept.length - 1)]?.key ?? kept[0].key;
+        commit({ type: "patch", patch: { tabs: kept, activeKey: nextKey, ...streamPatch } });
         return;
       }
-      patch({ tabs: remaining });
+      commit({ type: "patch", patch: { tabs: kept, ...streamPatch } });
     },
-    [defaultAgentId, patch],
+    [defaultAgentId, invalidatePendingOpens, invalidateCreatesForTab],
   );
 
-  const setAgent = React.useCallback(
-    (agentId: AgentId) => {
-      const key = latest.current.activeKey;
-      patch((prev) => ({ tabs: prev.tabs.map((tab) => (tab.key === key ? { ...tab, agentId } : tab)) }));
-    },
-    [patch],
-  );
+  const setAgent = React.useCallback((agentId: AgentId) => {
+    const key = stateRef.current.activeKey;
+    commit({ type: "patch-tab", key, patch: (tab) => ({ ...tab, agentId }) });
+  }, []);
 
   const openSession = React.useCallback(
     async (session: ChatSession): Promise<OpenSessionResult> => {
-      const current = latest.current;
+      const opSeq = ++userSeqRef.current;
+      const wantedNovel = novelIdRef.current;
+      if (session.novelId !== wantedNovel) return { ok: false, reason: "context-changed" };
+      const current = stateRef.current;
       const hit = current.tabs.find((tab) => tab.sessionId === session.id);
       if (hit) {
-        patch({ activeKey: hit.key });
+        focusGuardRef.current = opSeq;
+        commit({ type: "patch", patch: { activeKey: hit.key } });
         return { ok: true };
       }
       if (current.tabs.length >= MAX_SESSION_TABS) return { ok: false, reason: "max-tabs" };
-      const wantedNovel = novelRef.current;
-      if (session.novelId !== wantedNovel) return { ok: false, reason: "context-changed" };
 
-      let page: ReturnType<typeof pageOf>;
+      const token = { sessionId: session.id, valid: true };
+      pendingOpensRef.current.set(opSeq, token);
+      let page: ReturnType<typeof decodePage>;
       try {
-        page = pageOf(await apiGet<unknown>(messagesEndpoint(session.id, wantedNovel)));
+        page = decodePage(await apiGet<unknown>(messagesEndpoint(session.id, wantedNovel)));
       } catch {
-        if (novelRef.current !== wantedNovel) return { ok: false, reason: "context-changed" };
+        pendingOpensRef.current.delete(opSeq);
+        await yieldToHostTick();
+        if (!token.valid) return { ok: false, reason: "cancelled" };
+        if (!mountedRef.current || novelIdRef.current !== wantedNovel) return { ok: false, reason: "context-changed" };
         return { ok: false, reason: "load-failed" };
       }
-      if (!aliveRef.current || novelRef.current !== wantedNovel) return { ok: false, reason: "context-changed" };
+      await yieldToHostTick();
+      if (!token.valid) {
+        pendingOpensRef.current.delete(opSeq);
+        return { ok: false, reason: "cancelled" };
+      }
+      pendingOpensRef.current.delete(opSeq);
+      if (!mountedRef.current || novelIdRef.current !== wantedNovel) return { ok: false, reason: "context-changed" };
 
-      const fresh = latest.current;
+      // 最后一次校验与提交必须在同一同步临界区完成：以 stateRef 为唯一权威，
+      // 不使用请求发出前或上一次渲染的快照，避免并发响应越过容量/重复检查。
+      const fresh = stateRef.current;
       const duplicated = fresh.tabs.find((tab) => tab.sessionId === session.id);
       if (duplicated) {
-        patch({ activeKey: duplicated.key });
+        if (opSeq > focusGuardRef.current) {
+          focusGuardRef.current = opSeq;
+          commit({ type: "patch", patch: { activeKey: duplicated.key } });
+        }
         return { ok: true };
       }
       if (fresh.tabs.length >= MAX_SESSION_TABS) return { ok: false, reason: "max-tabs" };
       const tab: ChatTab = {
-        key: uid("tab"), sessionId: session.id, title: session.title?.trim() || "", agentId: session.agentId,
-        messages: page.items, olderMessagesCursor: page.beforeId, hasOlderMessages: page.hasMore, createdAt: session.createdAt,
+        createdAt: session.createdAt,
+        hasOlderMessages: page.hasMore,
+        olderMessagesCursor: page.beforeId,
+        messages: page.items,
+        agentId: session.agentId,
+        title: session.title?.trim() || "",
+        sessionId: session.id,
+        key: uid("tab"),
       };
-      patch((prev) => ({ tabs: [...prev.tabs, tab], activeKey: tab.key }));
+      const activate = opSeq > focusGuardRef.current;
+      if (activate) focusGuardRef.current = opSeq;
+      commit({
+        type: "patch-tabs",
+        patch: (list) => [...list, tab],
+        ...(activate ? { extra: { activeKey: tab.key } } : {}),
+      });
       return { ok: true };
     },
-    [patch],
+    [commit],
   );
 
   const loadOlderMessages = React.useCallback(
-    async (tabKey: string): Promise<boolean> => {
-      const tab = latest.current.tabs.find((item) => item.key === tabKey);
-      if (!tab?.sessionId || !tab.hasOlderMessages || !tab.olderMessagesCursor || tab.loadingOlderMessages) return false;
-      const wantedNovel = novelRef.current;
-      const sessionId = tab.sessionId;
-      const cursor = tab.olderMessagesCursor;
-      patch((prev) => ({
-        tabs: prev.tabs.map((item) => (item.key === tabKey ? { ...item, loadingOlderMessages: true } : item)),
-      }));
+    async (targetKey: string): Promise<boolean> => {
+      const record = stateRef.current.tabs.find((entry) => entry.key === targetKey);
+      const sid = record?.sessionId;
+      const cursor = record?.olderMessagesCursor;
+      if (!record || !sid || !cursor || !record.hasOlderMessages || record.loadingOlderMessages) return false;
+      const expectedNovel = novelIdRef.current;
+      commit({ type: "patch-tab", key: targetKey, patch: (entry) => ({ ...entry, loadingOlderMessages: true }) });
       try {
-        const page = pageOf(await apiGet<unknown>(messagesEndpoint(sessionId, wantedNovel, cursor)));
-        if (novelRef.current !== wantedNovel) return false;
-        patch((prev) => ({
-          tabs: prev.tabs.map((item) => {
-            if (item.key !== tabKey || item.sessionId !== sessionId) return item;
-            const known = new Set(item.messages.map((message) => message.id));
+        const page = decodePage(await apiGet<unknown>(messagesEndpoint(sid, expectedNovel, cursor)));
+        if (novelIdRef.current !== expectedNovel) return false;
+        commit({
+          type: "patch-tab",
+          key: targetKey,
+          patch: (entry) => {
+            if (entry.sessionId !== sid) return entry;
+            const seen = new Set(entry.messages.map((row) => row.id));
+            const inserted = page.items.filter((row) => !seen.has(row.id));
             return {
-              ...item,
-              messages: [...page.items.filter((message) => !known.has(message.id)), ...item.messages],
+              ...entry,
+              messages: [...inserted, ...entry.messages],
               olderMessagesCursor: page.beforeId,
               hasOlderMessages: page.hasMore,
               loadingOlderMessages: false,
             };
-          }),
-        }));
+          },
+        });
         return true;
       } catch (error) {
-        patch((prev) => ({
-          tabs: prev.tabs.map((item) => (item.key === tabKey ? { ...item, loadingOlderMessages: false } : item)),
-        }));
+        commit({ type: "patch-tab", key: targetKey, patch: (entry) => ({ ...entry, loadingOlderMessages: false }) });
         throw error;
       }
     },
-    [patch],
+    [],
   );
 
-  const prepareSession = React.useCallback(async () => {
-    const current = latest.current;
+  const prepareSessionForSend = React.useCallback(async (): Promise<SessionPrepareResult> => {
+    const current = stateRef.current;
     const tab = current.tabs.find((item) => item.key === current.activeKey);
-    return tab ? ensureSession(tab.key, tab.agentId, tab.sessionId) : null;
-  }, [ensureSession]);
+    return tab ? openServerSession(tab.key, tab.agentId, tab.sessionId) : { ok: false, reason: "closed" };
+  }, [openServerSession]);
+
+  const prepareSession = React.useCallback(async () => {
+    const result = await prepareSessionForSend();
+    return result.ok ? result.sessionId : null;
+  }, [prepareSessionForSend]);
+
+  const tabStatus = React.useCallback((key: string): TabPresence => {
+    const current = stateRef.current;
+    if (!current.tabs.some((tab) => tab.key === key)) return "missing";
+    return current.activeKey === key ? "active" : "background";
+  }, []);
 
   return {
-    prepareSession, tabs, activeKey, activeTab, streaming, streamingTabKey, modelLabel,
-    send, stop, retry, removeMessage, selectTab, newTab: addTab, closeTab, closeSession,
-    setAgent, openSession, loadOlderMessages, beginExchange, patchExchange, endExchange: finishExchange,
+    prepareSession,
+    prepareSessionForSend,
+    tabStatus,
+    tabs,
+    activeKey,
+    activeTab,
+    streaming,
+    streamingTabKey,
+    modelLabel,
+    send,
+    stop,
+    retry,
+    removeMessage,
+    selectTab,
+    newTab: addTab,
+    closeTab,
+    closeSession,
+    setAgent,
+    openSession,
+    loadOlderMessages,
+    beginExchange,
+    patchExchange,
+    endExchange: closeExchange,
   };
 }

@@ -6,7 +6,19 @@ directories:
 files:
   - dist/desktop/**/*
   - dist/standalone/**/*
+  - dist/desktop/THIRD_PARTY_NOTICES.txt
+  - dist/standalone/THIRD_PARTY_NOTICES.txt
+  - LICENSE
+  - THIRD_PARTY_NOTICES.md
   - package.json
+# asar 会把 files 里的文件打进 app.asar；再把许可与第三方通知以明文释放到安装根目录，用户可直接查看。
+extraFiles:
+  - from: LICENSE
+    to: LICENSE.txt
+  - from: THIRD_PARTY_NOTICES.md
+    to: THIRD_PARTY_NOTICES.md
+  - from: dist/desktop/THIRD_PARTY_NOTICES.txt
+    to: THIRD_PARTY_NOTICES.txt
 asar: true
 # 源码 package.json 没有 main 入口；只在桌面包内覆盖为桌面主进程。
 extraMetadata:

@@ -84,7 +84,7 @@ function harnessEffort(level: ThinkingLevel | undefined): string | undefined {
 async function* streamHarness(request: CompletionRequest): AsyncGenerator<ProviderChunk> {
   assertProviderTransport(request.provider);
   const bridge = getHarnessBridge();
-  if (!bridge) throw new ProviderError("DeepSeek Harness 的模型服务还没有就绪", 503);
+  if (!bridge) throw new ProviderError("宿主托管的模型服务还没有就绪", 503);
   const tools = request.tools?.map((tool) => ({
     name: tool.name,
     description: tool.description,

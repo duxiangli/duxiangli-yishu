@@ -1,14 +1,81 @@
-.bar { container-type: inline-size; flex-shrink: 0; height: calc(36px + max(10px, var(--yf-bottom-pad, env(safe-area-inset-bottom, 0px)))); padding-bottom: max(10px, var(--yf-bottom-pad, env(safe-area-inset-bottom, 0px))); }
-@media (max-width: 639px) {
-  .bar { height: calc(40px + max(10px, var(--yf-bottom-pad, env(safe-area-inset-bottom, 0px)))); }
-  .content { gap: 6px; padding: 0 10px; }
+.bar {
+  --yf-bar-pad: max(10px, var(--yf-bottom-pad, env(safe-area-inset-bottom, 0px)));
+  container-type: inline-size;
+  flex-shrink: 0;
+  block-size: calc(36px + var(--yf-bar-pad));
+  padding-block-end: var(--yf-bar-pad);
+
+  @media (max-width: 639px) {
+    block-size: calc(40px + var(--yf-bar-pad));
+  }
 }
-.content { display: flex; align-items: center; height: 100%; min-width: 0; padding: 0 12px; gap: 8px; overflow: hidden; white-space: nowrap; }
-.content > * { flex-shrink: 0; }
-.controls { display: flex; margin-left: auto; align-items: center; gap: 4px; }
-.paragraphs, .reading, .shortcut, .selection { display: none; }
-@container (min-width: 480px) { .paragraphs { display: inline-flex; } }
-@container (min-width: 560px) { .selection { display: inline-flex; } }
-@container (min-width: 640px) { .reading { display: inline-flex; } }
-@container (min-width: 760px) { .shortcut { display: inline-flex; } }
-@container (max-width: 279px) { .controls { display: none; } .content { padding-inline: 8px; gap: 6px; } }
+
+.paragraphs {
+  display: none;
+
+  @container (width >= 480px) {
+    display: inline-flex;
+  }
+}
+
+.selection {
+  display: none;
+
+  @container (width >= 560px) {
+    display: inline-flex;
+  }
+}
+
+.reading {
+  display: none;
+
+  @container (width >= 640px) {
+    display: inline-flex;
+  }
+}
+
+.shortcut {
+  display: none;
+
+  @container (width >= 760px) {
+    display: inline-flex;
+  }
+}
+
+.content {
+  display: flex;
+  align-items: center;
+  block-size: 100%;
+  min-inline-size: 0;
+  padding-inline: 12px;
+  gap: 8px;
+  overflow: hidden;
+  white-space: nowrap;
+
+  & > * {
+    flex-shrink: 0;
+  }
+
+  @media (max-width: 639px) {
+    gap: 6px;
+    padding-inline: 10px;
+  }
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  margin-inline-start: auto;
+  gap: 4px;
+}
+
+@container (width < 280px) {
+  .controls {
+    display: none;
+  }
+
+  .content {
+    gap: 6px;
+    padding-inline: 8px;
+  }
+}

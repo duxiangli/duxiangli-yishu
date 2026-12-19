@@ -1,42 +1,87 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, BookOpen, GitBranch, Plus, Sparkles, Trash2 } from "lucide-react";
-import { Badge, Button, IconButton, Input, useToast } from "@/components/ui/kit";
-import { apiPatch, notifyDataChanged, useApi } from "@/lib/client/api";
-import type { NovelOutline } from "@/lib/types";
+import * as icons from "lucide-react";
+import * as kit from "@/components/ui/kit";
 import { diagnoseAiError } from "@/lib/ai/error-diagnosis";
+import { notifyDataChanged, apiPatch, useApi } from "@/lib/client/api";
+import { type Translate, useT } from "@/lib/i18n";
 import { mergeCharacterArcs, parseCharacterArcs } from "@/lib/outline/character-arcs";
-import {
-  buildReverseOutlineContext, hasExistingOutlineContent, hasReverseSource, mergeReverseOutline, parseReverseOutline,
-  type ReverseOutlineSource,
-} from "@/lib/outline/reverse-outline";
-import { useT, type Translate } from "@/lib/i18n";
-import { AiAssistSheet } from "./ai-assist";
-import { AiTextField, InlineError, PanelCard, PanelSkeleton, SaveBar, StringListEditor } from "./form-kit";
+import { buildReverseOutlineContext, hasExistingOutlineContent, hasReverseSource, mergeReverseOutline, parseReverseOutline, type ReverseOutlineSource } from "@/lib/outline/reverse-outline";
+import { type NovelOutline } from "@/lib/types";
+import * as assist from "./ai-assist";
+import * as fk from "./form-kit";
 
 interface OutlineDraft {
-  premise: string;
-  theme: string;
-  tone: string;
-  mainPlot: string;
-  ending: string;
-  hooks: string[];
-  subplots: string[];
-  worldRules: string[];
   characterArcs: { character: string; arc: string }[];
+  worldRules: string[];
+  subplots: string[];
+  hooks: string[];
+  ending: string;
+  mainPlot: string;
+  tone: string;
+  theme: string;
+  premise: string;
 }
 
 type TextKey = "premise" | "theme" | "tone" | "mainPlot" | "ending";
 
-const TEXT_KEYS: TextKey[] = ["premise", "theme", "tone", "mainPlot", "ending"];
+const TEXT_KEYS: TextKey[] = ["ending", "mainPlot", "tone", "theme", "premise"];
 const SLOT_OPTIONS = [
-  { value: "premise", label: "一句话故事" },
-  { value: "theme", label: "主题" },
-  { value: "tone", label: "基调" },
-  { value: "mainPlot", label: "主线" },
-  { value: "ending", label: "结局方向" },
+  ["premise", "一句话故事"],
+  ["theme", "主题"],
+  ["tone", "基调"],
+  ["mainPlot", "主线"],
+  ["ending", "结局方向"],
+].map(([value, label]) => ({ value, label }));
+
+type TextSpec = { key: TextKey; label: string; rows: number };
+const TEXT_SPECS: TextSpec[] = [
+  { key: "premise", label: "一句话故事", rows: 3 },
+  { key: "theme", label: "主题", rows: 2 },
+  { key: "tone", label: "基调", rows: 2 },
+  { key: "mainPlot", label: "主线", rows: 5 },
+  { key: "ending", label: "结局方向", rows: 3 },
 ];
+
+type ListKey = "hooks" | "subplots" | "worldRules";
+type ListSpec = { key: ListKey; title: string; aiField: string };
+const LIST_SPECS: ListSpec[] = [
+  { key: "hooks", title: "卖点 / 核心冲突", aiField: "卖点与核心冲突" },
+  { key: "subplots", title: "支线", aiField: "支线" },
+  { key: "worldRules", title: "世界硬规则", aiField: "世界硬规则" },
+];
+
+function textPlaceholder(key: TextKey, tr: Translate): string {
+  switch (key) {
+    case "premise":
+      return tr("谁，在什么处境下，想要什么，被什么挡住。");
+    case "theme":
+      return tr("例如：记忆与代价");
+    case "tone":
+      return tr("例如：冷峻、克制的东方奇幻");
+    case "mainPlot":
+      return tr("按阶段写主线：起点、转折、终局。");
+    default:
+      return tr("结局落点与代价，不必写死细节。");
+  }
+}
+
+function textHint(key: TextKey, tr: Translate): string | undefined {
+  return key === "premise" ? tr("用一句话讲清全书的核心张力。") : undefined;
+}
+
+function listPlaceholder(key: ListKey, tr: Translate): string {
+  if (key === "hooks") return tr("例如：更漏为什么会在子时自己敲响");
+  if (key === "subplots") return tr("例如：守夜人旧案的真相");
+  return tr("例如：更漏必须在子时前校准");
+}
+
+function listEmptyHint(key: ListKey, tr: Translate): string {
+  if (key === "hooks") return tr("列几条让读者愿意追下去的钩子。");
+  if (key === "subplots") return tr("支线可与主线交叉，支撑主题。");
+  return tr("写下 AI 写正文时必须遵守的硬规则。");
+}
 
 function toDraft(outline: NovelOutline): OutlineDraft {
   return {
@@ -56,13 +101,13 @@ function existingFromDraft(draft: OutlineDraft) {
 function DiagnosisAlert({ raw, tr }: { raw: string; tr: Translate }) {
   const diagnosis = diagnoseAiError(raw);
   return (
-    <div role="alert" className="overflow-x-hidden rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] leading-relaxed text-danger mb-3">
-      <p className="whitespace-pre-wrap font-medium break-all">{tr(diagnosis.title)}</p>
-      <p className="break-all whitespace-pre-wrap text-ink-2 mt-1">{tr(diagnosis.detail)}</p>
-      <p className="break-all whitespace-pre-wrap text-ink-3 mt-1">{tr(diagnosis.action)}</p>
+    <div role="alert" className="leading-relaxed text-[12px] py-2 px-3 bg-danger/10 border-danger/30 border rounded-xl mb-3 text-danger">
+      <p className="font-medium break-all whitespace-pre-wrap">{tr(diagnosis.title)}</p>
+      <p className="whitespace-pre-wrap break-all mt-1 text-ink-2">{tr(diagnosis.detail)}</p>
+      <p className="whitespace-pre-wrap break-all mt-1 text-ink-3">{tr(diagnosis.action)}</p>
       <details className="mt-1.5">
-        <summary className="text-[11px] text-ink-4 cursor-pointer">{tr("查看原始技术详情")}</summary>
-        <pre className="max-h-40 overflow-auto overflow-x-hidden whitespace-pre-wrap break-all rounded bg-surface-2 p-2 text-[11px] text-ink-3 mt-1">{diagnosis.raw}</pre>
+        <summary className="text-[11px] cursor-pointer text-ink-4">{tr("查看原始技术详情")}</summary>
+        <pre className="whitespace-pre-wrap text-[11px] p-2 bg-surface-2 rounded break-all overflow-auto max-h-40 mt-1 text-ink-3">{diagnosis.raw}</pre>
       </details>
     </div>
   );
@@ -74,7 +119,7 @@ function CharacterArcRows({ arcs, tr, onChange, onAskAi }: {
   onChange: (next: { character: string; arc: string }[]) => void;
   onAskAi: () => void;
 }) {
-  const shift = (index: number, step: -1 | 1) => {
+  const moveArc = (index: number, step: -1 | 1) => {
     const target = index + step;
     if (target < 0 || target >= arcs.length) return;
     const next = arcs.slice();
@@ -83,41 +128,54 @@ function CharacterArcRows({ arcs, tr, onChange, onAskAi }: {
   };
   return (
     <div className="space-y-1.5">
-      {arcs.length === 0 ? <p className="border border-dashed border-line px-3 py-2.5 text-[12px] text-ink-3 rounded-md">{tr("还没有人物弧光，添加「角色 + 变化」。")}</p> : null}
+      {arcs.length === 0 ? <p className="text-[12px] py-2.5 px-3 border-line border-dashed border rounded-xl text-ink-3">{tr("还没有人物弧光，添加「角色 + 变化」。")}</p> : null}
       {arcs.map((entry, index) => (
-        <div key={index} className="items-start gap-1 flex">
-          <Input
-            value={entry.character} placeholder={tr("角色")} className="w-24 shrink-0 text-[13px] h-8"
+        <div key={index} className="items-start flex gap-1">
+          <kit.Input
+            className="shrink-0 w-24 h-8 text-[13px]" value={entry.character} placeholder={tr("角色")}
             onChange={(event) => onChange(arcs.map((row, cursor) => (cursor === index ? { ...row, character: event.target.value } : row)))}
           />
-          <Input
-            value={entry.arc} placeholder={tr("从…变成…")} className="text-[13px] h-8"
+          <kit.Input
+            className="text-[13px] h-8" value={entry.arc} placeholder={tr("从…变成…")}
             onChange={(event) => onChange(arcs.map((row, cursor) => (cursor === index ? { ...row, arc: event.target.value } : row)))}
           />
-          <IconButton label={tr("上移")} size="sm" disabled={index === 0} onClick={() => shift(index, -1)}><ArrowUp className="size-3.5" /></IconButton>
-          <IconButton label={tr("下移")} size="sm" disabled={index === arcs.length - 1} onClick={() => shift(index, 1)}><ArrowDown className="size-3.5" /></IconButton>
-          <IconButton label={tr("删除")} size="sm" onClick={() => onChange(arcs.filter((_, cursor) => cursor !== index))}><Trash2 className="size-3.5" /></IconButton>
+          <kit.IconButton label={tr("上移")} size="sm" disabled={index === 0} onClick={() => moveArc(index, -1)}><icons.ArrowUp className="size-3.5" /></kit.IconButton>
+          <kit.IconButton label={tr("下移")} size="sm" disabled={index === arcs.length - 1} onClick={() => moveArc(index, 1)}><icons.ArrowDown className="size-3.5" /></kit.IconButton>
+          <kit.IconButton label={tr("删除")} size="sm" onClick={() => onChange(arcs.filter((_, cursor) => cursor !== index))}><icons.Trash2 className="size-3.5" /></kit.IconButton>
         </div>
       ))}
-      <Button variant="subtle" size="sm" icon={<Plus className="size-3.5" />} onClick={() => onChange([...arcs, { character: "", arc: "" }])}>{tr("添加人物弧光")}</Button>
-      <Button variant="ghost" size="sm" className="hover:bg-accent-soft text-accent" icon={<Sparkles className="size-3.5" />} onClick={onAskAi}>{tr("AI 补充")}</Button>
+      <kit.Button variant="subtle" size="sm" icon={<icons.Plus className="size-3.5" />} onClick={() => onChange([...arcs, { character: "", arc: "" }])}>{tr("添加人物弧光")}</kit.Button>
+      <kit.Button variant="ghost" size="sm" className="hover:bg-accent-soft text-accent" icon={<icons.Sparkles className="size-3.5" />} onClick={onAskAi}>{tr("AI 补充")}</kit.Button>
     </div>
   );
 }
 
-export function NovelOutlinePanel({
-  novelId, outline, loading, error, onSaved, onRetry, onDirtyChange,
-}: {
-  novelId: string;
-  outline: NovelOutline | undefined;
-  loading: boolean;
-  error: string | null;
-  onSaved: (outline: NovelOutline) => void;
-  onRetry?: () => void;
+interface PanelProps {
   onDirtyChange?: (dirty: boolean) => void;
-}) {
+  onRetry?: () => void;
+  onSaved: (outline: NovelOutline) => void;
+  error: string | null;
+  loading: boolean;
+  outline: NovelOutline | undefined;
+  novelId: string;
+}
+
+function OutlineFooterNote({ tr }: { tr: Translate }) {
+  return (
+    <p className="text-[11px] gap-1.5 items-center flex text-ink-3">
+      <span className="items-center inline-flex gap-1.5">
+        <icons.GitBranch aria-hidden className="size-3.5" />
+        {tr("总纲决定方向，卷纲管节奏，章纲落到场景。")}
+      </span>
+      <kit.Badge tone="default">{tr("AI 读取")}</kit.Badge>
+    </p>
+  );
+}
+
+export function NovelOutlinePanel(props: PanelProps) {
+  const { novelId, outline, loading, error, onSaved, onRetry, onDirtyChange } = props;
   const tr = useT();
-  const toastBox = useToast();
+  const toastBox = kit.useToast();
   const [draft, setDraft] = useState<OutlineDraft | null>(null);
   const [saving, setSaving] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
@@ -155,14 +213,15 @@ export function NovelOutlinePanel({
     if (!draft) return;
     setSaving(true);
     try {
-      const saved = await apiPatch<NovelOutline>(`/api/outlines/novel/${novelId}`, draft);
+      const url = `/api/outlines/novel/${novelId}`;
+      const saved = await apiPatch<NovelOutline>(url, draft);
       dirtyRef.current = false;
       setDraft(toDraft(saved));
       onSaved(saved);
       notifyDataChanged("outline");
-      toastBox.toast({ title: tr("总纲已保存"), tone: "success" });
+      toastBox.toast({ tone: "success", title: tr("总纲已保存") });
     } catch (cause) {
-      toastBox.toast({ title: tr("保存总纲失败"), description: cause instanceof Error ? cause.message : String(cause), tone: "error" });
+      toastBox.toast({ tone: "error", title: tr("保存总纲失败"), description: cause instanceof Error ? cause.message : String(cause) });
     } finally {
       setSaving(false);
     }
@@ -214,7 +273,7 @@ export function NovelOutlinePanel({
   };
 
   const reverseInstruction = [
-    "请严格基于下方已写出的真实材料，归纳反推本书总纲，严禁脱离已写内容白纸瞎编。",
+    "请严格基于下方已写出的真实材料，归纳反推本书总纲，" + "严禁脱离已写内容白纸瞎编。",
     "必须完整输出以下 9 栏，每栏一行标题加内容，不要解释：",
     ...["一句话故事", "主题", "基调", "主线", "结局方向"].map((name) => `${name}：…`),
     "支线：每行一条",
@@ -225,81 +284,122 @@ export function NovelOutlinePanel({
   ].join("\n");
 
   const headerActions = (
-    <div className="items-center gap-1 flex">
+    <div className="items-center flex gap-1">
       {canReverse ? (
-        <Button variant="ghost" size="sm" className="px-2 text-[12px] text-accent hover:bg-accent-soft h-7" icon={<Sparkles className="size-3.5" />} disabled={!draft} onClick={() => setReverseOpen(true)}>
+        <kit.Button onClick={() => setReverseOpen(true)} disabled={!draft} icon={<icons.Sparkles className="size-3.5" />} className="text-accent text-[12px] px-2 h-7 hover:bg-accent-soft" size="sm" variant="ghost">
           {tr("从已有正文反推总纲")}
-        </Button>
+        </kit.Button>
       ) : null}
-      <Button variant="ghost" size="sm" className="px-2 text-[12px] text-accent hover:bg-accent-soft h-7" icon={<Sparkles className="size-3.5" />} disabled={!draft} onClick={() => setAiOpen(true)}>
+      <kit.Button onClick={() => setAiOpen(true)} disabled={!draft} icon={<icons.Sparkles className="size-3.5" />} className="text-accent text-[12px] px-2 h-7 hover:bg-accent-soft" size="sm" variant="ghost">
         {tr("AI 生成")}
-      </Button>
+      </kit.Button>
     </div>
   );
 
+  const aiSheetInstruction = "请根据本书已有信息（标题、类型、简介、角色与设定），" + "为下面选中的总纲字段写一段可直接使用的成稿，约 120–200 字；具体、克制、避免空话套话。";
+  const arcSheetInstruction = "请读取本书已有角色档案、章节摘要与总纲已有内容，为「人物弧光」补充若干条「角色：变化弧光」。" + "每行一条，格式为「角色名：从…变成…」，不要编号，不要解释，不要重复已有角色。";
+
   return (
-    <PanelCard
-      title={tr("总纲")} icon={<BookOpen className="size-4" />} description={tr("小说级：一句话、主线、主题与结局方向")}
+    <fk.PanelCard
+      title={tr("总纲")} icon={<icons.BookOpen className="size-4" />} description={tr("小说级：一句话、主线、主题与结局方向")}
       actions={headerActions}
-      footer={draft ? <SaveBar dirty={dirty} saving={saving} onSave={saveOutline} hint={tr("AI 写作、诊断与改稿均会读取总纲")} /> : null}
+      footer={draft ? <fk.SaveBar dirty={dirty} saving={saving} onSave={saveOutline} hint={tr("AI 写作、诊断与改稿均会读取总纲")} /> : null}
     >
-      {error && !outline ? <InlineError message={error} onRetry={onRetry} /> : null}
+      {error && !outline ? <fk.InlineError message={error} onRetry={onRetry} /> : null}
       {rawFailure ? <DiagnosisAlert raw={rawFailure} tr={tr} /> : null}
       {canReverse && hasExisting ? (
-        <p className="rounded-md border border-gold/30 bg-gold-soft/40 px-3 py-1.5 text-[11.5px] text-ink-2 mb-3">{tr("总纲已有内容：反推只会补空栏，不会覆盖你手写的设定。")}</p>
+        <p className="text-[11.5px] py-1.5 px-3 bg-gold-soft/40 border-gold/30 border rounded-xl mb-3 text-ink-2">{tr("总纲已有内容：反推只会补空栏，不会覆盖你手写的设定。")}</p>
       ) : null}
 
       {!draft ? (
-        loading ? <PanelSkeleton rows={4} /> : <p className="leading-relaxed text-ink-3 text-[12.5px]">{tr("总纲还没有加载出来，刷新页面或稍后重试。")}</p>
+        loading ? <fk.PanelSkeleton rows={4} /> : <p className="leading-relaxed text-[12.5px] text-ink-3">{tr("总纲还没有加载出来，刷新页面或稍后重试。")}</p>
       ) : (
         <div className="space-y-4">
-          <AiTextField label="一句话故事" field="一句话故事" feature="outline-novel" novelId={novelId} value={draft.premise} onChange={(value) => assign("premise", value)} rows={3} placeholder={tr("谁，在什么处境下，想要什么，被什么挡住。")} hint={tr("用一句话讲清全书的核心张力。")} />
+          {TEXT_SPECS.slice(0, 1).map((spec) => (
+            <fk.AiTextField
+              key={spec.key} label={spec.label} field={spec.label} feature="outline-novel" novelId={novelId}
+              value={draft[spec.key]} onChange={(value) => assign(spec.key, value)} rows={spec.rows}
+              placeholder={textPlaceholder(spec.key, tr)} hint={textHint(spec.key, tr)}
+            />
+          ))}
           <div className="space-y-3">
-            <AiTextField label="主题" field="主题" feature="outline-novel" novelId={novelId} value={draft.theme} onChange={(value) => assign("theme", value)} rows={2} placeholder={tr("例如：记忆与代价")} />
-            <AiTextField label="基调" field="基调" feature="outline-novel" novelId={novelId} value={draft.tone} onChange={(value) => assign("tone", value)} rows={2} placeholder={tr("例如：冷峻、克制的东方奇幻")} />
+            {TEXT_SPECS.slice(1, 3).map((spec) => (
+              <fk.AiTextField
+                key={spec.key} label={spec.label} field={spec.label} feature="outline-novel" novelId={novelId}
+                value={draft[spec.key]} onChange={(value) => assign(spec.key, value)} rows={spec.rows}
+                placeholder={textPlaceholder(spec.key, tr)}
+              />
+            ))}
           </div>
-          <AiTextField label="主线" field="主线" feature="outline-novel" novelId={novelId} value={draft.mainPlot} onChange={(value) => assign("mainPlot", value)} rows={5} placeholder={tr("按阶段写主线：起点、转折、终局。")} />
-          <AiTextField label="结局方向" field="结局方向" feature="outline-novel" novelId={novelId} value={draft.ending} onChange={(value) => assign("ending", value)} rows={3} placeholder={tr("结局落点与代价，不必写死细节。")} />
+          {TEXT_SPECS.slice(3).map((spec) => (
+            <fk.AiTextField
+              key={spec.key} label={spec.label} field={spec.label} feature="outline-novel" novelId={novelId}
+              value={draft[spec.key]} onChange={(value) => assign(spec.key, value)} rows={spec.rows}
+              placeholder={textPlaceholder(spec.key, tr)}
+            />
+          ))}
 
+          {LIST_SPECS.slice(0, 2).map((spec) => (
+            <div key={spec.key}>
+              <div className="font-medium text-[14px] mb-1.5 text-ink-2">{tr(spec.title)}</div>
+              <fk.StringListEditor
+                items={draft[spec.key]} onChange={(items) => assign(spec.key, items)}
+                placeholder={listPlaceholder(spec.key, tr)} emptyHint={listEmptyHint(spec.key, tr)}
+                ai={{ feature: "outline-novel", novelId, field: spec.aiField }}
+              />
+            </div>
+          ))}
           <div>
-            <div className="text-[14px] font-medium text-ink-2 mb-1.5">{tr("卖点 / 核心冲突")}</div>
-            <StringListEditor items={draft.hooks} onChange={(items) => assign("hooks", items)} placeholder={tr("例如：更漏为什么会在子时自己敲响")} emptyHint={tr("列几条让读者愿意追下去的钩子。")} ai={{ feature: "outline-novel", novelId, field: "卖点与核心冲突" }} />
-          </div>
-          <div>
-            <div className="text-[14px] font-medium text-ink-2 mb-1.5">{tr("支线")}</div>
-            <StringListEditor items={draft.subplots} onChange={(items) => assign("subplots", items)} placeholder={tr("例如：守夜人旧案的真相")} emptyHint={tr("支线可与主线交叉，支撑主题。")} ai={{ feature: "outline-novel", novelId, field: "支线" }} />
-          </div>
-          <div>
-            <div className="text-[14px] font-medium text-ink-2 mb-1.5">{tr("人物弧光")}</div>
+            <div className="font-medium text-[14px] mb-1.5 text-ink-2">{tr("人物弧光")}</div>
             <CharacterArcRows arcs={draft.characterArcs} tr={tr} onChange={(next) => assign("characterArcs", next)} onAskAi={() => setArcOpen(true)} />
           </div>
-          <div>
-            <div className="text-[14px] font-medium text-ink-2 mb-1.5">{tr("世界硬规则")}</div>
-            <StringListEditor items={draft.worldRules} onChange={(items) => assign("worldRules", items)} placeholder={tr("例如：更漏必须在子时前校准")} emptyHint={tr("写下 AI 写正文时必须遵守的硬规则。")} ai={{ feature: "outline-novel", novelId, field: "世界硬规则" }} />
-          </div>
-          <p className="items-center gap-1.5 text-[11px] text-ink-3 flex">
-            <GitBranch className="size-3.5" /><span>{tr("总纲决定方向，卷纲管节奏，章纲落到场景。")}</span><Badge tone="default">{tr("AI 读取")}</Badge>
-          </p>
+          {LIST_SPECS.slice(2).map((spec) => (
+            <div key={spec.key}>
+              <div className="font-medium text-[14px] mb-1.5 text-ink-2">{tr(spec.title)}</div>
+              <fk.StringListEditor
+                items={draft[spec.key]} onChange={(items) => assign(spec.key, items)}
+                placeholder={listPlaceholder(spec.key, tr)} emptyHint={listEmptyHint(spec.key, tr)}
+                ai={{ feature: "outline-novel", novelId, field: spec.aiField }}
+              />
+            </div>
+          ))}
+          <OutlineFooterNote tr={tr} />
         </div>
       )}
 
-      <AiAssistSheet
-        open={aiOpen} onClose={() => setAiOpen(false)} title={tr("AI 生成 · 总纲")} feature="outline-novel" novelId={novelId}
-        instruction="请根据本书已有信息（标题、类型、简介、角色与设定），为下面选中的总纲字段写一段可直接使用的成稿，约 120–200 字；具体、克制、避免空话套话。"
-        targets={SLOT_OPTIONS.map((item) => ({ ...item, label: tr(item.label) }))}
-        onAdopt={adoptText} onError={(raw) => setRawFailure(raw)}
+      <assist.AiAssistSheet
+        onError={(raw) => setRawFailure(raw)}
+        onAdopt={(text) => adoptReverse(text)}
+        targets={[{ value: "all", label: tr("全部 9 栏（仅补空栏）") }]}
+        instruction={reverseInstruction}
+        novelId={novelId}
+        feature="outline-novel"
+        title={tr("从已有正文反推总纲")}
+        onClose={() => setReverseOpen(false)}
+        open={reverseOpen}
       />
-      <AiAssistSheet
-        open={arcOpen} onClose={() => setArcOpen(false)} title={tr("AI 补充 · {field}", { field: tr("人物弧光") })} feature="outline-novel" novelId={novelId}
-        instruction="请读取本书已有角色档案、章节摘要与总纲已有内容，为「人物弧光」补充若干条「角色：变化弧光」。每行一条，格式为「角色名：从…变成…」，不要编号，不要解释，不要重复已有角色。"
+      <assist.AiAssistSheet
+        onError={(raw) => setRawFailure(raw)}
+        onAdopt={(text) => adoptArcs(text)}
         targets={[{ value: "append", label: tr("人物弧光") }]}
-        onAdopt={(text) => adoptArcs(text)} onError={(raw) => setRawFailure(raw)}
+        instruction={arcSheetInstruction}
+        novelId={novelId}
+        feature="outline-novel"
+        title={tr("AI 补充 · {field}", { field: tr("人物弧光") })}
+        onClose={() => setArcOpen(false)}
+        open={arcOpen}
       />
-      <AiAssistSheet
-        open={reverseOpen} onClose={() => setReverseOpen(false)} title={tr("从已有正文反推总纲")} feature="outline-novel" novelId={novelId}
-        instruction={reverseInstruction} targets={[{ value: "all", label: tr("全部 9 栏（仅补空栏）") }]}
-        onAdopt={(text) => adoptReverse(text)} onError={(raw) => setRawFailure(raw)}
+      <assist.AiAssistSheet
+        onError={(raw) => setRawFailure(raw)}
+        onAdopt={adoptText}
+        targets={SLOT_OPTIONS.map((item) => ({ ...item, label: tr(item.label) }))}
+        instruction={aiSheetInstruction}
+        novelId={novelId}
+        feature="outline-novel"
+        title={tr("AI 生成 · 总纲")}
+        onClose={() => setAiOpen(false)}
+        open={aiOpen}
       />
-    </PanelCard>
+    </fk.PanelCard>
   );
 }

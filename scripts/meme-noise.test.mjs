@@ -361,21 +361,63 @@ try {
     assert.equal(offRes.status, 400, "geng8 禁用时必须拒绝");
     assert.equal(offJson.error.code, "GENG8_DISABLED", "必须返回 GENG8_DISABLED");
 
-    // 重新开启后：清空缓存 + 调试元数据（网络不可用时也必须返回元数据与中文错误，不崩溃）
+    // 重新开启后：清空缓存 + 调试元数据（完全离线夹具，不访问外网）
     mod.repo.saveSettings({ memes: { ...mod.repo.getSettings().memes, dict: { geng8Enabled: true, geng8TimeoutMs: 3000, geng8CacheTtlMinutes: 10 } } });
     const clearRes = await geng8Route.GET(new Request("http://127.0.0.1/api/memes/dict/geng8?clearCache=1"));
     const clearJson = await clearRes.json();
     assert.equal(clearRes.status, 200, "清空缓存必须成功");
     assert.ok(typeof clearJson.cleared === "number", "必须返回清理的缓存条目数");
 
-    const probeRes = await geng8Route.GET(new Request("http://127.0.0.1/api/memes/dict/geng8?category=internet&bypassCache=1"));
-    const probeJson = await probeRes.json();
-    assert.ok([200, 502, 504].includes(probeRes.status), `调试请求必须返回明确状态，实际 ${probeRes.status}`);
-    assert.ok("elapsedMs" in probeJson && "cacheHit" in probeJson && "parsedCount" in probeJson, "必须返回调试元数据");
-    if (probeRes.status !== 200) {
-      assert.ok(typeof probeJson.error?.message === "string" && probeJson.error.message.length > 0, "失败时必须给中文错误");
+    const originalFetch = globalThis.fetch;
+    const offlineHtml = [
+      "<html><body>",
+      '<a class="word-list-item" href="/word/offline-a.html">',
+      '<h3 class="wli-title">离线夹具梗甲</h3><span class="wli-cat">谐音</span>',
+      '<p class="wli-desc">离线夹具摘要甲 2025 年流行</p><span class="wli-tag">测试</span><span class="wli-year">2025</span></a>',
+      '<a class="word-list-item" href="/word/offline-b.html">',
+      '<h3 class="wli-title">离线夹具梗乙</h3><span class="wli-cat">修辞</span>',
+      '<p class="wli-desc">离线夹具摘要乙</p></a>',
+      "</body></html>",
+    ].join("");
+    try {
+      // 夹具 1：200 正常 HTML 响应
+      globalThis.fetch = async () => new Response(offlineHtml, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+      const okRes = await geng8Route.GET(new Request("http://127.0.0.1/api/memes/dict/geng8?category=internet&bypassCache=1"));
+      const okJson = await okRes.json();
+      assert.equal(okRes.status, 200, "离线 200 夹具必须成功");
+      assert.equal(okJson.cacheHit, false, "bypassCache=1 首次请求必须未命中缓存");
+      assert.equal(okJson.parsedCount, 2, "离线夹具应解析出 2 条梗");
+      assert.equal(okJson.items?.[0]?.phrase, "离线夹具梗甲", "解析字段应保持原文");
+      assert.ok(typeof okJson.elapsedMs === "number" && okJson.elapsedMs >= 0, "必须返回 elapsedMs");
+      assert.equal(okJson.httpStatus, 200, "必须返回上游 HTTP 状态");
+
+      // 同一 URL 再次请求应命中内存缓存
+      const cachedRes = await geng8Route.GET(new Request("http://127.0.0.1/api/memes/dict/geng8?category=internet"));
+      const cachedJson = await cachedRes.json();
+      assert.equal(cachedRes.status, 200);
+      assert.equal(cachedJson.cacheHit, true, "缓存 TTL 内应命中内存缓存");
+      assert.equal(cachedJson.parsedCount, 2);
+
+      // 夹具 2：502 上游失败响应
+      globalThis.fetch = async () => new Response("upstream rejected", {
+        status: 502,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+      const failRes = await geng8Route.GET(new Request("http://127.0.0.1/api/memes/dict/geng8?category=life&bypassCache=1"));
+      const failJson = await failRes.json();
+      assert.equal(failRes.status, 502, "上游 502 必须映射为明确 502");
+      assert.equal(failJson.cacheHit, false);
+      assert.equal(failJson.parsedCount, 0);
+      assert.ok(typeof failJson.elapsedMs === "number", "失败响应同样返回 elapsedMs");
+      assert.equal(typeof failJson.error?.message, "string");
+      assert.ok(failJson.error.message.includes("梗吧词典返回 502"), `失败应给中文错误，实际 ${failJson.error?.message}`);
+    } finally {
+      globalThis.fetch = originalFetch;
     }
-    console.log("[meme-noise] N09 passed (geng8 disabled guard + cache clear + bypassCache debug metadata)");
+    console.log("[meme-noise] N09 passed (geng8 disabled guard + cache clear + offline fetch fixtures for 200/502)");
   }
 
   // N10: 前端请求 URL 与服务端路由必须完全匹配，绝不能落入 /api/memes/[id] 返回「热梗不存在」
@@ -398,13 +440,22 @@ try {
     assert.ok(!cats.includes("daily"), "daily 在 geng8.com 返回 404，必须改用 life");
     assert.ok(cats.includes("life"), "必须包含真实存在的 life 分类");
 
-    // 路由级：调用 dict/geng8 绝不能返回「热梗不存在」
+    // 路由级：调用 dict/geng8 绝不能返回「热梗不存在」（同样使用离线夹具，不访问外网）
     mod.repo.saveSettings({ memes: { ...mod.repo.getSettings().memes, enabled: true, dict: { geng8Enabled: true } } });
-    const res = await mod.geng8Route.GET(new Request("http://127.0.0.1/api/memes/dict/geng8?category=life&bypassCache=1"));
-    const json = await res.json();
-    const body = JSON.stringify(json);
-    assert.ok(!body.includes("热梗不存在"), "dict/geng8 绝不能返回「热梗不存在」（说明被 [id] 路由拦截）");
-    assert.ok([200, 502, 504].includes(res.status), `必须返回明确状态，实际 ${res.status}`);
+    const originalFetchN10 = globalThis.fetch;
+    try {
+      globalThis.fetch = async () => new Response(
+        '<html><body><a class="word-list-item" href="/word/life-a.html"><h3 class="wli-title">生活夹具梗</h3><span class="wli-cat">生活</span><p class="wli-desc">生活类离线摘要</p></a></body></html>',
+        { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+      );
+      const res = await mod.geng8Route.GET(new Request("http://127.0.0.1/api/memes/dict/geng8?category=life&bypassCache=1"));
+      const json = await res.json();
+      const body = JSON.stringify(json);
+      assert.ok(!body.includes("热梗不存在"), "dict/geng8 绝不能返回「热梗不存在」（说明被 [id] 路由拦截）");
+      assert.equal(res.status, 200, `离线夹具下必须返回 200，实际 ${res.status}`);
+    } finally {
+      globalThis.fetch = originalFetchN10;
+    }
     console.log("[meme-noise] N10 passed (frontend URLs match /api/memes/dict/* routes, no [id] fallback, life slug fixed)");
   }
 
