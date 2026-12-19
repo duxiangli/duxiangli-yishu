@@ -55,39 +55,105 @@ import {
   X,
 } from "lucide-react";
 
+type ManualEditorDraft = {
+  scopeKey: string;
+  blockIndex: number | null;
+  value: string;
+  addingBlock: number | null;
+  addValue: string;
+};
+
+type InlineEditorDraft = {
+  scopeKey: string;
+  key: string | null;
+  value: string;
+};
+
+type SelectionPopupState = {
+  blockIndex: number;
+  start: number;
+  end: number;
+  selectedText: string;
+  top: number;
+  left: number;
+  mode: "menu" | "replace" | "insert";
+  insertSide: "before" | "after";
+  inputValue: string;
+};
+
+type UndoConfirmState = { scopeKey: string; blockIndex: number; opId: string };
+
+type CrossScopeGuardState = {
+  intent: "submit" | "reject";
+  entries: Array<{ key: string; title: string; kinds: string[] }>;
+  canKeepOthers: boolean;
+  revision: number;
+};
+
+const EMPTY_MANUAL_EDITOR: ManualEditorDraft = {
+  scopeKey: "",
+  blockIndex: null,
+  value: "",
+  addingBlock: null,
+  addValue: "",
+};
+
+function applyManualEditor(
+  state: ManualReviewState,
+  editor: ManualEditorDraft | null,
+  ownerKey: string,
+): ManualReviewState {
+  if (!editor || editor.scopeKey !== ownerKey) return state;
+  let nextBlocks = state.blocks;
+  let nextInsert = state.insertBlocksAfter;
+  if (editor.blockIndex !== null) {
+    nextBlocks = {
+      ...nextBlocks,
+      [editor.blockIndex]: { ...(nextBlocks[editor.blockIndex] ?? {}), customText: editor.value, deleteBlock: false },
+    };
+  }
+  if (editor.addingBlock !== null && editor.addValue.trim().length > 0) {
+    nextInsert = {
+      ...nextInsert,
+      [editor.addingBlock]: [...(nextInsert[editor.addingBlock] ?? []), editor.addValue],
+    };
+  }
+  return { blocks: nextBlocks, insertBlocksAfter: nextInsert };
+}
+
 export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;changeId:string;focus?:AgentReviewFocus;onClose:()=>void}) {
   const translator=useT();
   const [agentRun,setAgentRun]=React.useState(initial);
   const [drafts,setDrafts]=React.useState<Record<string,UnitReviewDraft>>({});
   const [manualByScope,setManualByScope]=React.useState<Record<string,ManualReviewState>>({});
-  const [editingKey,setEditingKey]=React.useState<string|null>(null);
-  const [editValue,setEditValue]=React.useState("");
-  const [manualEditingBlock,setManualEditingBlock]=React.useState<number|null>(null);
-  const [manualEditValue,setManualEditValue]=React.useState("");
-  const [addingAfterBlock,setAddingAfterBlock]=React.useState<number|null>(null);
-  const [addAfterValue,setAddAfterValue]=React.useState("");
-  const [selectionPopup,setSelectionPopup]=React.useState<{
-    blockIndex: number;
-    start: number;
-    end: number;
-    selectedText: string;
-    top: number;
-    left: number;
-    mode: "menu" | "replace" | "insert";
-    insertSide: "before" | "after";
-    inputValue: string;
-  } | null>(null);
+  const [inlineEditorByScope,setInlineEditorByScope]=React.useState<Record<string,InlineEditorDraft>>({});
+  const [manualEditorByScope,setManualEditorByScope]=React.useState<Record<string,ManualEditorDraft>>({});
+  const [selectionPopupByScope,setSelectionPopupByScope]=React.useState<Record<string,SelectionPopupState|null>>({});
   const [busy,setBusy]=React.useState(false),[error,setError]=React.useState("");
-  const [touchSheetBlock,setTouchSheetBlock]=React.useState<number|null>(null);
-  const [undoConfirm,setUndoConfirm]=React.useState<{blockIndex:number;opId:string}|null>(null);
+  const [touchSheetByScope,setTouchSheetByScope]=React.useState<Record<string,number|null>>({});
+  const [undoConfirm,setUndoConfirm]=React.useState<UndoConfirmState|null>(null);
+  const [crossScopeGuard,setCrossScopeGuard]=React.useState<CrossScopeGuardState|null>(null);
+  const [reviewNotice,setReviewNotice]=React.useState("");
+  // 编辑/审阅选择的修订号：任何变化都会撤销已经打开的提交前确认，避免按过期范围执行。
+  const [editRevision,setEditRevision]=React.useState(0);
+  const editRevisionRef=React.useRef(0);
+  const bumpEditRevision=React.useCallback(()=>{
+    editRevisionRef.current+=1;
+    setEditRevision(editRevisionRef.current);
+  },[]);
   // 触屏 / 窄屏判定：粗指针设备或面板宽度 < 768px。桌面鼠标悬停与划词浮动条完全不受影响。
   const coarsePointer=useMediaQuery("(pointer: coarse)");
   const {compact:panelCompact}=usePanelBreakpoints();
   const touchMode=coarsePointer||panelCompact;
-  const [position,setPosition]=React.useState<{ key: string; index: number }>();
+  const [position,setPosition]=React.useState<{ key: string; index: number; stopKey?: string }>();
   const animateJump = React.useRef(false);
   const busyRef=React.useRef(false);
   const opSeqRef = React.useRef(0);
+  const scrollTicketRef = React.useRef(0);
+  const scrollRequestRef = React.useRef(0);
+  const lastScrollRequestRef = React.useRef(-1);
+  const activeIndexRef = React.useRef(0);
+  const editingRef = React.useRef(false);
   const bridge=useEditorBridge(),root=React.useRef<HTMLDivElement>(null);
   const toolbar = React.useRef<HTMLDivElement>(null);
   const editTextareaRef = React.useRef<HTMLTextAreaElement>(null);
@@ -95,13 +161,191 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
   const addAfterTextareaRef = React.useRef<HTMLTextAreaElement>(null);
   const popupInputRef = React.useRef<HTMLInputElement>(null);
   React.useEffect(()=>{
-    let live=true;
-    const receive=(value:AgentRun)=>{if(live && value.id===initial.id)setAgentRun(current=>value.updatedAt>=current.updatedAt?value:current);};
-    const onUpdate=(event:Event)=>receive((event as CustomEvent<AgentRun>).detail);
-    window.addEventListener(AGENT_UPDATED,onUpdate);
-    void apiGet<AgentRun>(`/api/ai/agent/${initial.id}?novelId=${encodeURIComponent(initial.novelId)}`).then(receive).catch(e=>{if(live)setError(e.message);});
-    return()=>{live=false;window.removeEventListener(AGENT_UPDATED,onUpdate);};
+    let active = true;
+    const applyRun = (next: AgentRun) => {
+      if (!active || next.id !== initial.id) return;
+      setAgentRun((previous) => (next.updatedAt >= previous.updatedAt ? next : previous));
+    };
+    const handleUpdated = (event: Event) => applyRun((event as CustomEvent<AgentRun>).detail);
+    window.addEventListener(AGENT_UPDATED, handleUpdated);
+    apiGet<AgentRun>(`/api/ai/agent/${initial.id}?novelId=${encodeURIComponent(initial.novelId)}`)
+      .then((fetched) => { applyRun(fetched); })
+      .catch((failure: unknown) => {
+        if (active) setError(failure instanceof Error ? failure.message : String(failure));
+      });
+    return () => {
+      active = false;
+      window.removeEventListener(AGENT_UPDATED, handleUpdated);
+    };
   },[initial.id,initial.novelId]);
+  const initialChange = agentRun.changes.find(change => change.id === changeId);
+  const initialPending = initialChange?.state === "pending";
+  const reviewScopes = React.useMemo(() => agentRun.changes
+    .filter(change => initialPending ? change.state === "pending" : change.state === "applied" || change.state === "reverted")
+    .flatMap(change => chapterReviewSections(change).map(section => ({
+      ...section, change, key: `${change.id}:${section.chapterId ?? ""}`, units: reviewUnits(section.before, section.after),
+    }))).filter(section => section.units.length > 0), [agentRun, initialPending]);
+  const scope = reviewScopes.find(section => section.key === position?.key)
+    ?? reviewScopes.find(section => section.change.id === changeId) ?? reviewScopes[0];
+  const change = scope?.change;
+  const before = scope?.before ?? "";
+  const units = scope?.units ?? [];
+  // 本轮 propose_text_patch 提案：用于在对应改动块顶部透传 reason，并支持「在正文中定位」精确跳转
+  const patches = agentRun.textPatches ?? [];
+  const patchMergedFlags = agentRun.textPatchMerged;
+  const normForMatch = React.useCallback(
+    (value: string) => value.replace(/[\s\u3000“”"‘’'`·—–\-…,.，。！？!?：:；;、（）()【】\[\]]+/g, ""),
+    [],
+  );
+  const patchHitsUnit = React.useCallback(
+    (patch: (typeof patches)[number], unit: (typeof units)[number]) => {
+      const repl = normForMatch(patch.replacementText ?? "");
+      const after = normForMatch(unit.afterText ?? "");
+      if (repl && after && after.includes(repl)) return true;
+      const anchor = normForMatch(patch.anchorQuote ?? "");
+      const before = normForMatch(unit.beforeText ?? "");
+      return Boolean(anchor && before && before.includes(anchor));
+    },
+    [normForMatch],
+  );
+  // 每个补丁按真实正文段落与章节归属关联到唯一修订单元；无法唯一对应时保持未关联
+  const patchAssociations = React.useMemo(() => {
+    const tables = reviewScopes.map((section) => {
+      const sectionBlocks = splitBlocks(section.before);
+      const unitById = new Map<string, ReturnType<typeof reviewUnits>[number]>();
+      for (const unit of section.units) {
+        if (unit.type !== "added") unitById.set(unit.id, unit);
+      }
+      return { section, sectionBlocks, unitById };
+    });
+    const resolve = (patch: (typeof patches)[number], index: number): { sectionKey: string; unitIndex: number } | null => {
+      // 仅显式 false 视为未合入；缺失字段保持历史兼容，且保留原始 patchIndex 不做数组过滤。
+      if (Array.isArray(patchMergedFlags) && patchMergedFlags[index] === false) return null;
+      const chapterId = typeof patch.chapterId === "string" ? patch.chapterId.trim() : "";
+      const paragraphIndex = patch.paragraphIndex;
+      const hasParagraph = typeof paragraphIndex === "number";
+      if (paragraphIndex !== undefined && paragraphIndex !== null && !hasParagraph) return null;
+      const hits: Array<{ sectionKey: string; unitIndex: number }> = [];
+      for (const table of tables) {
+        if (chapterId && chapterId !== (table.section.chapterId ?? "")) continue;
+        if (hasParagraph) {
+          if (!Number.isInteger(paragraphIndex) || paragraphIndex < 1 || paragraphIndex > table.sectionBlocks.length) continue;
+          const block = table.sectionBlocks[paragraphIndex - 1];
+          const unit = table.unitById.get(block.id);
+          if (!unit || !patchHitsUnit(patch, unit)) continue;
+          const unitIndex = table.section.units.indexOf(unit);
+          if (unitIndex >= 0) hits.push({ sectionKey: table.section.key, unitIndex });
+        } else {
+          table.section.units.forEach((unit, unitIndex) => {
+            if (patchHitsUnit(patch, unit)) hits.push({ sectionKey: table.section.key, unitIndex });
+          });
+        }
+      }
+      return hits.length === 1 ? hits[0] : null;
+    };
+    return patches.map((patch, index) => resolve(patch, index));
+  }, [reviewScopes, patches, patchHitsUnit, patchMergedFlags]);
+  const patchesForUnit = React.useCallback(
+    (sectionKey: string | undefined, unitIndex: number) =>
+      patches.filter((_, index) => {
+        const target = patchAssociations[index];
+        return Boolean(sectionKey && target && target.sectionKey === sectionKey && target.unitIndex === unitIndex);
+      }),
+    [patches, patchAssociations],
+  );
+  const reasonsFor = React.useCallback(
+    (unit: (typeof units)[number]) => [
+      ...new Set(patchesForUnit(scope?.key, units.indexOf(unit)).map((patch) => patch.reason).filter(Boolean)),
+    ],
+    [patchesForUnit, scope?.key, units],
+  );
+  const originsFor = React.useCallback(
+    (unit: (typeof units)[number]) => [
+      ...new Set(
+        patchesForUnit(scope?.key, units.indexOf(unit))
+          .map((patch) => patch.origin)
+          .filter((origin): origin is NonNullable<typeof origin> => Boolean(origin)),
+      ),
+    ],
+    [patchesForUnit, scope?.key, units],
+  );
+  const consumedFocusRef = React.useRef<AgentReviewFocus | undefined>(undefined);
+  React.useEffect(() => {
+    if (!focus || focus.patchIndex === undefined || consumedFocusRef.current === focus) return;
+    consumedFocusRef.current = focus;
+    const patchNumber = focus.patchIndex;
+    if (!Number.isInteger(patchNumber) || patchNumber < 0 || patchNumber >= patches.length) return;
+    const target = patchAssociations[patchNumber];
+    if (!target) return;
+    const section = reviewScopes.find((candidate) => candidate.key === target.sectionKey);
+    if (!section || target.unitIndex < 0 || target.unitIndex >= section.units.length) return;
+    animateJump.current = true;
+    scrollRequestRef.current += 1;
+    setCrossScopeGuard(null);
+    setPosition({ key: target.sectionKey, index: 0, stopKey: `u:${target.unitIndex}` });
+  }, [focus, reviewScopes, patches, patchAssociations]);
+  const locksApi = useApi<{ items: ChapterLockView[] }>(
+    scope?.chapterId ? `/api/chapters/${scope.chapterId}/locks` : null,
+    [scope?.chapterId],
+  );
+  const chapterLocks = locksApi.data?.items ?? [];
+  const pending = change?.state === "pending";
+  const wholeBatch = Boolean(change?.chapterBatch);
+  const scopeKey = scope?.key ?? "";
+  const inlineEditor = inlineEditorByScope[scopeKey] ?? null;
+  const editingKey = inlineEditor?.key ?? null;
+  const editValue = inlineEditor?.value ?? "";
+  const manualEditor = manualEditorByScope[scopeKey] ?? null;
+  const manualEditingBlock = manualEditor?.blockIndex ?? null;
+  const manualEditValue = manualEditor?.value ?? "";
+  const addingAfterBlock = manualEditor?.addingBlock ?? null;
+  const addAfterValue = manualEditor?.addValue ?? "";
+  const selectionPopup = selectionPopupByScope[scopeKey] ?? null;
+  const touchSheetBlock = touchSheetByScope[scopeKey] ?? null;
+  // 提交在途期间禁止任何会产生新编辑的写入：busyRef 同步生效，不依赖同批次的状态刷新。
+  const updateInlineEditor = (updater: (current: InlineEditorDraft | null) => InlineEditorDraft | null) => {
+    if (busyRef.current) return;
+    bumpEditRevision();
+    setInlineEditorByScope((current) => {
+      const next = updater(current[scopeKey] ?? null);
+      const copy = { ...current };
+      if (next) copy[scopeKey] = next;
+      else delete copy[scopeKey];
+      return copy;
+    });
+  };
+  const updateManualEditor = (updater: (current: ManualEditorDraft | null) => ManualEditorDraft | null) => {
+    if (busyRef.current) return;
+    bumpEditRevision();
+    setManualEditorByScope((current) => {
+      const next = updater(current[scopeKey] ?? null);
+      const copy = { ...current };
+      if (next) copy[scopeKey] = next;
+      else delete copy[scopeKey];
+      return copy;
+    });
+  };
+  const setSelectionPopup = (next: React.SetStateAction<SelectionPopupState | null>) => {
+    if (busyRef.current) return;
+    setSelectionPopupByScope((current) => {
+      const resolved = typeof next === "function" ? next(current[scopeKey] ?? null) : next;
+      const copy = { ...current };
+      if (resolved) copy[scopeKey] = resolved;
+      else delete copy[scopeKey];
+      return copy;
+    });
+  };
+  const setTouchSheetBlock = (next: React.SetStateAction<number | null>) => {
+    if (busyRef.current) return;
+    setTouchSheetByScope((current) => {
+      const resolved = typeof next === "function" ? next(current[scopeKey] ?? null) : next;
+      const copy = { ...current };
+      if (resolved === null || resolved === undefined) delete copy[scopeKey];
+      else copy[scopeKey] = resolved;
+      return copy;
+    });
+  };
+  const canManualMarkup = pending && !wholeBatch;
   React.useEffect(() => {
     if (!editingKey) return;
     const el = editTextareaRef.current;
@@ -126,7 +370,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
   React.useEffect(() => {
     if (!selectionPopup || selectionPopup.mode === "menu") return;
     popupInputRef.current?.focus();
-  }, [selectionPopup?.mode, selectionPopup?.blockIndex]);
+  }, [selectionPopup?.mode, selectionPopup?.blockIndex, scopeKey]);
   React.useEffect(() => {
     if (!selectionPopup) return;
     const onPointerDown = (e: MouseEvent) => {
@@ -149,85 +393,30 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [selectionPopup]);
-  const initialChange = agentRun.changes.find(change => change.id === changeId);
-  const initialPending = initialChange?.state === "pending";
-  const reviewScopes = React.useMemo(() => agentRun.changes
-    .filter(change => initialPending ? change.state === "pending" : change.state === "applied" || change.state === "reverted")
-    .flatMap(change => chapterReviewSections(change).map(section => ({
-      ...section, change, key: `${change.id}:${section.chapterId ?? ""}`, units: reviewUnits(section.before, section.after),
-    }))).filter(section => section.units.length > 0), [agentRun, initialPending]);
-  const scope = reviewScopes.find(section => section.key === position?.key)
-    ?? reviewScopes.find(section => section.change.id === changeId) ?? reviewScopes[0];
-  const change = scope?.change;
-  const before = scope?.before ?? "";
-  const units = scope?.units ?? [];
-  // 本轮 propose_text_patch 提案：用于在对应改动块顶部透传 reason，并支持「在正文中定位」精确跳转
-  const patches = agentRun.textPatches ?? [];
-  const normForMatch = React.useCallback(
-    (value: string) => value.replace(/[\s\u3000“”"‘’'`·—–\-…,.，。！？!?：:；;、（）()【】\[\]]+/g, ""),
-    [],
-  );
-  const patchHitsUnit = React.useCallback(
-    (patch: (typeof patches)[number], unit: (typeof units)[number]) => {
-      const repl = normForMatch(patch.replacementText ?? "");
-      const after = normForMatch(unit.afterText ?? "");
-      if (repl && after && after.includes(repl)) return true;
-      const anchor = normForMatch(patch.anchorQuote ?? "");
-      const before = normForMatch(unit.beforeText ?? "");
-      return Boolean(anchor && before && before.includes(anchor));
-    },
-    [normForMatch],
-  );
-  const reasonsFor = React.useCallback(
-    (unit: (typeof units)[number]) => [
-      ...new Set(patches.filter((patch) => patchHitsUnit(patch, unit)).map((patch) => patch.reason).filter(Boolean)),
-    ],
-    [patches, patchHitsUnit],
-  );
-  const originsFor = React.useCallback(
-    (unit: (typeof units)[number]) => [
-      ...new Set(
-        patches
-          .filter((patch) => patchHitsUnit(patch, unit))
-          .map((patch) => patch.origin)
-          .filter((o): o is NonNullable<typeof o> => Boolean(o)),
-      ),
-    ],
-    [patches, patchHitsUnit],
-  );
-  const appliedFocusRef = React.useRef<number | null>(null);
+  }, [selectionPopup, scopeKey]);
   React.useEffect(() => {
-    const patchIndex = focus?.patchIndex;
-    if (patchIndex === undefined || !scope || !units.length || appliedFocusRef.current === patchIndex) return;
-    const patch = patches[patchIndex];
-    if (!patch) return;
-    const index = units.findIndex((unit) => patchHitsUnit(patch, unit));
-    if (index < 0) return;
-    appliedFocusRef.current = patchIndex;
-    animateJump.current = true;
-    setPosition({ key: scope.key, index });
-  }, [focus, scope, units, patches, patchHitsUnit]);
-  const locksApi = useApi<{ items: ChapterLockView[] }>(
-    scope?.chapterId ? `/api/chapters/${scope.chapterId}/locks` : null,
-    [scope?.chapterId],
-  );
-  const chapterLocks = locksApi.data?.items ?? [];
-  const pending = change?.state === "pending";
-  const wholeBatch = Boolean(change?.chapterBatch);
-  const scopeKey = scope?.key ?? "";
-  const canManualMarkup = pending && !wholeBatch;
+    // 划词浮层、触屏抽屉与撤销确认属于当前章节的瞬态 UI，切换章节时关闭；
+    // 未完成的微调/插入草稿则保留在各自 scope，不会被清空或带入目标章节。
+    setSelectionPopupByScope({});
+    setTouchSheetByScope({});
+    setUndoConfirm(null);
+    setCrossScopeGuard(null);
+  }, [scopeKey]);
   const blocks = React.useMemo(() => splitBlocks(before), [before]);
   const byId = React.useMemo(() => new Map(units.filter(c => c.type !== "added").map(c => [c.id, c])), [units]);
   const aiBlockIds = React.useMemo(() => new Set(byId.keys()), [byId]);
   const manualState = manualByScope[scopeKey] ?? createEmptyManualReviewState();
   const updateManualState = (updater: (prev: ManualReviewState) => ManualReviewState) => {
+    if (busyRef.current) return;
+    bumpEditRevision();
     setManualByScope((current) => ({
       ...current,
       [scopeKey]: updater(current[scopeKey] ?? createEmptyManualReviewState()),
     }));
   };
   const updateManualBlock = (blockIndex: number, next: ManualBlockDraft | undefined) => {
+    if (busyRef.current) return;
+    bumpEditRevision();
     updateManualState((prev) => {
       const nextBlocks = { ...prev.blocks };
       const empty = !next || (!next.deleteBlock && next.customText === undefined && !(next.ops && next.ops.length > 0));
@@ -236,72 +425,85 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
       return { ...prev, blocks: nextBlocks };
     });
   };
-  const effectiveManualState = React.useMemo((): ManualReviewState => {
-    let nextBlocks = manualState.blocks;
-    let nextInsert = manualState.insertBlocksAfter;
-    if (manualEditingBlock !== null) {
-      nextBlocks = {
-        ...nextBlocks,
-        [manualEditingBlock]: { ...(nextBlocks[manualEditingBlock] ?? {}), customText: manualEditValue, deleteBlock: false },
-      };
-    }
-    if (addingAfterBlock !== null && addAfterValue.trim().length > 0) {
-      const existing = nextInsert[addingAfterBlock] ?? [];
-      nextInsert = {
-        ...nextInsert,
-        [addingAfterBlock]: [...existing, addAfterValue],
-      };
-    }
-    return { blocks: nextBlocks, insertBlocksAfter: nextInsert };
-  }, [manualState, manualEditingBlock, manualEditValue, addingAfterBlock, addAfterValue]);
+  const effectiveManualState = React.useMemo(
+    () => applyManualEditor(manualState, manualEditor, scopeKey),
+    [manualState, manualEditor, scopeKey],
+  );
   const manualStats = React.useMemo(
     () => summarizeManualEdits(blocks, effectiveManualState, aiBlockIds),
     [blocks, effectiveManualState, aiBlockIds],
   );
   const hasManualEdits = manualStats.totalMarks > 0;
-  // 按正文自然顺序组合 AI 修订单元与手动批改段，供顶部「上一处 / 下一处」统一跳转
-  const navStops = React.useMemo(() => {
-    const stops: Array<{ kind: "unit"; unitIndex: number; key: string } | { kind: "manual"; blockIndex: number; key: string }> = [];
-    const touchedSet = new Set(manualStats.touchedBlockIndices);
-    const pushAdded = (anchor: string | null) => {
-      for (let i = 0; i < units.length; i += 1) {
-        if (units[i].type === "added" && units[i].anchorId === anchor) {
-          stops.push({ kind: "unit", unitIndex: i, key: `u:${i}` });
+  type StopAnchor = { key: string; unitIndex: number | null; blockIndex: number | null };
+  type ScopeNavigation = { entries: StopAnchor[]; unitIndex: Map<number, number>; manualIndex: Map<number, number> };
+  const navigationByScope = React.useMemo(() => {
+    const table = new Map<string, ScopeNavigation>();
+    for (const section of reviewScopes) {
+      const isCurrent = section.key === scopeKey;
+      const sectionBlocks = isCurrent ? blocks : splitBlocks(section.before);
+      const sectionUnits = isCurrent ? units : section.units;
+      const sectionById = isCurrent
+        ? byId
+        : new Map(sectionUnits.filter((unit) => unit.type !== "added").map((unit) => [unit.id, unit] as const));
+      const sectionManual = isCurrent
+        ? effectiveManualState
+        : applyManualEditor(
+          manualByScope[section.key] ?? createEmptyManualReviewState(),
+          manualEditorByScope[section.key] ?? null,
+          section.key,
+        );
+      const sectionStats = isCurrent
+        ? manualStats
+        : summarizeManualEdits(sectionBlocks, sectionManual, new Set(sectionById.keys()));
+      const entries: StopAnchor[] = [];
+      const touched = new Set(sectionStats.touchedBlockIndices);
+      const appendAdded = (anchor: string | null) => {
+        for (let index = 0; index < sectionUnits.length; index += 1) {
+          const child = sectionUnits[index];
+          if (child.type === "added" && child.anchorId === anchor) {
+            entries.push({ key: `u:${index}`, unitIndex: index, blockIndex: null });
+          }
         }
+      };
+      appendAdded(null);
+      for (let blockOrder = 0; blockOrder < sectionBlocks.length; blockOrder += 1) {
+        const block = sectionBlocks[blockOrder];
+        const linkedUnit = sectionById.get(block.id);
+        if (linkedUnit) {
+          const unitAt = sectionUnits.indexOf(linkedUnit);
+          if (unitAt >= 0) entries.push({ key: `u:${unitAt}`, unitIndex: unitAt, blockIndex: null });
+        } else if (touched.has(blockOrder)) {
+          entries.push({ key: `m:${blockOrder}`, unitIndex: null, blockIndex: blockOrder });
+        }
+        appendAdded(block.id);
       }
-    };
-    pushAdded(null);
-    for (let bi = 0; bi < blocks.length; bi += 1) {
-      const b = blocks[bi];
-      const u = byId.get(b.id);
-      if (u) {
-        const ui = units.indexOf(u);
-        if (ui >= 0) stops.push({ kind: "unit", unitIndex: ui, key: `u:${ui}` });
-      } else if (touchedSet.has(bi)) {
-        stops.push({ kind: "manual", blockIndex: bi, key: `m:${bi}` });
-      }
-      pushAdded(b.id);
+      const unitIndex = new Map<number, number>();
+      const manualIndex = new Map<number, number>();
+      entries.forEach((anchor, order) => {
+        if (anchor.unitIndex !== null) unitIndex.set(anchor.unitIndex, order);
+        if (anchor.blockIndex !== null) manualIndex.set(anchor.blockIndex, order);
+      });
+      table.set(section.key, { entries, unitIndex, manualIndex });
     }
-    return stops;
-  }, [blocks, byId, units, manualStats.touchedBlockIndices]);
-  const unitStopIndexMap = React.useMemo(() => {
-    const map = new Map<number, number>();
-    navStops.forEach((s, idx) => {
-      if (s.kind === "unit") map.set(s.unitIndex, idx);
-    });
-    return map;
-  }, [navStops]);
-  const manualStopIndexMap = React.useMemo(() => {
-    const map = new Map<number, number>();
-    navStops.forEach((s, idx) => {
-      if (s.kind === "manual") map.set(s.blockIndex, idx);
-    });
-    return map;
-  }, [navStops]);
-  const active = scope?.key === position?.key ? Math.min(position?.index ?? 0, Math.max(0, navStops.length - 1)) : 0;
+    return table;
+  }, [reviewScopes, scopeKey, blocks, units, byId, effectiveManualState, manualStats, manualByScope, manualEditorByScope]);
+  const currentNavigation = navigationByScope.get(scopeKey);
+  const navEntries = currentNavigation?.entries ?? [];
+  const unitNavIndex = currentNavigation?.unitIndex ?? new Map<number, number>();
+  const manualNavIndex = currentNavigation?.manualIndex ?? new Map<number, number>();
+  const active = (() => {
+    if (!scope || scope.key !== position?.key) return 0;
+    if (position?.stopKey) {
+      const matched = navEntries.findIndex((anchor) => anchor.key === position.stopKey);
+      if (matched >= 0) return matched;
+    }
+    return Math.min(position?.index ?? 0, Math.max(0, navEntries.length - 1));
+  })();
   const choiceKey = (id: string) => scopeKey + ":" + id;
   const draftFor = (id: string) => drafts[choiceKey(id)];
   const updateDraft = (id: string, next: UnitReviewDraft | undefined) => {
+    if (busyRef.current) return;
+    bumpEditRevision();
     const key = choiceKey(id);
     setDrafts((current) => {
       const copy = { ...current };
@@ -318,67 +520,164 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     if (editingKey === key) return true;
     return resolveUnitReview(unit, drafts[key]).reviewed;
   }).length;
-  const scopeStopCount = (sectionKey: string, unitCount: number) =>
-    sectionKey === scopeKey ? navStops.length : unitCount;
-  const total = reviewScopes.reduce((count, section) => count + scopeStopCount(section.key, section.units.length), 0);
+  const spanForSection = (sectionKey: string, unitCount: number) =>
+    navigationByScope.get(sectionKey)?.entries.length ?? unitCount;
+  const total = reviewScopes.reduce((count, section) => count + spanForSection(section.key, section.units.length), 0);
   const offset = (scope ? reviewScopes.slice(0, reviewScopes.indexOf(scope)) : []).reduce(
-    (count, section) => count + scopeStopCount(section.key, section.units.length),
+    (count, section) => count + spanForSection(section.key, section.units.length),
     0,
   );
   const firstUnitId = units[0]?.id;
-  const scrollToChange = React.useCallback((index: number, animate: boolean) => {
-    const review = root.current;
-    const section =
-      review?.querySelector<HTMLElement>(`[data-review-stop="${index}"]`)
-      ?? review?.querySelector<HTMLElement>(`[data-change-index="${index}"]`);
-    if (!section) return;
-    const behavior = animate && !window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "smooth" : "auto";
-    const viewport = review?.closest<HTMLElement>("[data-prose-scroll]");
-    if (!viewport) {
-      section.scrollIntoView({ behavior, block: "center" });
+  activeIndexRef.current = active;
+  editingRef.current = manualEditingBlock !== null || addingAfterBlock !== null || editingKey !== null || selectionPopup !== null;
+  const moveReviewScroll = React.useCallback((slot: number, animate: boolean) => {
+    const hostRoot = root.current;
+    if (!hostRoot) return;
+    const target =
+      hostRoot.querySelector<HTMLElement>(`[data-review-stop="${slot}"]`)
+      ?? hostRoot.querySelector<HTMLElement>(`[data-change-index="${slot}"]`);
+    if (!target) return;
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const scrollBehavior: ScrollBehavior = animate && !reduceMotion ? "smooth" : "auto";
+    const scroller = target.closest<HTMLElement>("[data-prose-scroll]")
+      ?? hostRoot.closest<HTMLElement>("[data-prose-scroll]");
+    if (!scroller) {
+      target.scrollIntoView({ behavior: scrollBehavior, block: "center" });
       return;
     }
-    const headerOffset = (toolbar.current?.offsetHeight ?? 0) + 24;
-    const top = viewport.scrollTop + section.getBoundingClientRect().top - viewport.getBoundingClientRect().top - headerOffset;
-    viewport.scrollTo({ top, behavior });
+    const scrollerRect = scroller.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const bar = toolbar.current;
+    const barRect = bar?.getBoundingClientRect();
+    let coverHeight = 0;
+    if (barRect && barRect.bottom > scrollerRect.top) {
+      coverHeight = Math.max(0, Math.min(scrollerRect.height, barRect.bottom - scrollerRect.top));
+    } else if (bar) {
+      coverHeight = bar.offsetHeight;
+    }
+    const clearance = coverHeight + 18;
+    const upperBound = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    const desiredTop = scroller.scrollTop + targetRect.top - scrollerRect.top - clearance;
+    scroller.scrollTo({ top: Math.max(0, Math.min(upperBound, desiredTop)), behavior: scrollBehavior });
+  }, []);
+  const readLayoutGeometry = React.useCallback(() => {
+    const reviewRoot = root.current;
+    const scroller = reviewRoot?.closest<HTMLElement>("[data-prose-scroll]");
+    const bar = toolbar.current;
+    if (!reviewRoot || !scroller || !bar) return "";
+    const scrollerRect = scroller.getBoundingClientRect();
+    const barRect = bar.getBoundingClientRect();
+    const rounded = (value: number) => Math.round(value * 100);
+    return [
+      rounded(scrollerRect.width),
+      rounded(scrollerRect.height),
+      rounded(scrollerRect.left),
+      rounded(scrollerRect.top),
+      bar.offsetHeight,
+      rounded(barRect.width),
+      rounded(barRect.height),
+      rounded(barRect.top),
+      window.innerWidth,
+      window.innerHeight,
+    ].join("|");
   }, []);
   React.useLayoutEffect(() => {
-    if ((!pending && !position) || !firstUnitId) return;
-    const animate = animateJump.current;
+    if (!firstUnitId) return;
+    if (!pending && !position) return;
+    const request = scrollRequestRef.current;
+    const explicit = lastScrollRequestRef.current !== request;
+    lastScrollRequestRef.current = request;
+    if (!explicit && editingRef.current) return;
+    const useSmooth = animateJump.current;
     animateJump.current = false;
-    const frame = window.requestAnimationFrame(() => scrollToChange(active, animate));
-    return () => window.cancelAnimationFrame(frame);
-  }, [pending, position, scopeKey, firstUnitId, active, scrollToChange]);
-  const jump = (index: number) => {
+    const ticket = ++scrollTicketRef.current;
+    const frameHandle = window.requestAnimationFrame(() => {
+      if (ticket !== scrollTicketRef.current) return;
+      moveReviewScroll(active, useSmooth);
+    });
+    return () => {
+      window.cancelAnimationFrame(frameHandle);
+    };
+  }, [pending, position, scopeKey, firstUnitId, active, moveReviewScroll]);
+  React.useEffect(() => {
+    if (!pending && !position) return;
+    const reviewRoot = root.current;
+    const scroller = reviewRoot?.closest<HTMLElement>("[data-prose-scroll]");
+    if (!reviewRoot || !scroller) return;
+    let live = true;
+    let lastGeometry = readLayoutGeometry();
+    const scheduleRealign = () => {
+      if (!live) return;
+      const ticket = ++scrollTicketRef.current;
+      window.requestAnimationFrame(() => {
+        if (!live || ticket !== scrollTicketRef.current) return;
+        moveReviewScroll(activeIndexRef.current, false);
+      });
+    };
+    const synchronizeGeometry = () => {
+      if (!live) return;
+      const next = readLayoutGeometry();
+      if (!next || next === lastGeometry) return;
+      lastGeometry = next;
+      if (editingRef.current) return;
+      scheduleRealign();
+    };
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(synchronizeGeometry);
+      observer.observe(scroller);
+      if (toolbar.current) observer.observe(toolbar.current);
+    }
+    let attributeObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== "undefined") {
+      attributeObserver = new MutationObserver(synchronizeGeometry);
+      let node: HTMLElement | null = reviewRoot;
+      while (node) {
+        attributeObserver.observe(node, { attributes: true, attributeFilter: ["style", "class"] });
+        node = node.parentElement;
+      }
+      if (document.documentElement) {
+        attributeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
+      }
+    }
+    window.addEventListener("resize", synchronizeGeometry);
+    return () => {
+      live = false;
+      observer?.disconnect();
+      attributeObserver?.disconnect();
+      window.removeEventListener("resize", synchronizeGeometry);
+    };
+  }, [pending, position, scopeKey, moveReviewScroll, readLayoutGeometry]);
+  const jump = (slot: number) => {
     if (!total) return;
-    let next = (index + total) % total;
+    let remaining = ((slot % total) + total) % total;
     for (const section of reviewScopes) {
-      const len = scopeStopCount(section.key, section.units.length);
-      if (next < len) {
+      const span = spanForSection(section.key, section.units.length);
+      if (remaining < span) {
         animateJump.current = section.key === scopeKey;
-        setPosition({ key: section.key, index: next });
+        scrollRequestRef.current += 1;
+        const anchorKey = navigationByScope.get(section.key)?.entries[remaining]?.key;
+        setPosition({ key: section.key, index: remaining, ...(anchorKey ? { stopKey: anchorKey } : {}) });
         return;
       }
-      next -= len;
+      remaining -= span;
     }
   };
   const startInlineEdit = (item: (typeof units)[number]) => {
-    if (!pending || wholeBatch || busy || item.type === "removed") return;
+    if (!pending || wholeBatch || busy || busyRef.current || item.type === "removed") return;
     const outcome = resolveUnitReview(item, draftFor(item.id));
-    setEditingKey(choiceKey(item.id));
-    setEditValue(outcome.effectiveText);
+    updateInlineEditor(() => ({ scopeKey, key: choiceKey(item.id), value: outcome.effectiveText }));
   };
   const cancelInlineEdit = () => {
-    setEditingKey(null);
-    setEditValue("");
+    updateInlineEditor(() => null);
   };
   const commitInlineEdit = (item: (typeof units)[number]) => {
     updateDraft(item.id, applyUnitCustomText(draftFor(item.id), editValue));
-    setEditingKey(null);
-    setEditValue("");
+    updateInlineEditor(() => null);
   };
   const nextOpId = () => `m_${++opSeqRef.current}`;
   const applyOpToBlock = (blockIndex: number, newOp: MarkupOp) => {
+    if (busyRef.current) return false;
     const raw = blocks[blockIndex]?.text ?? "";
     const original = stripBlockEdgeNewlines(raw);
     const currentDraft = manualState.blocks[blockIndex];
@@ -392,6 +691,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     return true;
   };
   const removeOpFromBlock = (blockIndex: number, opId: string) => {
+    if (busyRef.current) return;
     const currentDraft = manualState.blocks[blockIndex];
     if (!currentDraft?.ops?.length) return;
     const nextOps = removeMarkupOp(currentDraft.ops, opId);
@@ -399,6 +699,8 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
   };
   /** 触屏意图 → review-markup 协议的唯一入口；返回 null 表示成功，否则是中文拒绝原因。 */
   const applyTouch = (intent: TouchIntent): string | null => {
+    if (busyRef.current) return translator("正在提交，暂时无法批改");
+    bumpEditRevision();
     const res = applyTouchIntent(manualState, intent, blocks, nextOpId);
     if (!res.ok) return res.reason ?? "批改失败";
     setError("");
@@ -409,15 +711,18 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
   const touchHunkClass = touchMode ? "leading-relaxed py-1.5 px-1.5 rounded-md min-h-9 mx-0.5" : "";
   const touchActionClass = touchMode ? "text-[12px] py-2 px-3 min-h-10" : "";
   const startManualBlockEdit = (blockIndex: number) => {
-    if (!canManualMarkup || busy) return;
+    if (!canManualMarkup || busy || busyRef.current) return;
     setSelectionPopup(null);
     const resolved = resolveManualBlock(blocks[blockIndex]?.text ?? "", manualState.blocks[blockIndex]);
-    setManualEditingBlock(blockIndex);
-    setManualEditValue(resolved.deleteBlock ? stripBlockEdgeNewlines(blocks[blockIndex]?.text ?? "") : resolved.effectiveText);
+    updateManualEditor((current) => ({
+      ...(current ?? EMPTY_MANUAL_EDITOR),
+      scopeKey,
+      blockIndex,
+      value: resolved.deleteBlock ? stripBlockEdgeNewlines(blocks[blockIndex]?.text ?? "") : resolved.effectiveText,
+    }));
   };
   const cancelManualBlockEdit = () => {
-    setManualEditingBlock(null);
-    setManualEditValue("");
+    updateManualEditor((current) => (current ? { ...current, blockIndex: null, value: "" } : null));
   };
   const commitManualBlockEdit = (blockIndex: number) => {
     const original = stripBlockEdgeNewlines(blocks[blockIndex]?.text ?? "");
@@ -426,11 +731,10 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     } else {
       updateManualBlock(blockIndex, { customText: manualEditValue });
     }
-    setManualEditingBlock(null);
-    setManualEditValue("");
+    updateManualEditor((current) => (current ? { ...current, blockIndex: null, value: "" } : null));
   };
   const toggleDeleteManualBlock = (blockIndex: number) => {
-    if (!canManualMarkup || busy) return;
+    if (!canManualMarkup || busy || busyRef.current) return;
     setSelectionPopup(null);
     if (manualEditingBlock === blockIndex) cancelManualBlockEdit();
     const cur = manualState.blocks[blockIndex];
@@ -441,14 +745,12 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     }
   };
   const startAddAfter = (blockIndex: number) => {
-    if (!canManualMarkup || busy) return;
+    if (!canManualMarkup || busy || busyRef.current) return;
     setSelectionPopup(null);
-    setAddingAfterBlock(blockIndex);
-    setAddAfterValue("");
+    updateManualEditor((current) => ({ ...(current ?? EMPTY_MANUAL_EDITOR), scopeKey, addingBlock: blockIndex, addValue: "" }));
   };
   const cancelAddAfter = () => {
-    setAddingAfterBlock(null);
-    setAddAfterValue("");
+    updateManualEditor((current) => (current ? { ...current, addingBlock: null, addValue: "" } : null));
   };
   const commitAddAfter = (blockIndex: number) => {
     const text = stripBlockEdgeNewlines(addAfterValue);
@@ -461,8 +763,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
         },
       }));
     }
-    setAddingAfterBlock(null);
-    setAddAfterValue("");
+    updateManualEditor((current) => (current ? { ...current, addingBlock: null, addValue: "" } : null));
   };
   const removeInsertedParagraph = (blockIndex: number, idx: number) => {
     updateManualState((prev) => {
@@ -475,7 +776,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     });
   };
   const handleContextSelection = (blockIndex: number, containerEl: HTMLElement) => {
-    if (!canManualMarkup || busy) return;
+    if (!canManualMarkup || busy || busyRef.current) return;
     const draft = manualState.blocks[blockIndex];
     if (draft?.deleteBlock || draft?.customText !== undefined || manualEditingBlock === blockIndex) return;
     const sel = window.getSelection();
@@ -524,7 +825,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     });
   };
   const submitSelectionPopup = () => {
-    if (!selectionPopup) return;
+    if (!selectionPopup || busyRef.current) return;
     if (selectionPopup.mode === "replace") {
       const ok = applyOpToBlock(selectionPopup.blockIndex, {
         id: nextOpId(),
@@ -554,19 +855,96 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
       }
     }
   };
-  const finish=async(mode:"reviewed"|"all"|"none")=>{
-    if(!change||busyRef.current||!pending)return;
-    if (mode === "none") {
-      setManualByScope((current) => {
-        const copy = { ...current };
-        delete copy[scopeKey];
-        return copy;
-      });
-      setSelectionPopup(null);
-      cancelManualBlockEdit();
-      cancelAddAfter();
-      cancelInlineEdit();
+  // 其他章节尚未提交的编辑成果：手动批改/删段、新增段落、未完成输入框、AI 微调与修订选择。
+  const scopeEditSummaries = React.useMemo(() => {
+    const list: Array<{ key: string; title: string; kinds: string[] }> = [];
+    for (const section of reviewScopes) {
+      const kinds: string[] = [];
+      const manual = manualByScope[section.key];
+      if (manual) {
+        if (Object.keys(manual.blocks ?? {}).length > 0) kinds.push(translator("手动批改与删段"));
+        const inserted = Object.values(manual.insertBlocksAfter ?? {}).reduce(
+          (sum, items) => sum + ((items as string[] | undefined)?.length ?? 0),
+          0,
+        );
+        if (inserted > 0) kinds.push(translator("新增段落"));
+      }
+      const manualDraft = manualEditorByScope[section.key];
+      if (manualDraft && (manualDraft.blockIndex !== null || manualDraft.addingBlock !== null)) {
+        kinds.push(translator("未完成的手动编辑"));
+      }
+      const inlineDraft = inlineEditorByScope[section.key];
+      if (inlineDraft && inlineDraft.key !== null) kinds.push(translator("未完成的 AI 原地微调"));
+      const prefix = section.key + ":";
+      if (Object.keys(drafts).some((draftKey) => draftKey.startsWith(prefix))) kinds.push(translator("AI 修订选择"));
+      if (kinds.length > 0) list.push({ key: section.key, title: section.title, kinds });
     }
+    return list;
+  }, [reviewScopes, manualByScope, manualEditorByScope, inlineEditorByScope, drafts, translator]);
+  const otherScopeEdits = React.useMemo(
+    () => scopeEditSummaries.filter((entry) => entry.key !== scopeKey),
+    [scopeEditSummaries, scopeKey],
+  );
+  // 清除指定 scope 的全部临时草稿：已提交章节不得再恢复已经应用的旧内容。
+  const clearScopeEdits = React.useCallback((key: string) => {
+    setManualByScope((current) => {
+      const copy = { ...current };
+      delete copy[key];
+      return copy;
+    });
+    setManualEditorByScope((current) => {
+      const copy = { ...current };
+      delete copy[key];
+      return copy;
+    });
+    setInlineEditorByScope((current) => {
+      const copy = { ...current };
+      delete copy[key];
+      return copy;
+    });
+    setDrafts((current) => {
+      const copy = { ...current };
+      const prefix = key + ":";
+      for (const draftKey of Object.keys(copy)) {
+        if (draftKey.startsWith(prefix)) delete copy[draftKey];
+      }
+      return copy;
+    });
+  }, []);
+  // 提交模式必须在确认瞬间按当前审阅状态重新计算，绝不使用确认面板打开时的旧模式。
+  const resolveSubmitMode = () => (wholeBatch || (!reviewed && !hasManualEdits) ? "all" : "reviewed");
+  // 草稿清理一律延后到对应请求成功之后：请求前校验、异常与失败都不得清空任何章节编辑。
+  const applySuccessCleanup = (key: string, discardKeys?: string[]) => {
+    clearScopeEdits(key);
+    for (const other of discardKeys ?? []) clearScopeEdits(other);
+    setSelectionPopupByScope({});
+    setTouchSheetByScope({});
+    setUndoConfirm(null);
+  };
+  const finish=async(mode:"reviewed"|"all"|"none",options?:{bypassGuard?:boolean;keepOthers?:boolean;discardOthers?:string[]})=>{
+    if(!change||busyRef.current||!pending)return;
+    // 提交前再次校验编辑归属：只允许当前 scope 的临时编辑进入当前 change.id，
+    // 其他章节的未完成草稿必须继续留在各自 scope，不能进入本次请求。
+    const submitScopeKey = scopeKey;
+    const inlineOwner = inlineEditorByScope[submitScopeKey];
+    const manualOwner = manualEditorByScope[submitScopeKey];
+    if (!scope || scope.key !== submitScopeKey || (inlineOwner && inlineOwner.scopeKey !== submitScopeKey) || (manualOwner && manualOwner.scopeKey !== submitScopeKey)) {
+      setError(translator("应用失败"));
+      return;
+    }
+    // 其他章节的未提交编辑不得被静默丢弃：先给出明确确认，且确认必须对应当前编辑状态。
+    if (!options?.bypassGuard && otherScopeEdits.length > 0) {
+      setError("");
+      setReviewNotice("");
+      setCrossScopeGuard({
+        intent: mode === "none" ? "reject" : "submit",
+        entries: otherScopeEdits,
+        canKeepOthers: change.id !== changeId,
+        revision: editRevisionRef.current,
+      });
+      return;
+    }
+    setReviewNotice("");
     // 若作者正在微调/新增输入框内未点「完成」就直接点顶部「确认审阅结果」，自动折入当前输入内容避免丢字
     const draftsByUnitId: Record<string, UnitReviewDraft | undefined> = {};
     for (const unit of units) {
@@ -628,11 +1006,21 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
             };
         const result=await commitAgent(agentRun,{selections:[selection]},bridge);
         const saved=result.changes.find(c=>c.id===change.id);
+        applySuccessCleanup(submitScopeKey, options?.discardOthers);
+        if (options?.keepOthers) {
+          setReviewNotice(translator("本章已提交；其他章节的未提交编辑已保留，请继续处理。"));
+          return;
+        }
         const id=scope?.chapterId || saved?.appliedId || saved?.targetId;
         if(id)window.dispatchEvent(new CustomEvent("yanfield:agent-navigate",{detail:{kind:"chapter",id}}));
       }else{
         const result=await apiPatch<AgentRun>(`/api/ai/agent/${agentRun.id}`,{op:"reject",changeId:change.id,novelId:agentRun.novelId});
         broadcastRun(result);notifyDataChanged("agent");
+        applySuccessCleanup(submitScopeKey, options?.discardOthers);
+        if (options?.keepOthers) {
+          setReviewNotice(translator("本章已处理；其他章节的未提交编辑已保留，请继续处理。"));
+          return;
+        }
       }
       onClose();
     }catch(e){
@@ -640,6 +1028,26 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
       setError(detail?`${e instanceof Error?e.message:translator("应用失败")}：${detail}`:e instanceof Error?e.message:translator("应用失败"));
     }
     finally{busyRef.current=false;setBusy(false);}
+  };
+  // 编辑或审阅选择一旦变化，立即撤销已经打开的提交前确认，避免按过期范围执行。
+  React.useEffect(() => {
+    setCrossScopeGuard(null);
+  }, [editRevision]);
+  const confirmCrossScopeGuard = (action: "keep" | "discard") => {
+    const guard = crossScopeGuard;
+    if (!guard) return;
+    if (guard.revision !== editRevisionRef.current) {
+      setCrossScopeGuard(null);
+      setReviewNotice(translator("编辑内容已变化，原确认已失效，请重新确认。"));
+      return;
+    }
+    const nextMode = guard.intent === "reject" ? "none" : resolveSubmitMode();
+    setCrossScopeGuard(null);
+    if (action === "keep") {
+      void finish(nextMode, { bypassGuard: true, keepOthers: true });
+      return;
+    }
+    void finish(nextMode, { bypassGuard: true, discardOthers: guard.entries.map((entry) => entry.key) });
   };
   // 只记录选择，不自动提交：作者需要能先把每段都看一遍，再决定提交哪些。
   const choose=(id:string,keep:boolean)=>{
@@ -682,7 +1090,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     const canEdit = pending && !wholeBatch && item.type !== "removed";
     const hasFineTuning = outcome.isCustomized || Boolean(draft?.hunkChoices);
 
-    const stopIdx = unitStopIndexMap.get(index);
+    const stopIdx = unitNavIndex.get(index);
     if(pending && draft?.decision!==undefined && !isEditing)return <section key={item.id} data-change-index={index} data-review-stop={stopIdx} className={cn("pl-4 border-l-2 my-5", draft.decision?"border-jade/50":"border-danger/40")}>
       <button type="button" disabled={busy} className={cn("text-[10px] font-sans mb-1", draft.decision?"text-jade":"text-danger/80")} onClick={()=>reopenCollapsed(item.id)}>
         {draft.decision
@@ -754,7 +1162,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                   key={hunk.id}
                   type="button"
                   data-hunk-id={hunk.id}
-                  data-hunk-accepted={accepted?"true":"false"}
+                  data-hunk-accepted={accepted?"true":"false"} disabled={busy}
                   title={tip}
                   className={cn("focus-visible:outline-accent focus-visible:outline-2 transition-colors align-baseline cursor-pointer inline", cls, accepted?"hover:bg-danger/20":"hover:bg-surface-3", touchHunkClass)}
                   onClick={()=>updateDraft(item.id, toggleUnitHunk(item, draft, hunk.id))}
@@ -772,8 +1180,10 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
           <textarea
             ref={editTextareaRef}
             value={editValue}
-            onChange={(e)=>setEditValue(e.target.value)}
+            disabled={busy}
+            onChange={(e)=>updateInlineEditor((current) => (current ? { ...current, value: e.target.value } : null))}
             onKeyDown={(e)=>{
+              if (busyRef.current) return;
               if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                 e.preventDefault();
                 commitInlineEdit(item);
@@ -820,7 +1230,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                     key={hunk.id}
                     type="button"
                     data-hunk-id={hunk.id}
-                    data-hunk-accepted={accepted?"true":"false"}
+                    data-hunk-accepted={accepted?"true":"false"} disabled={busy}
                     title={tip}
                     className={cn("focus-visible:outline-accent focus-visible:outline-2 transition-colors align-baseline cursor-pointer inline", cls, accepted?"hover:bg-jade/20":"hover:bg-surface-3", touchHunkClass)}
                     onDoubleClick={(e)=>e.stopPropagation()}
@@ -838,7 +1248,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                     key={hunk.id}
                     type="button"
                     data-hunk-id={hunk.id}
-                    data-hunk-accepted={accepted?"true":"false"}
+                    data-hunk-accepted={accepted?"true":"false"} disabled={busy}
                     title={tip}
                     className={cn(
                       "focus-visible:outline-accent focus-visible:outline-2 transition-colors align-baseline cursor-pointer inline",
@@ -863,7 +1273,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                   key={hunk.id}
                   type="button"
                   data-hunk-id={hunk.id}
-                  data-hunk-accepted={accepted?"true":"false"}
+                  data-hunk-accepted={accepted?"true":"false"} disabled={busy}
                   title={tip}
                   className={cn("focus-visible:outline-accent focus-visible:outline-2 transition-colors align-baseline cursor-pointer inline", cls, accepted?"hover:bg-jade/20":"hover:bg-surface-2", touchHunkClass)}
                   onDoubleClick={(e)=>e.stopPropagation()}
@@ -884,7 +1294,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
     const insertedAfter = manualState.insertBlocksAfter[blockIndex] ?? [];
     const blockLocks = chapterLocks.filter(lock => lock.status === "active" && block.text.includes(lock.quote));
     const blockViolated = resolved.modified && findLockViolations(block.text, resolved.deleteBlock ? "" : resolved.effectiveText, blockLocks).length > 0;
-    const stopIdx = manualStopIndexMap.get(blockIndex);
+    const stopIdx = manualNavIndex.get(blockIndex);
     const segments = renderMarkupSegments(original, draft?.ops ?? []);
 
     return (
@@ -987,8 +1397,10 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
             <textarea
               ref={manualTextareaRef}
               value={manualEditValue}
-              onChange={(e) => setManualEditValue(e.target.value)}
+              disabled={busy}
+              onChange={(e) => updateManualEditor((current) => (current ? { ...current, value: e.target.value } : null))}
               onKeyDown={(e) => {
+                if (busyRef.current) return;
                 if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                   e.preventDefault();
                   commitManualBlockEdit(blockIndex);
@@ -1048,7 +1460,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                   <button
                     key={`d_${seg.opId}_${i}`}
                     type="button"
-                    data-markup-op={seg.opId}
+                    data-markup-op={seg.opId} disabled={busy}
                     data-markup-kind="deleted"
                     title={translator("点击撤销此批改")}
                     className='hover:bg-danger/20 transition-colors decoration-[1.5px] decoration-danger/60 line-through text-danger align-baseline px-0.5 bg-danger/10 rounded-[3px] cursor-pointer inline'
@@ -1057,7 +1469,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                       // 触屏先弹单步确认气泡防误触；桌面端保持一键撤销。
                       if (!touchMode) { removeOpFromBlock(blockIndex, seg.opId); return; }
                       e.stopPropagation();
-                      setUndoConfirm({ blockIndex, opId: seg.opId });
+                      setUndoConfirm({ scopeKey, blockIndex, opId: seg.opId });
                     }}
                   >
                     {seg.text}
@@ -1076,7 +1488,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                   onClick={(e) => {
                     if (!touchMode) { removeOpFromBlock(blockIndex, seg.opId); return; }
                     e.stopPropagation();
-                    setUndoConfirm({ blockIndex, opId: seg.opId });
+                    setUndoConfirm({ scopeKey, blockIndex, opId: seg.opId });
                   }}
                 >
                   {seg.text}
@@ -1086,11 +1498,12 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
           </p>
         )}
 
-        {undoConfirm?.blockIndex === blockIndex ? (
+        {undoConfirm?.scopeKey === scopeKey && undoConfirm.blockIndex === blockIndex ? (
           <MarkupUndoBubble
             open
             onCancel={() => setUndoConfirm(null)}
             onConfirm={() => {
+              if (undoConfirm.scopeKey !== scopeKey) return;
               applyTouch({ kind: "undo-op", blockIndex, opId: undoConfirm.opId });
               setUndoConfirm(null);
             }}
@@ -1106,8 +1519,8 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
                   {canManualMarkup ? (
                     <button
                       type="button"
-                      disabled={busy}
                       className='hover:text-danger transition-colors text-ink-3 ml-auto'
+                      disabled={busy}
                       onClick={() => removeInsertedParagraph(blockIndex, idx)}
                     >
                       {translator("撤销此批改")}
@@ -1125,8 +1538,10 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
             <textarea
               ref={addAfterTextareaRef}
               value={addAfterValue}
-              onChange={(e) => setAddAfterValue(e.target.value)}
+              disabled={busy}
+              onChange={(e) => updateManualEditor((current) => (current ? { ...current, addValue: e.target.value } : null))}
               onKeyDown={(e) => {
+                if (busyRef.current) return;
                 if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                   e.preventDefault();
                   commitAddAfter(blockIndex);
@@ -1177,12 +1592,69 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
         {total===1?<Button size="sm" variant="ghost" className='text-[11px] px-2 h-7 mr-auto' icon={<LocateFixed className='size-3'/>} onClick={()=>jump(0)}>{translator("定位改动")}</Button>:null}
         {pending?<><Button size="sm" variant="ghost" className='text-[11px] px-2 h-7' disabled={busy} onClick={()=>void finish("none")}>{translator("全部还原")}</Button><Button size="sm" variant="secondary" className='hover:bg-accent/20 shadow-none text-accent text-[11px] px-3 bg-accent/10 border-accent/20 h-7 ml-auto' loading={busy} disabled={!units.length && !hasManualEdits} icon={<Check className='size-3'/>} onClick={()=>void finish(wholeBatch || (!reviewed && !hasManualEdits) ? "all" : "reviewed")}>{wholeBatch ? translator("应用此项") : (reviewed || hasManualEdits) ? translator("确认审阅结果") : translator("全部保留")}</Button></>:null}
       </div>
+      {crossScopeGuard ? (
+        <div data-testid="agent-cross-scope-guard" className='py-3 px-4 bg-paper/70 border-line/60 border-t space-y-2'>
+          <p className='text-ink text-[11px] font-sans'>
+            {crossScopeGuard.intent === "reject"
+              ? translator("其他章节仍有未提交的编辑。还原当前章节会放弃本章全部修订并恢复原文。")
+              : translator("其他章节仍有未提交的编辑。提交当前章节只会写入本章已确认的修订。")}
+          </p>
+          <ul className='text-ink-3 text-[11px] font-sans space-y-1'>
+            {crossScopeGuard.entries.map((entry) => (
+              <li key={entry.key}>{entry.title}：{entry.kinds.join("、")}</li>
+            ))}
+          </ul>
+          <div className='gap-2 items-center flex-wrap flex'>
+            <Button size="sm" variant="ghost" className='text-[11px] px-2.5 h-7' onClick={()=>{setCrossScopeGuard(null);setReviewNotice("");}}>{translator("返回处理")}</Button>
+            {crossScopeGuard.canKeepOthers ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                className='text-[11px] px-2.5 h-7'
+                onClick={() => confirmCrossScopeGuard("keep")}
+              >
+                {crossScopeGuard.intent === "reject"
+                  ? translator("仅还原当前章节并保留其他章节编辑")
+                  : translator("仅提交本章并保留其他章节编辑")}
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="ghost"
+              className='text-danger text-[11px] px-2.5 h-7'
+              onClick={() => confirmCrossScopeGuard("discard")}
+            >
+              {crossScopeGuard.intent === "reject"
+                ? translator("放弃其他章节编辑并还原当前章节")
+                : translator("放弃其他章节编辑并提交本章")}
+            </Button>
+          </div>
+          <ul className='text-ink-4 text-[10px] font-sans space-y-1'>
+            <li>{translator("返回处理：不做任何提交，所有章节的编辑保持不变。")}</li>
+            {crossScopeGuard.canKeepOthers ? (
+              <li>
+                {crossScopeGuard.intent === "reject"
+                  ? translator("仅还原当前章节并保留其他章节编辑：只放弃本章修订，其他章节的编辑继续保留。")
+                  : translator("仅提交本章并保留其他章节编辑：只提交本章修订，其他章节的编辑继续保留。")}
+              </li>
+            ) : (
+              <li>{translator("本次操作会结束本轮审阅，无法同时保留其他章节编辑，请先返回处理其他章节。")}</li>
+            )}
+            <li>
+              {crossScopeGuard.intent === "reject"
+                ? translator("放弃其他章节编辑并还原当前章节：丢弃上面列出的编辑，并放弃本章全部修订。")
+                : translator("放弃其他章节编辑并提交本章：丢弃上面列出的编辑，并只提交本章修订。")}
+            </li>
+          </ul>
+        </div>
+      ) : null}
       <div className='py-2 px-4 bg-paper/40 border-line/60 border-t'>
         <div className='text-ink-4 leading-relaxed text-[10px] gap-y-1 gap-x-3 items-center flex-wrap flex'>
           {pending?<><span className='gap-1 items-center inline-flex'><span aria-hidden className='ring-jade/40 ring-1 bg-jade-soft rounded-[2px] size-2'/><span className='text-jade'>{translator("新增")}</span></span><span className='gap-1 items-center inline-flex'><span aria-hidden className='ring-danger/40 ring-1 bg-danger/15 rounded-[2px] size-2'/><span className='text-danger/80'>{translator("删除（划线）")}</span></span><span className='gap-1 items-center inline-flex'><span aria-hidden className='ring-sky-500/40 ring-1 bg-sky-500/20 rounded-[2px] size-2'/><span className='dark:text-sky-300 text-sky-700'>{translator("手动批改")}</span></span><span className='gap-1 items-center inline-flex'><span aria-hidden className='bg-surface-2 border-ink-4/60 border-dashed border rounded-[2px] size-2'/><span className='text-ink-3'>{translator("已退回原文")}</span></span></>:null}
           <span>{pending?wholeBatch?translator("此候选会整体应用，包含正文和其他章节改动。"):translator("「全部保留」会直接写入修订。可点击高亮片段逐处开关、划选未改动段落进行划线删除/替换/插入或双击微调，最后点「确认审阅结果」原子落盘。"):translator("本轮修改的历史快照，关闭即可返回当前正文。")}</span>
         </div>
         {error?<p role="alert" className='text-danger text-[11px] mt-2'>{error}</p>:null}
+        {reviewNotice?<p data-testid="agent-review-notice" className='text-ink-2 text-[11px] mt-2'>{reviewNotice}</p>:null}
       </div>
     </div>
     {selectionPopup && canManualMarkup ? (
@@ -1256,6 +1728,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
             <input
               ref={popupInputRef}
               type="text"
+              disabled={busy}
               value={selectionPopup.inputValue}
               onChange={(e) => setSelectionPopup({ ...selectionPopup, inputValue: e.target.value })}
               onKeyDown={(e) => {
@@ -1272,7 +1745,7 @@ export function AgentReview({initial,changeId,focus,onClose}:{initial:AgentRun;c
             />
             <button
               type="button"
-              disabled={selectionPopup.mode === "insert" && !selectionPopup.inputValue}
+              disabled={busy || (selectionPopup.mode === "insert" && !selectionPopup.inputValue)}
               className='disabled:opacity-40 text-white text-[11px] px-2 bg-accent rounded items-center h-7 inline-flex'
               onClick={submitSelectionPopup}
             >
