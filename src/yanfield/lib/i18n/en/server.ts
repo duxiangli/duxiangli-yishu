@@ -558,6 +558,7 @@ export const server: Record<string, TranslateValue> = {
   "styleDna.summary 必须是字符串": "styleDna.summary has to be a string",
   "styleDna.forbiddenWords 格式不正确": "styleDna.forbiddenWords is malformed",
   "goldenSnippets 格式不正确": "goldenSnippets is malformed",
+  "goldenSnippets 操作不合法": "Invalid goldenSnippets operation",
   "闪念内容不能为空": "A spark needs some content",
   "闪念不存在": "Spark not found",
   "无法保存闪念": "Couldn't save spark",

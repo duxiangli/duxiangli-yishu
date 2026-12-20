@@ -17,6 +17,11 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const serverEntry = path.join(root, "dist", "standalone", "server.mjs");
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "yanfield-settings-memes-e2e-"));
+// 仅用于 4b-4B 受控延迟验证的测试激励；正常回归不设置这些变量。
+const delayAppMs = Math.max(0, Number(process.env.YANFIELD_E2E_DELAY_APP_MS || 0) || 0);
+const delaySettingsMs = Math.max(0, Number(process.env.YANFIELD_E2E_DELAY_SETTINGS_MS || 0) || 0);
+const startCollapsed = process.env.YANFIELD_E2E_START_COLLAPSED === "1";
+const delayedHits = { app: 0, settings: 0 };
 
 /* ---------------- 服务端（隔离临时库） ---------------- */
 
@@ -214,12 +219,19 @@ async function connectCdp(wsUrl) {
 
 const DEEP = "const __all = (sel, root) => { const out = []; const walk = (node) => { for (const el of node.querySelectorAll('*')) { if (el.matches && el.matches(sel)) out.push(el); if (el.shadowRoot) walk(el.shadowRoot); } }; walk(root || document); return out; };";
 const visibleExpr = "(el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0)";
+const ACTIONABLE_FN = "const __actionable = (n) => { if (!n) return false; const r = n.getBoundingClientRect(); const s = getComputedStyle(n); return !n.disabled && n.getAttribute('aria-disabled') !== 'true' && r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden' && s.pointerEvents !== 'none'; };";
+const ariaButtonStateExpr = (label) =>
+  "(() => { " + DEEP + ACTIONABLE_FN + " const list = __all('[aria-label]').filter(n => n.getAttribute('aria-label') === " + JSON.stringify(label) + "); const el = list.find(__actionable) || list[0] || null; if (!el) return { found: false, actionable: false, pressed: null, display: '', width: 0, height: 0, disabled: false }; const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return { found: true, actionable: __actionable(el), pressed: el.getAttribute('aria-pressed'), display: s.display, visibility: s.visibility, pointerEvents: s.pointerEvents, width: r.width, height: r.height, disabled: Boolean(el.disabled) }; })()";
+const clickActionableAriaExpr = (label) =>
+  "(() => { " + DEEP + ACTIONABLE_FN + " const el = __all('[aria-label]').find(n => n.getAttribute('aria-label') === " + JSON.stringify(label) + " && __actionable(n)); if (!el) return false; el.click(); return true; })()";
+const roleTabStateExpr = (label) =>
+  "(() => { " + DEEP + ACTIONABLE_FN + " const list = __all('[role=tab]').filter(n => (n.textContent || '').trim() === " + JSON.stringify(label) + "); const el = list.find(__actionable) || list[0] || null; if (!el) return { found: false, actionable: false, width: 0, height: 0, display: '' }; const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return { found: true, actionable: __actionable(el), width: r.width, height: r.height, display: s.display, visibility: s.visibility }; })()";
+const clickActionableTabExpr = (label) =>
+  "(() => { " + DEEP + ACTIONABLE_FN + " const el = __all('[role=tab]').find(n => (n.textContent || '').trim() === " + JSON.stringify(label) + " && __actionable(n)); if (!el) return false; el.click(); return true; })()";
+const editorDiagnosticExpr = () =>
+  "(() => { " + DEEP + " const toggle = " + ariaButtonStateExpr("切换目录栏") + "; const tabs = __all('[role=tab]').map(t => { const r = t.getBoundingClientRect(); return { label: (t.textContent || '').trim(), width: r.width, height: r.height, display: getComputedStyle(t).display }; }); const aside = __all('[aria-label=\"目录、章纲、设定、档案与叙事\"]')[0] || null; const ar = aside ? aside.getBoundingClientRect() : null; return { viewport: { w: window.innerWidth, h: window.innerHeight, desktopMq: window.matchMedia('(min-width:48rem)').matches, mobileMq: window.matchMedia('(max-width:47.999rem)').matches }, path: sessionStorage.getItem('yanfield:dsh-path'), toggle, aside: aside ? { found: true, width: ar.width, height: ar.height, display: getComputedStyle(aside).display, ariaHidden: aside.getAttribute('aria-hidden') } : { found: false }, tabs, memesPanel: __all('[data-yf-layout=memes]').length }; })()";
 const clickTextExpr = (text) =>
   "(() => { " + DEEP + " const node = __all('button').find(el => (el.textContent || '').trim() === " + JSON.stringify(text) + " && " + visibleExpr + "); if (!node) return false; node.click(); return true; })()";
-const clickAriaExpr = (label) =>
-  "(() => { " + DEEP + " const node = __all('[aria-label]').find(el => el.getAttribute('aria-label') === " + JSON.stringify(label) + " && " + visibleExpr + "); if (!node) return false; node.click(); return true; })()";
-const clickTabExpr = (label) =>
-  "(() => { " + DEEP + " const node = __all('[role=tab]').find(el => (el.textContent || '').trim() === " + JSON.stringify(label) + "); if (!node) return false; node.click(); return true; })()";
 const dialogClickExpr = (text) =>
   "(() => { " + DEEP + " const dialogs = __all('[role=dialog]').filter(d => !d.hasAttribute('data-yf-drawer-side') && " + visibleExpr.replace(/el/g, "d") + "); const dlg = dialogs[dialogs.length - 1]; if (!dlg) return false; const btn = [...dlg.querySelectorAll('button')].find(b => (b.textContent || '').trim() === " + JSON.stringify(text) + "); if (!btn) return false; btn.click(); return true; })()";
 const dialogCountExpr =
@@ -315,41 +327,93 @@ try {
     if (params.canceled || params.errorText === "ERR_ABORTED" || params.errorText === "ERR_BLOCKED_BY_CLIENT") return;
     badRequests.push("FAILED " + params.errorText);
   });
+  const delayedPatterns = [];
+  if (delayAppMs > 0) delayedPatterns.push("*app.js*");
+  if (delaySettingsMs > 0) delayedPatterns.push("*api/settings*");
+  if (delayedPatterns.length > 0) {
+    cdp.on("Fetch.requestPaused", (params) => {
+      const url = params.request?.url ?? "";
+      const kind = url.includes("/api/settings") ? "settings" : url.includes("app.js") ? "app" : "";
+      const delay = kind === "settings" ? delaySettingsMs : kind === "app" ? delayAppMs : 0;
+      if (kind && delay > 0) delayedHits[kind] += 1;
+      const resume = () => { void cdp.send("Fetch.continueRequest", { requestId: params.requestId }).catch(() => undefined); };
+      if (delay > 0) setTimeout(resume, delay);
+      else resume();
+    });
+    await cdp.send("Fetch.enable", { patterns: delayedPatterns.map((urlPattern) => ({ urlPattern, requestStage: "Request" })) });
+  }
 
   const evaluate = async (expression) => {
     const res = await cdp.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
     if (res.exceptionDetails) throw new Error("页面求值异常：" + (res.exceptionDetails.exception?.description ?? res.exceptionDetails.text));
     return res.result.value;
   };
+  let currentViewport = { width: 1280, height: 800, mobile: false };
+  const waitViewport = async (width, height) => {
+    const desktop = width >= 768;
+    await pollUntil(
+      () => evaluate("(() => ({ w: window.innerWidth, h: window.innerHeight, mq: window.matchMedia('(min-width:48rem)').matches }))()"),
+      (state) => Boolean(state && state.w === width && state.h === height && state.mq === desktop),
+      15000,
+      "视口与媒体查询就绪（" + width + "×" + height + "）",
+    );
+  };
   const setViewport = async (width, height, mobile) => {
     await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
+    currentViewport = { width, height, mobile };
+    await waitViewport(width, height);
   };
   const waitApp = async () => {
     await pollUntil(() => evaluate("document.readyState"), (s) => s === "complete", 20000, "页面加载");
     await pollUntil(() => evaluate("!!document.querySelector('#root') && document.querySelector('#root').children.length > 0"), Boolean, 20000, "应用挂载");
   };
   const goto = async (url) => { await cdp.send("Page.navigate", { url }); await waitApp(); };
+  let navigationSeq = 0;
   /** SPA 路由是内存 + sessionStorage（yanfield:dsh-path），无 URL 深链：写路径后重载即达。 */
   const gotoRoute = async (route) => {
-    await evaluate("sessionStorage.setItem('yanfield:dsh-path', " + JSON.stringify(route) + ")");
+    const token = "e2e-nav-" + Date.now() + "-" + (navigationSeq += 1);
+    await evaluate("window.__yfE2ENavigationToken = " + JSON.stringify(token) + "; sessionStorage.setItem('yanfield:dsh-path', " + JSON.stringify(route) + ")");
     await cdp.send("Page.reload");
-    await waitApp();
+    await pollUntil(
+      async () => {
+        try {
+          return await evaluate("(() => ({ token: window.__yfE2ENavigationToken || null, ready: document.readyState, root: !!document.querySelector('#root') && document.querySelector('#root').children.length > 0, path: sessionStorage.getItem('yanfield:dsh-path') }))()");
+        } catch { return null; }
+      },
+      (state) => {
+        if (!state || state.token === token || state.ready !== "complete" || !state.root) return false;
+        if (state.path === route) return true;
+        return route.startsWith("/editor/") && typeof state.path === "string" && state.path.startsWith(route + "?");
+      },
+      20000,
+      "刷新后的新文档与路由（" + route + "）",
+    );
+    await waitViewport(currentViewport.width, currentViewport.height);
+    if (route.startsWith("/editor/")) {
+      await pollUntil(() => evaluate(hasSelectorExpr("[aria-label=切换目录栏]")), Boolean, 20000, "目标编辑器顶栏就绪");
+    }
   };
   const openMemeTab = async (mobile) => {
     if (mobile) {
-      // 移动端目录抽屉改由章节名按钮「打开章节目录」开启（旧「切换目录栏」已隐藏到 md+）
-      let openedDir = await evaluate(clickAriaExpr("打开章节目录"));
-      if (!openedDir) openedDir = await evaluate(clickAriaExpr("切换目录栏"));
-      assert.equal(openedDir, true, "移动端必须能打开目录抽屉");
-      await pollUntil(() => evaluate(clickTabExpr("梗库")), Boolean, 10000, "梗库页签（抽屉）");
+      // 移动端保持原目录抽屉：章节名按钮「打开章节目录」。
+      await pollUntil(() => evaluate(ariaButtonStateExpr("打开章节目录")), (state) => Boolean(state && state.actionable), 15000, "移动端目录按钮可见可操作");
+      assert.equal(await evaluate(clickActionableAriaExpr("打开章节目录")), true, "移动端必须能打开目录抽屉");
+      await pollUntil(() => evaluate(roleTabStateExpr("梗库")), (state) => Boolean(state && state.actionable), 15000, "移动端梗库页签可见可操作");
+      assert.equal(await evaluate(clickActionableTabExpr("梗库")), true, "移动端点击梗库页签");
     } else {
-      const hasTab = await evaluate("(() => { " + DEEP + " return __all('[role=tab]').some(t => (t.textContent || '').trim() === '梗库' && t.getBoundingClientRect().width > 0); })()");
-      if (!hasTab) {
-        assert.equal(await evaluate(clickAriaExpr("切换目录栏")), true, "桌面端必须能展开左栏");
+      await pollUntil(() => evaluate(ariaButtonStateExpr("切换目录栏")), (state) => Boolean(state && state.actionable), 15000, "桌面目录栏按钮可见可操作");
+      await pollUntil(() => evaluate(hasSelectorExpr('[aria-label="目录、章纲、设定、档案与叙事"]')), Boolean, 15000, "桌面编辑器左栏容器就绪");
+      const before = await evaluate(ariaButtonStateExpr("切换目录栏"));
+      assert.ok(before && (before.pressed === "true" || before.pressed === "false"), "桌面目录栏按钮必须暴露 aria-pressed 状态");
+      if (before.pressed === "false") {
+        assert.equal(await evaluate(clickActionableAriaExpr("切换目录栏")), true, "桌面端必须能展开左栏");
+        await pollUntil(() => evaluate(ariaButtonStateExpr("切换目录栏")), (state) => Boolean(state && state.pressed === "true"), 10000, "桌面左栏展开状态生效");
       }
-      await pollUntil(() => evaluate(clickTabExpr("梗库")), Boolean, 10000, "梗库页签");
+      // 已展开时绝不盲点开关；等待设置加载与真实可见可操作的梗库页签。
+      await pollUntil(() => evaluate(roleTabStateExpr("梗库")), (state) => Boolean(state && state.actionable), 20000, "梗库页签可见可操作（含慢 settings）");
+      assert.equal(await evaluate(clickActionableTabExpr("梗库")), true, "桌面点击梗库页签");
     }
-    await pollUntil(() => evaluate(hasSelectorExpr('[data-yf-layout=memes]')), Boolean, 10000, "梗库面板挂载");
+    await pollUntil(() => evaluate(hasSelectorExpr('[data-yf-layout=memes]')), Boolean, 15000, "梗库面板挂载");
   };
   const chipNumbers = async () => {
     const chips = await evaluate(chipsExpr);
@@ -486,6 +550,13 @@ try {
   await setViewport(1280, 800, false);
   await gotoRoute("/editor/" + novel.id);
   await pollUntil(() => evaluate(hasSelectorExpr('[aria-label=切换目录栏]')), Boolean, 20000, "编辑器挂载");
+  if (startCollapsed) {
+    await pollUntil(() => evaluate(hasSelectorExpr('[aria-label="目录、章纲、设定、档案与叙事"]')), Boolean, 15000, "受控场景：桌面左栏容器就绪");
+    const beforeCollapse = await evaluate(ariaButtonStateExpr("切换目录栏"));
+    assert.equal(beforeCollapse && beforeCollapse.pressed, "true", "受控场景：初始左栏应处于展开状态");
+    assert.equal(await evaluate(clickActionableAriaExpr("切换目录栏")), true, "受控场景：收起左栏");
+    await pollUntil(() => evaluate(ariaButtonStateExpr("切换目录栏")), (state) => Boolean(state && state.pressed === "false"), 10000, "受控场景：左栏收起状态生效");
+  }
   await openMemeTab(false);
   await pollUntil(() => evaluate(cardVisibleExpr("测试梗一")), Boolean, 15000, "梗卡片渲染");
   let cards = await evaluate(cardButtonsExpr);
@@ -611,11 +682,20 @@ try {
 
   console.log("[settings-memes-e2e] 实测数值对照表：");
   for (const row of results) console.log("PASS " + row.name + (row.detail ? " | " + JSON.stringify(row.detail) : ""));
+  if (delayedPatterns.length > 0 || startCollapsed) {
+    console.log("[settings-memes-e2e] 受控激励=" + JSON.stringify({ delayAppMs, delaySettingsMs, delayedHits, startCollapsed }));
+  }
   console.log("[settings-memes-e2e] ALL " + results.length + " CHECKS PASSED");
 } catch (error) {
   console.error("[settings-memes-e2e] FAILED:", error && error.stack || error);
   if (pageErrors.length) console.error("页面异常：" + JSON.stringify(pageErrors.slice(0, 5)));
   if (badRequests.length) console.error("失败请求：" + JSON.stringify(badRequests.slice(0, 10)));
+  if (cdp) {
+    try {
+      const diagnostic = await cdp.send("Runtime.evaluate", { expression: editorDiagnosticExpr(), returnByValue: true, awaitPromise: true });
+      if (!diagnostic.exceptionDetails) console.error("[settings-memes-e2e] 失败诊断=", JSON.stringify(diagnostic.result?.value));
+    } catch { /* 页面已不可用 */ }
+  }
   process.exitCode = 1;
 } finally {
   if (cdp) cdp.close();

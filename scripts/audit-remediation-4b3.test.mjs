@@ -780,9 +780,9 @@ try {
       ["这本书讲什么？主角是谁？想写出什么感觉？", "src/yanfield/components/library/EditNovelDialog.tsx:175"],
       ["全书目标字数", "src/yanfield/components/library/EditNovelDialog.tsx:182"],
       ["0 表示不设置", "src/yanfield/components/library/EditNovelDialog.tsx:183"],
-      ["访问令牌由系统凭据库加密保存", "src/yanfield/components/settings/CloudSyncSection.tsx:26"],
-      ["当前系统不支持系统凭据库，访问令牌以明文保存在本机偏好文件", "src/yanfield/components/settings/CloudSyncSection.tsx:27"],
-      ["尚未保存访问令牌", "src/yanfield/components/settings/CloudSyncSection.tsx:28"],
+      ["访问令牌由系统凭据库加密保存", "src/yanfield/components/settings/CloudSyncSection.tsx:44"],
+      ["当前系统不支持系统凭据库，访问令牌以明文保存在本机偏好文件", "src/yanfield/components/settings/CloudSyncSection.tsx:45"],
+      ["尚未保存访问令牌", "src/yanfield/components/settings/CloudSyncSection.tsx:46"],
     ];
     for (const [key, location] of expectedLocations) {
       const locations = json.used[key] ?? [];

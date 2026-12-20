@@ -151,7 +151,10 @@ export function SettingsDialog(props: SettingsDialogProps) {
   const tr = useT();
   const mounted = ui.useMounted();
   const query = useApi<AppSettings>("/api/settings");
-  const editor = useSettingsEditor(query.data, (next) => query.setData(next));
+  const editor = useSettingsEditor(query.data, (next) => query.setData(next), { active: open });
+  const wasOpenRef = useRef(false);
+  const saveNowRef = useRef(editor.saveNow);
+  saveNowRef.current = editor.saveNow;
   const [current, setCurrent] = useState<SettingsSectionKey>("providers");
   const sectionEntries = useVisibleSettingsSections();
   const bounds = useYanfieldPanelBounds(open);
@@ -166,6 +169,12 @@ export function SettingsDialog(props: SettingsDialogProps) {
   useEffect(() => {
     if (open && section) setCurrent(section);
   }, [open, section]);
+
+  useEffect(() => {
+    // 关闭弹窗立即刷盘（不等待 600ms 防抖）；失败保留原稿与错误状态，重开后可重试。
+    if (wasOpenRef.current && !open) void saveNowRef.current().catch(() => undefined);
+    wasOpenRef.current = open;
+  }, [open]);
 
   const proseFont = editor.settings?.proseFont;
   useEffect(() => {
@@ -208,7 +217,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
             >
               <PanelBody
                 loading={Boolean(query.loading && !editor.settings)}
-                error={query.error ?? null}
+                error={editor.settings ? null : (query.error ?? null)}
                 onRetry={() => void query.refresh()}
                 current={current}
                 settings={editor.settings}

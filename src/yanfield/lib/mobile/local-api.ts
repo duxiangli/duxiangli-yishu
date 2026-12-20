@@ -13,6 +13,7 @@ import { countWords, estimateTokens } from "@/lib/ui/cn";
 import { DEFAULT_APP_SETTINGS } from "@/lib/types";
 import type { AppSettings, ContextConfig, Novel, Volume, Chapter } from "@/lib/types";
 import { unifyModelSettings } from "@/lib/model-settings";
+import { applyGoldenSnippetsOperation, decodeGoldenSnippetsOperation, parseGoldenSnippetsArray } from "@/lib/golden-snippets";
 import { BUILTIN_PROVIDER_PRESETS } from "@/lib/ai/providers/presets";
 import type { ModelProfile, ModelProtocol, RoleAssignments } from "@/lib/ai/providers/types";
 import { getLocalStore } from "./local-store";
@@ -69,20 +70,46 @@ async function gatewayPayload(state: ProfilesState) {
   return { profiles: await publicProfiles(state), defaultProfileId: state.defaultProfileId, roleAssignments: state.roleAssignments, presets: BUILTIN_PROVIDER_PRESETS };
 }
 
-async function readSettings(): Promise<AppSettings> {
-  const stored = (await getLocalStore().get<Partial<AppSettings>>("settings", "app")) ?? {};
+function materializeSettings(stored: Partial<AppSettings> | null | undefined): AppSettings {
+  const source = stored ?? {};
   const merged: AppSettings = {
     ...DEFAULT_APP_SETTINGS,
-    ...stored,
-    defaultContext: { ...DEFAULT_APP_SETTINGS.defaultContext, ...(stored.defaultContext ?? {}) },
-    models: unifyModelSettings(stored.models ?? DEFAULT_APP_SETTINGS.models),
-    aiPricing: { ...DEFAULT_APP_SETTINGS.aiPricing, ...(stored.aiPricing ?? {}) },
-    rag: { ...DEFAULT_APP_SETTINGS.rag, ...(stored.rag ?? {}) },
-    styleDna: { ...DEFAULT_APP_SETTINGS.styleDna, ...(stored.styleDna ?? {}) },
-    memes: { ...DEFAULT_APP_SETTINGS.memes, ...(stored.memes ?? {}) },
-    goldenSnippets: Array.isArray(stored.goldenSnippets) ? stored.goldenSnippets : [],
+    ...source,
+    defaultContext: { ...DEFAULT_APP_SETTINGS.defaultContext, ...(source.defaultContext ?? {}) },
+    models: unifyModelSettings(source.models ?? DEFAULT_APP_SETTINGS.models),
+    aiPricing: { ...DEFAULT_APP_SETTINGS.aiPricing, ...(source.aiPricing ?? {}) },
+    rag: { ...DEFAULT_APP_SETTINGS.rag, ...(source.rag ?? {}) },
+    styleDna: { ...DEFAULT_APP_SETTINGS.styleDna, ...(source.styleDna ?? {}) },
+    memes: { ...DEFAULT_APP_SETTINGS.memes, ...(source.memes ?? {}) },
+    goldenSnippets: Array.isArray(source.goldenSnippets) ? source.goldenSnippets : [],
   };
   return merged;
+}
+
+async function readSettings(): Promise<AppSettings> {
+  return materializeSettings(await getLocalStore().get<Partial<AppSettings>>("settings", "app"));
+}
+
+const settingsWriteChains = new WeakMap<object, Promise<unknown>>();
+
+/** 移动端本地设置原子读改写：IndexedDB 单事务 / 内存同步更新，不拆成 get + put 两步。 */
+async function mutateLocalSettings(mutate: (current: AppSettings) => AppSettings): Promise<AppSettings> {
+  const store = getLocalStore();
+  const atomic = (store as { update?: (name: "settings", key: string, updater: (current: Partial<AppSettings> | null) => Partial<AppSettings>) => Promise<Partial<AppSettings>> }).update;
+  if (typeof atomic === "function") {
+    const updated = await atomic.call(store, "settings", "app", (stored) => mutate(materializeSettings(stored)));
+    return materializeSettings(updated);
+  }
+  // 兼容外部注入的旧版 LocalStore 实现：至少在当前上下文串行化完整读改写，避免并发丢更新。
+  const previous = settingsWriteChains.get(store) ?? Promise.resolve();
+  const task = previous.catch(() => undefined).then(async () => {
+    const current = materializeSettings(await store.get<Partial<AppSettings>>("settings", "app"));
+    const next = mutate(current);
+    await store.put("settings", "app", next);
+    return next;
+  });
+  settingsWriteChains.set(store, task.catch(() => undefined));
+  return materializeSettings(await task);
 }
 
 const PROTOCOLS: ModelProtocol[] = ["openai_chat", "openai_responses", "anthropic", "gemini", "ollama"];
@@ -322,11 +349,30 @@ async function route(method: string, path: string, q: URLSearchParams, body: Rec
   }
   /* ---- 设置 ---- */
   if (path === "/api/settings") {
-    if (method === "GET") return json({ ...(await readSettings()), aiPricing: (await readSettings()).aiPricing });
+    if (method === "GET") return json(await readSettings());
     if (method === "PATCH") {
-      const next = { ...(await readSettings()), ...pick<AppSettings>(body, Object.keys(DEFAULT_APP_SETTINGS)) };
-      next.models = unifyModelSettings(next.models);
-      await store.put("settings", "app", next);
+      const patch = pick<AppSettings>(body, Object.keys(DEFAULT_APP_SETTINGS));
+      if (Object.prototype.hasOwnProperty.call(patch, "goldenSnippets")) {
+        const parsed = parseGoldenSnippetsArray((patch as Record<string, unknown>).goldenSnippets);
+        if (parsed === null) throw new LocalApiError("goldenSnippets 格式不正确", 400);
+        patch.goldenSnippets = parsed;
+      }
+      const next = await mutateLocalSettings((current) => {
+        const merged: AppSettings = { ...current, ...patch };
+        merged.models = unifyModelSettings(merged.models);
+        return merged;
+      });
+      return json(next);
+    }
+    if (method === "POST") {
+      const decoded = decodeGoldenSnippetsOperation(body.goldenSnippetsOp);
+      if ("error" in decoded) {
+        throw new LocalApiError(decoded.error === "format" ? "goldenSnippets 格式不正确" : "goldenSnippets 操作不合法", 400);
+      }
+      const next = await mutateLocalSettings((current) => ({
+        ...current,
+        goldenSnippets: applyGoldenSnippetsOperation(current.goldenSnippets, decoded.operation),
+      }));
       return json(next);
     }
   }
