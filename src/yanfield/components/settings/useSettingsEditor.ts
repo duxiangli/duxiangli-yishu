@@ -157,6 +157,8 @@ class SaveQueue {
           response = await apiPatch<AppSettings>("/api/settings", batch, useKeepalive ? { keepalive: true } : undefined);
         } catch (cause) {
           this.inflight = null;
+          // 离开标记只属于本次尝试；失败后恢复的批次将在页面恢复时作为普通保存重试，不得继承 keepalive。
+          this.leaveBatchPending = false;
           // 失败时保留原批次与期间新追加的改动（后者覆盖前者），等待者保留到后续重试成功。
           this.buffer = mergePatches(batch, this.buffer);
           this.bufferWaiters = [...batchWaiters, ...this.bufferWaiters];
@@ -185,6 +187,8 @@ class SaveQueue {
       return ok;
     } finally {
       this.current = null;
+      // 本轮运行结束（排空或失败）后离开标记不得残留到之后的普通保存。
+      this.leaveBatchPending = false;
       if (this.live) this.emit({ type: "rest" });
       this.onDrained(ok);
     }

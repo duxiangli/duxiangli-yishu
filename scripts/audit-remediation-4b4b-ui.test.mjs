@@ -2025,6 +2025,126 @@ async function testResolveFlowRepeatedBoundedDialogClose() {
 
 /* ------------------------------ 主流程 ------------------------------ */
 
+async function testSettingsNormalizesYanfieldSuffixAsSameHub() {
+  await openCloudWithState(STATE_A);
+  await setInput(0, "https://hub-a.example.test/yanfield///");
+  await drain();
+  assert.equal((await buttonInfo("显示配对二维码")).disabled, false, "设置界面应把 /yanfield 后缀视为同中枢而不阻断配对");
+  assert.equal((await buttonInfo("切换到云端中枢")).disabled, false, "设置界面应把 /yanfield 后缀视为同中枢而不阻断切云");
+  assert.equal((await buttonInfo("保存连接配置")).disabled, false, "同中枢后缀草稿保存应可用");
+  assert.equal(await ev("document.body.textContent.includes(" + JSON.stringify(CROSS_HUB_HINT) + ") === false"), true, "同中枢后缀草稿不得显示跨中枢需新令牌提示");
+  assert.equal(await ev("window.__clickText('保存连接配置')"), true, "同中枢后缀保存入口");
+  await pollUntil(() => ev("window.__fake.counts().saveConfig.pending === 1"), Boolean, 5000, "同中枢后缀保存请求");
+  assert.equal(
+    await ev("window.__fake.callsOf('saveConfig')[0].hubUrl === 'https://hub-a.example.test' && !('token' in window.__fake.callsOf('saveConfig')[0]) && Object.keys(window.__fake.callsOf('saveConfig')[0]).join(',') === 'hubUrl'"),
+    true,
+    "设置界面保存同中枢后缀地址应归一到根路径且保留已存令牌",
+  );
+  await ev(`window.__fake.respond("saveConfig", { ok: true, state: ${JSON.stringify({ ...STATE_A, hubUrl: "https://hub-a.example.test", hasToken: true })} })`);
+  await pollUntil(() => ev("window.__inputInfo()[0].value === 'https://hub-a.example.test' && window.__inputInfo()[0].disabled === false"), Boolean, 5000, "同中枢后缀保存回写规范化地址");
+  assert.equal((await buttonInfo("显示配对二维码")).disabled, false, "归一化保存后配对仍可用");
+}
+
+async function testCrossHubRequiresTokenEvenWithoutSavedToken() {
+  // 已保存地址 A、未保存令牌（且可能凭据解密失败）：与 IPC 一致，跨中枢变更仍需显式新令牌。
+  for (const variant of [
+    { label: "无令牌存储", state: { ...STATE_A, hasToken: false, tokenStorage: "none" } },
+    { label: "凭据存储无有效令牌", state: { ...STATE_A, hasToken: false, tokenStorage: "os-keychain" } },
+  ]) {
+    await openMode("cloud");
+    await waitText("尚未保存访问令牌", "等待初始桥接读取启动");
+    await ev(`window.__fake.respond("getState", ${JSON.stringify(variant.state)})`);
+    await pollUntil(() => ev("!document.querySelector('[data-testid=\"state-load-status\"]')"), Boolean, 5000, variant.label + "：状态加载完成");
+    await setInput(0, STATE_B.hubUrl);
+    await drain();
+    assert.equal((await buttonInfo("保存连接配置")).disabled, true, variant.label + "：已保存地址跨中枢无令牌时保存按钮必须禁用");
+    assert.equal(await ev("document.body.textContent.includes(" + JSON.stringify(CROSS_HUB_HINT) + ")"), true, variant.label + "：已保存地址跨中枢无令牌时必须显示需新令牌提示");
+    assert.equal(await ev("window.__forceClickText('保存连接配置')"), true, variant.label + "：保存按钮存在");
+    await drain();
+    assert.equal(await ev("window.__fake.counts().saveConfig.calls === 0"), true, variant.label + "：跨中枢无令牌零 saveConfig");
+
+    await setInput(0, STATE_A.hubUrl);
+    await drain();
+    assert.equal((await buttonInfo("保存连接配置")).disabled, false, variant.label + "：改回已保存地址 A 后不要求新令牌");
+    assert.equal(await ev("document.body.textContent.includes(" + JSON.stringify(CROSS_HUB_HINT) + ") === false"), true, variant.label + "：同地址不显示跨中枢提示");
+
+    await setInput(0, STATE_B.hubUrl);
+    await setInput(1, "mock-token-new-b");
+    await drain();
+    assert.equal((await buttonInfo("保存连接配置")).disabled, false, variant.label + "：显式新令牌后保存可用");
+    assert.equal(await ev("window.__clickText('保存连接配置')"), true, variant.label + "：显式令牌保存入口");
+    await pollUntil(() => ev("window.__fake.counts().saveConfig.pending === 1"), Boolean, 5000, variant.label + "：跨中枢保存请求");
+    assert.equal(
+      await ev("window.__fake.callsOf('saveConfig')[0].hubUrl === " + JSON.stringify(STATE_B.hubUrl) + " && window.__fake.callsOf('saveConfig')[0].token === 'mock-token-new-b'"),
+      true,
+      variant.label + "：提交新地址与新令牌",
+    );
+    await ev(`window.__fake.respond("saveConfig", { ok: true, state: ${JSON.stringify(STATE_B)} })`);
+    await pollUntil(() => ev("window.__inputInfo()[1].value === '' && window.__inputInfo()[0].disabled === false"), Boolean, 5000, variant.label + "：保存完成");
+    assert.equal(await ev("(window.__errs || []).length === 0"), true, variant.label + "：无页面异常");
+  }
+}
+
+async function testLegacyAmbiguousHintAndRescue() {
+  const LEGACY_HINT = "中枢地址历史配置存在歧义，请重新保存地址与访问令牌。";
+  const legacyState = { ...STATE_A, hubUrl: "https://legacy.example.test", hasToken: false, tokenStorage: "none", legacyHubUrlAmbiguous: true };
+  await openMode("cloud");
+  await waitText("尚未保存访问令牌", "等待初始桥接读取启动（歧义配置）");
+  await ev(`window.__fake.respond("getState", ${JSON.stringify(legacyState)})`);
+  await waitText(LEGACY_HINT, "歧义历史配置提示出现");
+  assert.equal(await ev("!!document.querySelector('[data-testid=\"legacy-ambiguous-hint\"]')"), true, "歧义提示节点必须存在");
+  assert.equal((await buttonInfo("切换到云端中枢")).disabled, true, "歧义配置无令牌时切云按钮必须禁用");
+
+  // 重新输入令牌并保存 → 返回解除标记的状态 → 提示消失。
+  await setInput(1, "mock-token-rescue");
+  await drain();
+  assert.equal((await buttonInfo("保存连接配置")).disabled, false, "输入新令牌后保存按钮可用");
+  assert.equal(await ev("window.__clickText('保存连接配置')"), true, "重新配置保存入口");
+  await pollUntil(() => ev("window.__fake.counts().saveConfig.pending === 1"), Boolean, 5000, "重新配置保存请求");
+  const rescuedState = { ...legacyState, hasToken: true, tokenStorage: "os-keychain", legacyHubUrlAmbiguous: false };
+  await ev(`window.__fake.respond("saveConfig", { ok: true, state: ${JSON.stringify(rescuedState)} })`);
+  await pollUntil(() => ev("!document.querySelector('[data-testid=\"legacy-ambiguous-hint\"]')"), Boolean, 5000, "重新配置后歧义提示解除");
+  assert.equal(await ev("(window.__errs || []).length === 0"), true, "歧义恢复流程无页面异常");
+
+  // 普通无令牌配置（无标记）不得显示歧义提示。
+  await openMode("cloud");
+  await waitText("尚未保存访问令牌", "等待初始桥接读取启动（普通无令牌）");
+  const plainState = { ...STATE_A, hasToken: false, tokenStorage: "none" };
+  await ev(`window.__fake.respond("getState", ${JSON.stringify(plainState)})`);
+  await pollUntil(() => ev("!document.querySelector('[data-testid=\"state-load-status\"]')"), Boolean, 5000, "普通无令牌状态加载完成");
+  await drain();
+  assert.equal(await ev("!!document.querySelector('[data-testid=\"legacy-ambiguous-hint\"]')"), false, "普通无令牌配置不得显示歧义提示");
+  assert.equal(await ev("(window.__errs || []).length === 0"), true, "普通无令牌流程无页面异常");
+}
+
+async function testLegacyRecoveryRequiresTokenFrontend() {
+  const LEGACY_HINT = "中枢地址历史配置存在歧义，请重新保存地址与访问令牌。";
+  const legacyState = { ...STATE_A, hubUrl: "https://legacy.example.test", hasToken: false, tokenStorage: "none", legacyHubUrlAmbiguous: true };
+  await openMode("cloud");
+  await waitText("尚未保存访问令牌", "等待初始桥接读取启动（歧义恢复门控）");
+  await ev(`window.__fake.respond("getState", ${JSON.stringify(legacyState)})`);
+  await waitText(LEGACY_HINT, "歧义提示出现");
+  await drain();
+  // 无令牌：保存按钮禁用 + 需新令牌提示，强制点击零保存。
+  assert.equal((await buttonInfo("保存连接配置")).disabled, true, "歧义配置无令牌时保存按钮必须禁用");
+  assert.equal(await ev("!!document.querySelector('[data-testid=\"legacy-recovery-token-hint\"]')"), true, "无令牌时应显示需新令牌提示");
+  assert.equal(await ev("window.__forceClickText('保存连接配置')"), true, "保存按钮存在");
+  await drain();
+  assert.equal(await ev("window.__fake.counts().saveConfig.calls === 0"), true, "歧义无令牌强制点击不得发起保存");
+  // 输入新令牌：保存可用、恢复提示消失，保存携带新令牌。
+  await setInput(1, "mock-token-recovery");
+  await drain();
+  assert.equal((await buttonInfo("保存连接配置")).disabled, false, "输入新令牌后保存按钮可用");
+  assert.equal(await ev("!!document.querySelector('[data-testid=\"legacy-recovery-token-hint\"]')"), false, "输入令牌后需新令牌提示消失");
+  assert.equal(await ev("window.__clickText('保存连接配置')"), true, "恢复保存入口");
+  await pollUntil(() => ev("window.__fake.counts().saveConfig.pending === 1"), Boolean, 5000, "歧义恢复保存请求");
+  assert.equal(await ev("window.__fake.callsOf('saveConfig')[0].token === 'mock-token-recovery'"), true, "恢复保存必须携带新令牌");
+  const rescuedState = { ...legacyState, hasToken: true, tokenStorage: "os-keychain", legacyHubUrlAmbiguous: false };
+  await ev(`window.__fake.respond("saveConfig", { ok: true, state: ${JSON.stringify(rescuedState)} })`);
+  await pollUntil(() => ev("!document.querySelector('[data-testid=\"legacy-ambiguous-hint\"]')"), Boolean, 5000, "恢复成功后歧义提示解除");
+  assert.equal(await ev("(window.__errs || []).length === 0"), true, "歧义恢复门控流程无页面异常");
+}
+
 const tests = [
   ["01 迟到 getState 不覆盖输入草稿", testInitialLoadDoesNotOverwriteDraft],
   ["02 保存互斥/在途禁用/失败重试", testSaveLockEditAndRetry],
@@ -2068,6 +2188,10 @@ const tests = [
   ["40 配对真实乱序先新后旧", testPairingOutOfOrderNewFirst],
   ["41 配对真实乱序先旧后新", testPairingOutOfOrderOldFirst],
   ["42 解决流程多轮空列表与弹窗归零", testResolveFlowRepeatedBoundedDialogClose],
+  ["43 设置界面同中枢 /yanfield 后缀归一", testSettingsNormalizesYanfieldSuffixAsSameHub],
+  ["44 已保存地址无令牌跨中枢仍须新令牌", testCrossHubRequiresTokenEvenWithoutSavedToken],
+  ["45 歧义历史配置提示与重新配置解除", testLegacyAmbiguousHintAndRescue],
+  ["46 歧义恢复前端门控须新令牌", testLegacyRecoveryRequiresTokenFrontend],
 ];
 
 async function runMain() {

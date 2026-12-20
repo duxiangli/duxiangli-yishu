@@ -5,27 +5,10 @@ import { Cloud, Copy, Eye, EyeOff, FolderOpen, HardDriveDownload, QrCode, Refres
 import { Badge, Button, Card, Input, Spinner, Switch, useMounted, useToast } from "@/components/ui/kit";
 import { getDesktopCloudBridge, type DesktopCloudBridge, type DesktopCloudSaveInput, type DesktopCloudState } from "@/lib/app-mode";
 import { useLocale, useT } from "@/lib/i18n";
+import { normalizeHubUrl as normalizeHubUrlInput } from "@/lib/hub-url";
 import { decodePairing } from "@/lib/pairing";
 import { encodeQrSvg } from "@/lib/qr";
 import { SyncConflictPanel } from "./SyncConflictPanel";
-
-/** 与 desktop/cloud-config.ts、lib/mobile/hub-connection.ts 的 normalizeHubUrl 保持同一口径：仅 http/https、无凭据/查询/哈希，去尾斜杠。 */
-function normalizeHubUrlInput(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 512) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-  if (!parsed.hostname || parsed.username || parsed.password) return null;
-  if (parsed.search || parsed.hash) return null;
-  const pathname = parsed.pathname.replace(/\/+$/, "");
-  return `${parsed.protocol}//${parsed.host}${pathname}`;
-}
 
 function formatBytes(bytes: number | null): string {
   if (bytes === null || !Number.isFinite(bytes)) return "—";
@@ -100,7 +83,16 @@ export function CloudSyncSection() {
   const savedCloudReady = Boolean(state?.hubUrl?.trim()) && Boolean(state?.hasToken);
   const pairingReady = savedCloudReady && !connectionDirty;
   const cloudReady = savedCloudReady && !connectionDirty;
-  const crossHubTokenRequired = Boolean(state?.hasToken) && savedHubKey !== null && draftHubKey !== null && draftHubKey !== savedHubKey && token.trim() === "";
+  // 与 desktop/main.ts 的 save-config 判定一致：
+  // 已保存规范地址时，跨中枢变更无论是否存有令牌都必须显式提供新令牌；
+  // 无已保存地址时，仅当已存在凭据存储/令牌才要求新令牌（首次配置可直接保存地址）。
+  const savedHasCredential = state !== null && (state.tokenStorage !== "none" || Boolean(state.hasToken));
+  const crossHubRequiresNewToken = (normalizedHub: string): boolean => state !== null
+    && token.trim() === ""
+    && (savedHubKey !== null ? normalizedHub !== savedHubKey : savedHasCredential);
+  const crossHubTokenRequired = draftHubKey !== null && crossHubRequiresNewToken(draftHubKey);
+  // 与 desktop/main.ts 的 save-config 一致：歧义历史配置须同时保存合法地址与非空新令牌才解除提示。
+  const legacyRecoveryTokenRequired = Boolean(state?.legacyHubUrlAmbiguous) && token.trim() === "";
 
   const loadState = React.useCallback(async () => {
     if (!bridge) return;
@@ -184,6 +176,14 @@ export function CloudSyncSection() {
     });
   };
 
+  const notifyLegacyRecoveryTokenRequired = () => {
+    toast({
+      title: tr("请先输入新的访问令牌"),
+      description: tr("解除歧义提示需同时保存中枢地址与新的访问令牌。"),
+      tone: "error",
+    });
+  };
+
   const notifyStateUnavailable = () => {
     toast({
       title: tr("请先读取云端连接状态"),
@@ -226,8 +226,12 @@ export function CloudSyncSection() {
       return;
     }
     const secret = token.trim();
-    if (state.hasToken && normalizedHub !== normalizeHubUrlInput(state.hubUrl) && !secret) {
+    if (crossHubRequiresNewToken(normalizedHub)) {
       notifyCrossHubTokenRequired();
+      return;
+    }
+    if (state?.legacyHubUrlAmbiguous && !secret) {
+      notifyLegacyRecoveryTokenRequired();
       return;
     }
     if (!acquireMutation()) return;
@@ -525,6 +529,11 @@ export function CloudSyncSection() {
           <p className="text-[11px] leading-5 text-ink-3">
             {describeTokenStorage(state?.tokenStorage ?? "none", tr)}
           </p>
+          {state?.legacyHubUrlAmbiguous ? (
+            <p className="text-[11.5px] leading-5 text-danger" data-testid="legacy-ambiguous-hint" role="alert">
+              {tr("中枢地址历史配置存在歧义，请重新保存地址与访问令牌。")}
+            </p>
+          ) : null}
           {state === null ? (
             <div
               className="space-y-1.5 rounded-md border border-line bg-surface-2/50 px-2.5 py-2"
@@ -545,7 +554,7 @@ export function CloudSyncSection() {
               variant="secondary"
               size="sm"
               loading={saving}
-              disabled={busy || state === null || crossHubTokenRequired}
+              disabled={busy || state === null || crossHubTokenRequired || legacyRecoveryTokenRequired}
               onClick={() => void onSave()}
             >
               {tr("保存连接配置")}
@@ -578,6 +587,11 @@ export function CloudSyncSection() {
           {crossHubTokenRequired ? (
             <p className="text-[11.5px] leading-5 text-danger" data-testid="cross-hub-token-hint" role="status">
               {tr("修改中枢地址后必须输入新的访问令牌，不能沿用旧地址的令牌。")}
+            </p>
+          ) : null}
+          {legacyRecoveryTokenRequired ? (
+            <p className="text-[11.5px] leading-5 text-danger" data-testid="legacy-recovery-token-hint" role="status">
+              {tr("解除歧义提示需同时保存中枢地址与新的访问令牌。")}
             </p>
           ) : null}
           {testMessage ? (

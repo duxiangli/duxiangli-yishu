@@ -8,8 +8,11 @@
  * - 令牌只放进 Authorization 头与本地配置：不进 URL、不打日志、不写控制台。
  */
 import { authApiUrl } from "@/lib/auth/paths";
+import { buildHubApiUrl, hasAmbiguousLegacyHubUrl, normalizeHubUrl } from "@/lib/hub-url";
 import { getMobileMode } from "./local-mode";
 import { localFetch } from "./local-api";
+
+export { hasAmbiguousLegacyHubUrl, normalizeHubUrl };
 
 export const HUB_STORAGE_KEY = "yanfield:mobile-hub";
 export const HUB_DISCONNECTED_EVENT = "yanfield:hub-disconnected";
@@ -33,30 +36,11 @@ export function isMobileShell(): boolean {
   return (globalThis as { __YANFIELD_MOBILE__?: boolean }).__YANFIELD_MOBILE__ === true;
 }
 
-/**
- * 校验并规范化中枢地址：只接受 http/https，拒绝带账号密码的地址，
- * 去掉结尾斜杠与多余的 /yanfield 后缀（接口前缀由 authApiUrl 统一补）。
- */
-export function normalizeHubUrl(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-  if (!parsed.hostname || parsed.username || parsed.password) return null;
-  const path = parsed.pathname.replace(/\/+$/, "").replace(/\/yanfield$/, "");
-  return `${parsed.protocol}//${parsed.host}${path}`;
-}
-
 /** 草稿分桶用的中枢来源（协议 + 主机 + 端口）。 */
 export function hubOrigin(hubUrl: string): string {
+  const normalized = normalizeHubUrl(hubUrl) ?? hubUrl;
   try {
-    return new URL(hubUrl).origin;
+    return new URL(normalized).origin;
   } catch {
     return hubUrl;
   }
@@ -96,9 +80,9 @@ export function isStrongHubToken(token: unknown): boolean {
   return typeof token === "string" && token.trim().length >= HUB_TOKEN_MIN_LENGTH;
 }
 
-/** 远程态下的完整接口地址：hubUrl + 既有的 /yanfield 前缀规则。 */
+/** 远程态下的完整接口地址：规范基地 + 单次 /yanfield 前缀。 */
 export function hubApiUrl(url: string, connection: HubConnection): string {
-  return `${connection.hubUrl}${authApiUrl(url)}`;
+  return buildHubApiUrl(connection.hubUrl, url) ?? `${connection.hubUrl}${authApiUrl(url)}`;
 }
 
 export function hubAuthHeaders(connection: HubConnection): Record<string, string> {
@@ -171,6 +155,8 @@ export function readStoredHubConnection(storage: StorageLike | null): HubConnect
   }
   if (!parsed || typeof parsed !== "object") return null;
   const candidate = parsed as { hubUrl?: unknown; token?: unknown };
+  // 历史存储若带 /yanfield 后缀存在歧义：拒绝读取旧令牌，避免静默迁移到规范化后的新地址。
+  if (hasAmbiguousLegacyHubUrl(candidate.hubUrl)) return null;
   const hubUrl = normalizeHubUrl(candidate.hubUrl);
   const token = typeof candidate.token === "string" ? candidate.token.trim() : "";
   if (!hubUrl || !token) return null;

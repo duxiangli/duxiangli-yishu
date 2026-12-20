@@ -93,8 +93,10 @@ function getPreferences(): DesktopPreferences {
 }
 
 function savePreferences(preferences: DesktopPreferences): void {
-  preferencesCache = preferences;
+  // 先成功落盘再发布缓存：写入失败时保留原缓存、原配置与原歧义状态。
+  // 调用方均以 spread 副本传入，不就地修改共享对象，故无需额外防污染。
   writeDesktopPreferences(updatePreferencesFile(), preferences);
+  preferencesCache = preferences;
 }
 
 /** 仅内存覆盖（冒烟模式用）：不读写用户真实的偏好文件。 */
@@ -135,10 +137,32 @@ function currentCloudToken(): string {
   return decodeCloudToken(cloudSettings(), cloudTokenCodec());
 }
 
+type SavedCloudCredential =
+  | { ok: true; hubUrl: string; token: string }
+  | { ok: false; status: "invalid-url" | "missing-token"; error: string };
+
+/**
+ * 校验已保存中枢地址与凭据归属：配对 / 切云 / 镜像入口统一使用。
+ * 历史歧义地址（尾部 /yanfield）不得把旧令牌绑定到规范化后的新地址。
+ */
+function savedCloudCredential(): SavedCloudCredential {
+  const settings = cloudSettings();
+  if (settings.legacyHubUrlAmbiguous) {
+    return { ok: false, status: "missing-token", error: "中枢地址历史配置存在歧义，请重新保存地址与访问令牌" };
+  }
+  const hubUrl = normalizeHubUrl(settings.hubUrl);
+  if (!hubUrl) return { ok: false, status: "invalid-url", error: "请先填写中枢地址" };
+  const token = currentCloudToken();
+  if (!token) return { ok: false, status: "missing-token", error: "请先填写访问令牌" };
+  return { ok: true, hubUrl, token };
+}
+
 /** 只有处于云端模式时才允许注入令牌；本机模式下恒为空串。 */
 function activeHubUrl(): string {
   const settings = cloudSettings();
-  return settings.mode === "cloud" ? settings.hubUrl : "";
+  if (settings.mode !== "cloud") return "";
+  if (settings.legacyHubUrlAmbiguous) return "";
+  return normalizeHubUrl(settings.hubUrl) ?? "";
 }
 
 function isAllowedAppUrl(target: string): boolean {
@@ -197,9 +221,10 @@ function cloudStateSnapshot(): DesktopCloudState {
   const newest = files[0];
   return {
     mode: settings.mode,
-    hubUrl: settings.hubUrl,
+    hubUrl: normalizeHubUrl(settings.hubUrl) ?? "",
     hasToken: Boolean(currentCloudToken()),
     tokenStorage: settings.tokenStorage,
+    legacyHubUrlAmbiguous: settings.legacyHubUrlAmbiguous === true,
     autoMirrorOnStartup: settings.autoMirrorOnStartup,
     mirrorKeepCount: settings.mirrorKeepCount,
     mirrorDirectory: directory,
@@ -232,12 +257,15 @@ async function showCloudFallback(reason: string): Promise<void> {
 
 async function runCloudMirror(trigger: "auto" | "manual"): Promise<MirrorPullResult> {
   const settings = cloudSettings();
-  const result = await pullCloudMirror({
-    hubUrl: normalizeHubUrl(settings.hubUrl) ?? "",
-    token: currentCloudToken(),
-    mirrorDir: mirrorDirectory(app.getPath("userData")),
-    keepCount: settings.mirrorKeepCount,
-  })
+  const credential = savedCloudCredential();
+  const result: MirrorPullResult = credential.ok
+    ? await pullCloudMirror({
+      hubUrl: credential.hubUrl,
+      token: credential.token,
+      mirrorDir: mirrorDirectory(app.getPath("userData")),
+      keepCount: settings.mirrorKeepCount,
+    })
+    : { ok: false, status: credential.status, reason: credential.error };
   lastMirror = { ...result, at: new Date().toISOString(), trigger }
   return result
 }
@@ -490,12 +518,27 @@ function registerCloudIpc(): void {
     if (insecureRemoteIpcSender(event)) return { ok: false, error: "远程明文 HTTP 页面不允许调用该操作" }
     if (!trustedIpcSender(event)) return { ok: false, error: "untrusted sender" }
     const input = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
-    const next: DesktopCloudSettings = { ...cloudSettings() }
+    const current = cloudSettings()
+    const next: DesktopCloudSettings = { ...current }
+    const savedHubRaw = current.hubUrl ?? ""
+    const savedCanonical = normalizeHubUrl(savedHubRaw)
+    const savedHasCredential = current.tokenStorage !== "none" || Boolean(current.encryptedToken) || Boolean(current.token)
+    const explicitToken = typeof input.token === "string" ? input.token.trim() : ""
+    // 歧义历史配置下提交非空令牌必须同时显式提供合法地址，否则整单拒绝（不改缓存/磁盘）。
+    if (current.legacyHubUrlAmbiguous && explicitToken && input.hubUrl === undefined) {
+      return { ok: false, error: "中枢地址历史配置存在歧义，请重新保存地址与访问令牌" }
+    }
 
     if (input.hubUrl !== undefined) {
       const normalized = normalizeHubUrl(input.hubUrl)
       if (!normalized) return { ok: false, error: "中枢地址不合法：仅支持 http:// 或 https:// 地址" }
+      const hubChanged = savedCanonical !== null ? normalized !== savedCanonical : savedHasCredential
+      if (hubChanged && !explicitToken) {
+        return { ok: false, error: "跨中枢保存必须同时提供新的访问令牌，不能沿用旧中枢凭据" }
+      }
       next.hubUrl = normalized
+      // 歧义恢复必须同时提供合法地址与非空新令牌；仅地址或空白令牌不得解除运行期歧义提示。
+      if (next.legacyHubUrlAmbiguous && explicitToken) delete next.legacyHubUrlAmbiguous
     }
     if (input.token !== undefined) {
       const value = typeof input.token === "string" ? input.token : ""
@@ -513,7 +556,7 @@ function registerCloudIpc(): void {
       next.mirrorKeepCount = count
     }
     // 地址或令牌缺失时不得停留在云端模式，避免下次启动直接进兜底页。
-    if (next.mode === "cloud" && (!next.hubUrl || !decodeCloudToken(next, cloudTokenCodec()))) next.mode = "local"
+    if (next.mode === "cloud" && (!normalizeHubUrl(next.hubUrl) || !decodeCloudToken(next, cloudTokenCodec()))) next.mode = "local"
 
     savePreferences({ ...getPreferences(), cloud: next })
     return { ok: true, state: cloudStateSnapshot() }
@@ -522,10 +565,15 @@ function registerCloudIpc(): void {
     if (insecureRemoteIpcSender(event)) return { ok: false, status: "unexpected", message: "远程明文 HTTP 页面不允许调用该操作" }
     if (!trustedIpcSender(event)) return { ok: false, status: "unexpected", message: "untrusted sender" }
     const input = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
-    const savedHubUrl = cloudSettings().hubUrl ?? ""
+    const settings = cloudSettings()
+    const savedHubUrl = settings.hubUrl ?? ""
     const hubUrl = typeof input.hubUrl === "string" && input.hubUrl.trim() ? input.hubUrl : savedHubUrl
     let token = typeof input.token === "string" && input.token.trim() ? input.token : ""
     if (!token) {
+      // 歧义历史配置：旧令牌已丢弃，必须明确提示重新保存，而非通用缺令牌。
+      if (settings.legacyHubUrlAmbiguous) {
+        return { ok: false, status: "missing-token", message: "中枢地址历史配置存在歧义，请重新保存地址与访问令牌" }
+      }
       // 省略 token 时只允许对「已保存的同一个中枢」复用本机密钥：
       // 否则任意 hubUrl 都能把已存访问令牌定向送到攻击者服务器（定向窃取）。
       const requested = normalizeHubUrl(hubUrl)
@@ -538,6 +586,7 @@ function registerCloudIpc(): void {
         }
       }
       token = currentCloudToken()
+      if (!token) return { ok: false, status: "missing-token", message: "尚未填写访问令牌" }
     }
     const result = await testCloudConnection({ hubUrl, token, timeoutMs: DEFAULT_PREFLIGHT_TIMEOUT_MS })
     return {
@@ -555,16 +604,23 @@ function registerCloudIpc(): void {
     if (raw !== "local" && raw !== "cloud") return { ok: false, error: "模式只能是 local 或 cloud" }
     const settings = cloudSettings()
     if (raw === "cloud") {
-      if (!settings.hubUrl) return { ok: false, error: "请先填写中枢地址" }
-      if (!currentCloudToken()) return { ok: false, error: "请先填写访问令牌" }
+      const credential = savedCloudCredential()
+      if (!credential.ok) return { ok: false, error: credential.error }
+      savePreferences({ ...getPreferences(), cloud: { ...settings, hubUrl: credential.hubUrl, mode: raw } })
+    } else {
+      savePreferences({ ...getPreferences(), cloud: { ...settings, mode: raw } })
     }
-    savePreferences({ ...getPreferences(), cloud: { ...settings, mode: raw } })
     const smoke = process.argv.includes("--yanfield-smoke")
     if (!smoke) setTimeout(() => { void loadAppWindow() }, 120)
     return { ok: true, reloading: !smoke }
   })
   ipcMain.handle("yanfield:cloud:mirror-now", async (event) => {
+    if (insecureRemoteIpcSender(event)) return { ok: false, status: "unexpected", error: "远程明文 HTTP 页面不允许调用该操作" }
     if (!trustedIpcSender(event)) return { ok: false, status: "unexpected", error: "untrusted sender" }
+    const credential = savedCloudCredential()
+    if (!credential.ok) {
+      return { ok: false, status: credential.status, reason: credential.error, error: credential.error, state: cloudStateSnapshot() }
+    }
     const result = await runCloudMirror("manual")
     return { ok: result.ok, status: result.status, reason: result.reason, state: cloudStateSnapshot() }
   })
@@ -582,10 +638,9 @@ function registerCloudIpc(): void {
   ipcMain.handle("yanfield:cloud:get-pairing", (event) => {
     // 配对码内含中枢访问令牌：只允许本机回环源读取，绝不能由远程 Hub 页面取走。
     if (!loopbackIpcSender(event)) return { ok: false, error: "仅本机应用可执行该操作" }
-    const hubUrl = cloudSettings().hubUrl
-    const token = currentCloudToken()
-    if (!hubUrl || !token) return { ok: false, error: "请先填写中枢地址与访问令牌" }
-    return { ok: true, pairing: encodePairing({ v: 1, url: hubUrl, token }) }
+    const credential = savedCloudCredential()
+    if (!credential.ok) return { ok: false, error: credential.error }
+    return { ok: true, pairing: encodePairing({ v: 1, url: credential.hubUrl, token: credential.token }) }
   })
   ipcMain.handle("yanfield:cloud:retry-connection", async (event) => {
     if (!trustedIpcSender(event)) return { ok: false, error: "untrusted sender" }

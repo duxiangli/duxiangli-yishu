@@ -868,6 +868,8 @@ export const settings: Record<string, TranslateValue> = {
   "限频锁定：连续失败次数过多，云端中枢已临时锁定，请稍后再试": "Rate limited: too many consecutive failures; the cloud hub is temporarily locked. Try again later.",
   "中枢地址不合法：仅支持 http:// 或 https:// 地址": "Invalid hub URL: only http:// or https:// URLs are accepted",
   "尚未填写访问令牌": "Access token not entered yet",
+  "中枢地址历史配置存在歧义，请重新保存地址与访问令牌。": "The hub address has an ambiguous legacy configuration. Re-save the address and access token.",
+  "解除歧义提示需同时保存中枢地址与新的访问令牌。": "Clearing the ambiguity notice requires saving both the hub address and a new access token.",
   "连接异常：鉴权状态接口返回了无法解析的内容": "Odd response: the auth status endpoint returned unparseable content",
   "设置会自动保存。": "Settings are saved automatically.",
   "已还原「{name}」的默认人设": "Restored the default persona for \"{name}\"",

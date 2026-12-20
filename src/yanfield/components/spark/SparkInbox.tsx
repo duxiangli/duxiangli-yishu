@@ -26,27 +26,48 @@ export function SparkInbox({ open, onClose, novelId, chapterId }: { open: boolea
   const [voiceUsed, setVoiceUsed] = React.useState(false);
   const speech = useSpeechRecognition(locale === "en" ? "en-US" : "zh-CN");
   const baseText = React.useRef("");
+  // 口述会话序号 + 编辑对象 + 识别实例身份：切换/取消/关闭/手动输入后旧会话立即失效。
+  const voiceSeqRef = React.useRef(0);
+  const activeVoiceRef = React.useRef<{ seq: number; editingId: string | null; recognitionId: number } | null>(null);
+
+  const invalidateVoice = React.useCallback(() => {
+    voiceSeqRef.current += 1
+    const hadActive = activeVoiceRef.current !== null
+    activeVoiceRef.current = null
+    if (hadActive) {
+      speech.cancel()
+      speech.reset()
+    }
+  }, [speech.cancel, speech.reset])
 
   React.useEffect(() => {
     if (open) void api.refresh()
-    else speech.stop()
-  }, [open, api.refresh, speech.stop])
+    else invalidateVoice()
+  }, [open, api.refresh, invalidateVoice])
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     if (!speech.transcript) return
+    const binding = activeVoiceRef.current
+    if (!binding) return
+    if (binding.seq !== voiceSeqRef.current) return
+    if (binding.editingId !== editingIdRef.current) return
+    if (binding.recognitionId === 0 || binding.recognitionId !== speech.transcriptInstance) return
     draftRevRef.current += 1
     setText(`${baseText.current}${baseText.current && speech.transcript ? " " : ""}${speech.transcript}`)
     if (!speech.listening) speech.reset()
-  }, [speech.transcript, speech.listening, speech.reset])
+  }, [speech.transcript, speech.transcriptInstance, speech.listening, speech.reset])
 
   const startVoice = () => {
     baseText.current = text
     draftRevRef.current += 1
     setVoiceUsed(true)
-    speech.start()
+    const seq = (voiceSeqRef.current += 1)
+    const recognitionId = speech.start()
+    activeVoiceRef.current = recognitionId > 0 ? { seq, editingId: editingIdRef.current, recognitionId } : null
   }
 
   const beginEdit = (note: SparkNote) => {
+    invalidateVoice()
     draftRevRef.current += 1
     editingIdRef.current = note.id
     setEditingId(note.id)
@@ -55,6 +76,7 @@ export function SparkInbox({ open, onClose, novelId, chapterId }: { open: boolea
   }
 
   const cancelEdit = () => {
+    invalidateVoice()
     draftRevRef.current += 1
     editingIdRef.current = null
     setEditingId(null)
@@ -63,6 +85,7 @@ export function SparkInbox({ open, onClose, novelId, chapterId }: { open: boolea
   }
 
   const clearDraft = () => {
+    invalidateVoice()
     draftRevRef.current += 1
     editingIdRef.current = null
     setEditingId(null)
@@ -71,6 +94,8 @@ export function SparkInbox({ open, onClose, novelId, chapterId }: { open: boolea
   }
 
   const save = async () => {
+    // 等待最终转写期间禁止保存：按钮禁用 + 函数入口同步守卫（stop 后同 tick 点击也能拦截）。
+    if (speech.stopping || speech.isStopping()) return;
     const submittedText = text;
     const submittedEditingId = editingId;
     const submittedRev = draftRevRef.current;
@@ -130,12 +155,12 @@ export function SparkInbox({ open, onClose, novelId, chapterId }: { open: boolea
     <Sheet open={open} onClose={onClose} title={tr("闪念收件箱")} width={720} footer={
       <div className="flex w-full items-center justify-between gap-3">
         <span className="text-[11px] text-ink-3">{tr("灵感先收下，之后再整理进正文或资料。")}</span>
-        <Button variant="primary" size="sm" icon={<Save className="size-3.5" />} loading={saving} disabled={!text.trim()} onClick={() => void save()}>{editingId ? tr("保存修改") : tr("保存闪念")}</Button>
+        <Button variant="primary" size="sm" icon={<Save className="size-3.5" />} loading={saving} disabled={!text.trim() || speech.stopping} onClick={() => void save()}>{editingId ? tr("保存修改") : tr("保存闪念")}</Button>
       </div>
     }>
       <div className="space-y-4">
         <Card className="p-3">
-          <Textarea className="yf-spark-input" value={text} onChange={(event) => { draftRevRef.current += 1; setText(event.target.value); }} rows={4} maxLength={20000} placeholder={tr("写下一句灵感、一个场景，或还没想好的对话…")} />
+          <Textarea className="yf-spark-input" value={text} onChange={(event) => { draftRevRef.current += 1; invalidateVoice(); setText(event.target.value); }} rows={4} maxLength={20000} placeholder={tr("写下一句灵感、一个场景，或还没想好的对话…")} />
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <Button variant={speech.listening ? "danger" : "secondary"} size="sm" icon={speech.listening ? <MicOff className="size-3.5" /> : <Mic className="size-3.5" />} disabled={!speech.supported} onClick={speech.listening ? speech.stop : startVoice}>
               {speech.listening ? tr("停止口述") : tr("口述灵感")}

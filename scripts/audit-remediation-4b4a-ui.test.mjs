@@ -418,8 +418,8 @@ class FakeSpeechRecognition {
     speechInstances.push(this);
   }
   start() { this.started = true; }
-  stop() { this.stopped = true; if (this.onend) this.onend(); }
-  abort() {}
+  stop() { this.stopped = true; this.stopCalls = (this.stopCalls || 0) + 1; }
+  abort() { this.aborted = true; }
 }
 Object.defineProperty(window, "SpeechRecognition", { value: FakeSpeechRecognition, configurable: true, writable: true });
 Object.defineProperty(window, "webkitSpeechRecognition", { value: FakeSpeechRecognition, configurable: true, writable: true });
@@ -429,6 +429,28 @@ window.__speech = {
     if (!instance || typeof instance.onresult !== "function") return false;
     instance.onresult({ resultIndex: 0, results: [{ 0: { transcript: transcript }, isFinal: true }] });
     return true;
+  },
+  emitAt(index, transcript) {
+    const instance = speechInstances[index];
+    if (!instance || typeof instance.onresult !== "function") return false;
+    instance.onresult({ resultIndex: 0, results: [{ 0: { transcript: transcript }, isFinal: true }] });
+    return true;
+  },
+  failAt(index, error) {
+    const instance = speechInstances[index];
+    if (!instance || typeof instance.onerror !== "function") return false;
+    instance.onerror({ error: error || "network" });
+    return true;
+  },
+  endAt(index) {
+    const instance = speechInstances[index];
+    if (!instance || typeof instance.onend !== "function") return false;
+    instance.onend();
+    return true;
+  },
+  instance(index) {
+    const instance = speechInstances[index];
+    return instance ? { started: instance.started, stopped: instance.stopped, stopCalls: instance.stopCalls || 0, aborted: Boolean(instance.aborted), hasResult: typeof instance.onresult === "function", hasError: typeof instance.onerror === "function", hasEnd: typeof instance.onend === "function" } : null;
   },
   count() { return speechInstances.length; },
   last() { return speechInstances[speechInstances.length - 1] || null; },
@@ -664,8 +686,14 @@ function SelectionHost() {
   const selection = React.useMemo(() => ({ text: "收藏选区文本", from: 1, to: 7, empty: false }), []);
   return <SelectionToolbar editor={editor} selection={selection} chapterId="ch-1" novelId="nov-1" onAskAi={() => {}} />;
 }
+const sparkControls = new Map();
 function SparkHost() {
-  return <SparkInbox open={true} onClose={() => {}} novelId="nov-1" chapterId="ch-1" />;
+  const [open, setOpen] = React.useState(true);
+  React.useLayoutEffect(() => {
+    sparkControls.set("spark", { setOpen });
+    return () => sparkControls.delete("spark");
+  }, []);
+  return <SparkInbox open={open} onClose={() => setOpen(false)} novelId="nov-1" chapterId="ch-1" />;
 }
 window.__ui = {
   mountHook() { return createHost(<HookProbe />); },
@@ -680,6 +708,7 @@ window.__ui = {
     return id;
   },
   setDialogOpen(id, value) { const control = dialogControls.get(id); if (!control) return false; control.setOpen(Boolean(value)); return true; },
+  setSparkOpen(value) { const control = sparkControls.get("spark"); if (!control) return false; control.setOpen(Boolean(value)); return true; },
   mountSnippets() { return createHost(<SnippetsHost />); },
   mountSelection() { return createHost(<SelectionHost />); },
   mountSpark() { return createHost(<SparkHost />); },
@@ -2068,6 +2097,400 @@ try {
     assert.equal(snap.dirty, false);
     assert.equal(snap.error, null);
     return { keepalive: patches.map((r) => r.keepalive) };
+  });
+
+  await runScenario("31 P1-31 口述串稿：编辑 A 开始口述，切换编辑 B 后 A 迟到转写/错误/结束不得覆盖 B，B 保存请求体正确", async () => {
+    const noteA = { id: "sp-voice-a", novelId: "nov-1", chapterId: "ch-1", content: "原正文A", source: "manual", status: "inbox", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+    const noteB = { id: "sp-voice-b", novelId: "nov-1", chapterId: "ch-1", content: "原正文B", source: "manual", status: "inbox", createdAt: "2026-01-01T00:00:01.000Z", updatedAt: "2026-01-01T00:00:01.000Z" };
+    await resetMock({ sparkItems: [] }, [noteA, noteB]);
+    await mountUi("spark");
+    await waitPage('document.querySelectorAll(\'button[aria-label="编辑闪念"]\').length === 2', "两条闪念加载", 5000);
+    await clickQuery('document.querySelectorAll(\'button[aria-label="编辑闪念"]\')[0]', "编辑 A");
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文A"`, "A 正文载入", 4000);
+    const startA = await evalPage(`(() => { const b = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "口述灵感"); if (!b || b.disabled) return false; b.click(); return true; })()`);
+    assert.equal(startA, true, "A 口述按钮必须可用");
+    await waitPage("window.__speech.count() === 1 && window.__speech.last().started === true", "A 口述识别实例启动", 4000);
+    await evalPage('window.__speech.emitAt(0, "A口述初稿"); true');
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文A A口述初稿"`, "A 当前转写正常写入", 4000);
+    // 切换到编辑 B
+    await clickQuery('document.querySelectorAll(\'button[aria-label="编辑闪念"]\')[1]', "切换编辑 B");
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文B"`, "B 正文载入", 4000);
+    // A 的迟到转写、错误、结束均不得影响 B
+    await evalPage('window.__speech.emitAt(0, "A迟到转写"); true');
+    await evalPage('window.__speech.failAt(0, "network"); true');
+    await evalPage('window.__speech.endAt(0); true');
+    await flushFrames(3);
+    assert.equal(await inputValueByPlaceholder(SPARK_TEXT_PLACEHOLDER), "原正文B", "A 迟到转写不得覆盖正在编辑的 B");
+    assert.equal(await evalPage('window.__speech.instance(0).stopped === true || window.__speech.instance(0).aborted === true'), true, "切换编辑对象后必须停止旧口述实例");
+    assert.equal((await toastText()).includes("口述识别失败"), false, "A 迟到错误不得影响 B 界面");
+    // 手动修改 B 正文后保存，请求体必须是 B 的内容
+    await setInputByPlaceholder(SPARK_TEXT_PLACEHOLDER, "B保存正文");
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "保存修改")`, "保存 B");
+    await waitPage('window.__mock.sparkSnapshot().find((n) => n.id === "sp-voice-b").content === "B保存正文"', "B 正文落盘", 5000);
+    const bPatches = (await requestsSnapshot()).filter((r) => r.method === "PATCH" && r.path === "/api/spark/sp-voice-b");
+    assert.deepEqual(bPatches.map((r) => r.body), [{ content: "B保存正文" }], "B 的 PATCH 请求体不得携带 A 的正文");
+    assert.equal((await requestsSnapshot()).filter((r) => r.method === "PATCH" && r.path === "/api/spark/sp-voice-a").length, 0, "不得误保存 A");
+    assert.equal((await evalPage("window.__mock.sparkSnapshot()")).find((n) => n.id === "sp-voice-a").content, "原正文A", "A 原正文保持不变");
+    return { patches: bPatches.map((r) => r.body) };
+  });
+
+  await runScenario("31b P1-31 编辑 B 新口述实例正常转写；旧实例错误/结束不得破坏新会话，手动输入后旧转写失效", async () => {
+    const note = { id: "sp-voice-c", novelId: "nov-1", chapterId: "ch-1", content: "原正文C", source: "manual", status: "inbox", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+    await resetMock({ sparkItems: [] }, [note]);
+    await mountUi("spark");
+    await waitPage('!!document.querySelector(\'button[aria-label="编辑闪念"]\')', "闪念加载", 5000);
+    await clickQuery('document.querySelector(\'button[aria-label="编辑闪念"]\')', "编辑 C");
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文C"`, "C 正文载入", 4000);
+    await evalPage(`(() => { const b = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "口述灵感"); if (!b || b.disabled) return false; b.click(); return true; })()`);
+    await waitPage("window.__speech.count() === 1 && window.__speech.last().started === true", "首个口述实例启动", 4000);
+    await evalPage('window.__speech.emitAt(0, "首轮口述"); true');
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文C 首轮口述"`, "首轮转写写入", 4000);
+    // 重新开始新口述实例（旧实例 0 仍在）
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "停止口述")`, "停止首轮口述");
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "口述灵感")`, "开始第二轮口述");
+    await waitPage("window.__speech.count() === 2 && window.__speech.last().started === true", "第二个口述实例启动", 4000);
+    await evalPage('window.__speech.emitAt(1, "第二轮口述"); true');
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文C 首轮口述 第二轮口述"`, "第二轮转写写入", 4000);
+    // 旧实例错误和结束不得影响新实例
+    await evalPage('window.__speech.failAt(0, "not-allowed"); true');
+    await evalPage('window.__speech.endAt(0); true');
+    await flushFrames(3);
+    assert.equal((await toastText()).includes("口述权限未开启") || (await toastText()).includes("口述识别失败"), false, "旧实例错误不得展示到新会话");
+    assert.equal(await evalPage('[...document.querySelectorAll("button")].some((b) => (b.textContent || "").trim() === "停止口述")'), true, "旧实例结束不得把新口述置为未监听");
+    // 手动输入使当前口述失效
+    await setInputByPlaceholder(SPARK_TEXT_PLACEHOLDER, "手动输入正文");
+    await evalPage('window.__speech.emitAt(1, "手动后迟到口述"); true');
+    await flushFrames(3);
+    assert.equal(await inputValueByPlaceholder(SPARK_TEXT_PLACEHOLDER), "手动输入正文", "手动输入后旧转写不得覆盖手动正文");
+    return { instances: await evalPage("window.__speech.count()") };
+  });
+
+  await runScenario("31c P1-31 取消编辑与关闭弹层使口述转写失效，迟到结果不得写回草稿", async () => {
+    const note = { id: "sp-voice-d", novelId: "nov-1", chapterId: "ch-1", content: "取消前正文", source: "manual", status: "inbox", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+    await resetMock({ sparkItems: [] }, [note]);
+    await mountUi("spark");
+    await waitPage('!!document.querySelector(\'button[aria-label="编辑闪念"]\')', "闪念加载", 5000);
+    await clickQuery('document.querySelector(\'button[aria-label="编辑闪念"]\')', "编辑 D");
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "取消前正文"`, "D 正文载入", 4000);
+    await evalPage(`(() => { const b = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "口述灵感"); if (!b || b.disabled) return false; b.click(); return true; })()`);
+    await waitPage("window.__speech.count() === 1 && window.__speech.last().started === true", "口述实例启动", 4000);
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "取消编辑")`, "取消编辑");
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === ""`, "取消后清空", 4000);
+    await evalPage('window.__speech.emitAt(0, "取消后迟到转写"); true');
+    await evalPage('window.__speech.failAt(0, "network"); true');
+    await flushFrames(3);
+    assert.equal(await inputValueByPlaceholder(SPARK_TEXT_PLACEHOLDER), "", "取消编辑后旧转写不得写回草稿");
+    assert.equal(await evalPage('[...document.querySelectorAll("button")].some((b) => (b.textContent || "").trim() === "保存闪念")'), true, "取消后保持新增态");
+    // 打开编辑并开始口述，然后关闭弹层
+    await clickQuery('document.querySelector(\'button[aria-label="编辑闪念"]\')', "再次编辑 D");
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "取消前正文"`, "D 再次载入", 4000);
+    await evalPage(`(() => { const b = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "口述灵感"); if (!b || b.disabled) return false; b.click(); return true; })()`);
+    await waitPage("window.__speech.count() === 2 && window.__speech.last().started === true", "第二次口述实例启动", 4000);
+    await evalPage("window.__ui.setSparkOpen(false)");
+    await flushFrames(3);
+    await evalPage('window.__speech.emitAt(1, "关闭后迟到转写"); true');
+    await flushFrames(3);
+    await evalPage("window.__ui.setSparkOpen(true)");
+    await waitPage(`!![...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)})`, "重新打开弹层", 4000);
+    assert.equal(await inputValueByPlaceholder(SPARK_TEXT_PLACEHOLDER), "取消前正文", "关闭弹层后旧转写不得写回草稿，原草稿保持不变");
+    return { closed: true };
+  });
+
+  await runScenario("32 P2-17 首笔普通保存在途挂起→追加→pagehide→首笔失败→恢复普通重试 keepalive=false，失败保留草稿", async () => {
+    await resetMock({ editorFontSize: 18, dailyWordGoal: 3000, proseFont: "serif" });
+    await mountUi("hook");
+    await waitPage("window.__probeCtl && typeof window.__probeCtl.update === 'function'", "hook 探针就绪", 5000);
+    await evalPage("window.__probeCtl.update({ editorFontSize: 24 }); true");
+    await evalPage('window.__mock.holdNext("PATCH", "/api/settings")');
+    await evalPage('(() => { window.__saveFailThenRetry = window.__probeCtl.saveNow().then(() => "resolved", (error) => "rejected:" + error.message); return true; })()');
+    await waitPage("window.__mock.heldCount() === 1", "首笔普通保存挂起", 4000);
+    const firstSummary = (await evalPage("window.__mock.heldSummaries()"))[0];
+    assert.deepEqual(firstSummary.body, { editorFontSize: 24 });
+    assert.equal(firstSummary.keepalive, false, "首笔普通保存 keepalive=false");
+    await evalPage("window.__probeCtl.update({ dailyWordGoal: 4444 }); true");
+    await evalPage('window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })); true');
+    await flushFrames(2);
+    assert.equal(await evalPage("window.__mock.heldCount()"), 1, "pagehide 时首笔在途不得并行发第二笔");
+    await evalPage('window.__mock.releaseHeld(0, { status: 500, message: "模拟首笔保存失败" })');
+    const firstOutcome = await evalPage("window.__saveFailThenRetry");
+    assert.ok(firstOutcome.startsWith("rejected:") && firstOutcome.includes("模拟首笔保存失败"), "首笔失败必须 reject：" + firstOutcome);
+    await waitPage("window.__probeCtl.snapshot && window.__probeCtl.snapshot.error && window.__probeCtl.snapshot.error.includes('模拟首笔保存失败')", "失败状态保留", 4000);
+    const afterFail = await evalPage("window.__probeCtl.snapshot");
+    assert.equal(afterFail.editorFontSize, 24, "失败后保留字号草稿");
+    assert.equal(afterFail.dailyWordGoal, 4444, "失败后保留追加草稿");
+    assert.equal((await evalPage("window.__mock.settingsSnapshot()")).editorFontSize, 18, "失败不得写入服务端");
+    await evalPage('window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })); true');
+    // 恢复页面后的普通重试
+    await evalPage('(() => { window.__saveRecovered = window.__probeCtl.saveNow().then(() => "resolved", (error) => "rejected:" + error.message); return true; })()');
+    await waitPage("window.__mock.settingsSnapshot().editorFontSize === 24 && window.__mock.settingsSnapshot().dailyWordGoal === 4444", "恢复后普通重试落盘", 5000);
+    assert.equal(await evalPage("window.__saveRecovered"), "resolved");
+    const patches = (await requestsSnapshot()).filter((r) => r.method === "PATCH" && r.path.startsWith("/api/settings"));
+    assert.equal(patches.length, 2, "首笔失败 + 恢复重试共两笔");
+    assert.equal(patches[1].keepalive, false, "首笔失败后恢复页面的普通重试 keepalive 必须复位为 false：" + JSON.stringify(patches.map((r) => r.keepalive)));
+    assert.deepEqual(patches.map((r) => r.body), [{ editorFontSize: 24 }, { editorFontSize: 24, dailyWordGoal: 4444 }], "重试必须携带失败批次与追加草稿合并正文");
+    const finalSnap = await evalPage("window.__probeCtl.snapshot");
+    assert.equal(finalSnap.dirty, false);
+    assert.equal(finalSnap.error, null);
+    // 再追加普通保存也保持 keepalive=false
+    await evalPage("window.__probeCtl.update({ proseFont: 'sans' }); true");
+    await waitPage("window.__mock.settingsSnapshot().proseFont === 'sans'", "后续普通保存落盘", 5000);
+    const allPatches = (await requestsSnapshot()).filter((r) => r.method === "PATCH" && r.path.startsWith("/api/settings"));
+    assert.equal(allPatches.length, 3);
+    assert.equal(allPatches[2].keepalive, false, "后续普通保存不得继承离开标记");
+    return { keepalive: allPatches.map((r) => r.keepalive) };
+  });
+
+  await runScenario("33a P1-33 无临时结果→停止（重复停止只调用一次）→最终转写正常写入", async () => {
+    const note = { id: "sp-stop-a", novelId: "nov-1", chapterId: "ch-1", content: "原正文", source: "manual", status: "inbox", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+    await resetMock({ sparkItems: [] }, [note]);
+    await mountUi("spark");
+    await waitPage('!!document.querySelector(\'button[aria-label="编辑闪念"]\')', "闪念加载", 5000);
+    await clickQuery('document.querySelector(\'button[aria-label="编辑闪念"]\')', "编辑闪念");
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文"`, "正文载入", 4000);
+    await evalPage(`(() => { const b = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "口述灵感"); if (!b || b.disabled) return false; b.click(); return true; })()`);
+    await waitPage("window.__speech.count() === 1 && window.__speech.last().started === true", "口述实例启动", 4000);
+    // 同步连点两次停止：重复停止只允许调用一次 recognition.stop()
+    const doubleStop = await evalPage(`(() => { const b = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "停止口述"); if (!b || b.disabled) return false; b.click(); b.click(); return true; })()`);
+    assert.equal(doubleStop, true, "停止口述按钮必须可用");
+    await waitPage("window.__speech.instance(0).stopped === true", "识别实例收到停止", 4000);
+    const afterStop = await evalPage("window.__speech.instance(0)");
+    assert.equal(afterStop.stopCalls, 1, "等待最终转写期间重复停止不得重复调用 stop：" + JSON.stringify(afterStop));
+    assert.equal(afterStop.hasResult, true, "正常停止必须保留 onresult 等待最终转写");
+    await evalPage('window.__speech.emitAt(0, "最终完整正文"); true');
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文 最终完整正文"`, "停止后最终转写写入", 4000);
+    await evalPage("window.__speech.endAt(0); true");
+    await flushFrames(3);
+    assert.equal(await inputValueByPlaceholder(SPARK_TEXT_PLACEHOLDER), "原正文 最终完整正文", "结束后最终转写仍保留");
+    assert.equal(await evalPage('[...document.querySelectorAll("button")].some((b) => (b.textContent || "").trim() === "口述灵感")'), true, "结束后可重新口述");
+    return { stopCalls: afterStop.stopCalls };
+  });
+
+  await runScenario("33b P1-33 临时文字→停止→最终文字正确替换", async () => {
+    const note = { id: "sp-stop-b", novelId: "nov-1", chapterId: "ch-1", content: "原正文B", source: "manual", status: "inbox", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+    await resetMock({ sparkItems: [] }, [note]);
+    await mountUi("spark");
+    await waitPage('!!document.querySelector(\'button[aria-label="编辑闪念"]\')', "闪念加载", 5000);
+    await clickQuery('document.querySelector(\'button[aria-label="编辑闪念"]\')', "编辑 B");
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文B"`, "正文载入", 4000);
+    await evalPage(`(() => { const b = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "口述灵感"); if (!b || b.disabled) return false; b.click(); return true; })()`);
+    await waitPage("window.__speech.count() === 1 && window.__speech.last().started === true", "口述实例启动", 4000);
+    await evalPage('window.__speech.emitAt(0, "临时文字"); true');
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文B 临时文字"`, "临时文字写入", 4000);
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "停止口述")`, "停止口述");
+    await waitPage("window.__speech.instance(0).stopped === true", "收到停止", 4000);
+    await evalPage('window.__speech.emitAt(0, "最终文字"); true');
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文B 最终文字"`, "最终文字替换临时文字", 4000);
+    await evalPage("window.__speech.endAt(0); true");
+    await flushFrames(3);
+    const value = await inputValueByPlaceholder(SPARK_TEXT_PLACEHOLDER);
+    assert.equal(value, "原正文B 最终文字", "最终文字必须正确替换临时文字：" + value);
+    assert.equal(value.includes("临时文字"), false, "不得残留临时文字");
+    return { value };
+  });
+
+  await runScenario("33c P1-33 停止后切换闪念→旧最终文字不得污染新对象", async () => {
+    const noteA = { id: "sp-stop-c1", novelId: "nov-1", chapterId: "ch-1", content: "对象A正文", source: "manual", status: "inbox", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+    const noteB = { id: "sp-stop-c2", novelId: "nov-1", chapterId: "ch-1", content: "对象B正文", source: "manual", status: "inbox", createdAt: "2026-01-01T00:00:01.000Z", updatedAt: "2026-01-01T00:00:01.000Z" };
+    await resetMock({ sparkItems: [] }, [noteA, noteB]);
+    await mountUi("spark");
+    await waitPage('document.querySelectorAll(\'button[aria-label="编辑闪念"]\').length === 2', "两条闪念加载", 5000);
+    await clickQuery('document.querySelectorAll(\'button[aria-label="编辑闪念"]\')[0]', "编辑 A");
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "对象A正文"`, "A 正文载入", 4000);
+    await evalPage(`(() => { const b = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "口述灵感"); if (!b || b.disabled) return false; b.click(); return true; })()`);
+    await waitPage("window.__speech.count() === 1 && window.__speech.last().started === true", "A 口述实例启动", 4000);
+    await evalPage('window.__speech.emitAt(0, "A临时"); true');
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "对象A正文 A临时"`, "A 临时转写写入", 4000);
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "停止口述")`, "停止 A 口述");
+    await waitPage("window.__speech.instance(0).stopped === true", "A 实例已停止", 4000);
+    await clickQuery('document.querySelectorAll(\'button[aria-label="编辑闪念"]\')[1]', "切换编辑 B");
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "对象B正文"`, "B 正文载入", 4000);
+    const aborted = await evalPage("window.__speech.instance(0).aborted");
+    assert.equal(aborted, true, "切换编辑必须强制中止旧口述实例");
+    await evalPage('window.__speech.emitAt(0, "A最终迟到"); true');
+    await flushFrames(3);
+    assert.equal(await inputValueByPlaceholder(SPARK_TEXT_PLACEHOLDER), "对象B正文", "停止后切换闪念，A 的最终文字不得污染 B");
+    await setInputByPlaceholder(SPARK_TEXT_PLACEHOLDER, "B最终保存正文");
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "保存修改")`, "保存 B");
+    await waitPage('window.__mock.sparkSnapshot().find((n) => n.id === "sp-stop-c2").content === "B最终保存正文"', "B 保存落盘", 5000);
+    const patches = (await requestsSnapshot()).filter((r) => r.method === "PATCH" && r.path.startsWith("/api/spark/"));
+    assert.deepEqual(patches.map((r) => ({ path: r.path, body: r.body })), [{ path: "/api/spark/sp-stop-c2", body: { content: "B最终保存正文" } }], "不得保存到 A 或混入 A 文字");
+    assert.equal((await evalPage("window.__mock.sparkSnapshot()")).find((n) => n.id === "sp-stop-c1").content, "对象A正文");
+    return { aborted: aborted };
+  });
+
+  await runScenario("33d P1-33 停止后手动输入→保留新输入，旧最终转写不得覆盖", async () => {
+    const note = { id: "sp-stop-d", novelId: "nov-1", chapterId: "ch-1", content: "原正文D", source: "manual", status: "inbox", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+    await resetMock({ sparkItems: [] }, [note]);
+    await mountUi("spark");
+    await waitPage('!!document.querySelector(\'button[aria-label="编辑闪念"]\')', "闪念加载", 5000);
+    await clickQuery('document.querySelector(\'button[aria-label="编辑闪念"]\')', "编辑 D");
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文D"`, "D 正文载入", 4000);
+    await evalPage(`(() => { const b = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "口述灵感"); if (!b || b.disabled) return false; b.click(); return true; })()`);
+    await waitPage("window.__speech.count() === 1 && window.__speech.last().started === true", "D 口述实例启动", 4000);
+    await evalPage('window.__speech.emitAt(0, "口述临时稿"); true');
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文D 口述临时稿"`, "口述临时稿写入", 4000);
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "停止口述")`, "停止口述");
+    await waitPage("window.__speech.instance(0).stopped === true", "收到停止", 4000);
+    await setInputByPlaceholder(SPARK_TEXT_PLACEHOLDER, "手动输入新正文");
+    const aborted = await evalPage("window.__speech.instance(0).aborted");
+    assert.equal(aborted, true, "手动输入必须强制中止并失效旧口述实例");
+    await evalPage('window.__speech.emitAt(0, "停止后旧最终转写"); true');
+    await evalPage('window.__speech.failAt(0, "network"); true');
+    await flushFrames(3);
+    assert.equal(await inputValueByPlaceholder(SPARK_TEXT_PLACEHOLDER), "手动输入新正文", "手动输入后必须保留新输入");
+    assert.equal((await toastText()).includes("口述识别失败"), false, "旧实例错误不得展示");
+    return { aborted: aborted };
+  });
+
+  await runScenario("33e P1-33 停止后重新口述→旧实例不得影响新实例", async () => {
+    const note = { id: "sp-stop-e", novelId: "nov-1", chapterId: "ch-1", content: "原正文E", source: "manual", status: "inbox", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+    await resetMock({ sparkItems: [] }, [note]);
+    await mountUi("spark");
+    await waitPage('!!document.querySelector(\'button[aria-label="编辑闪念"]\')', "闪念加载", 5000);
+    await clickQuery('document.querySelector(\'button[aria-label="编辑闪念"]\')', "编辑 E");
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文E"`, "E 正文载入", 4000);
+    await evalPage(`(() => { const b = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "口述灵感"); if (!b || b.disabled) return false; b.click(); return true; })()`);
+    await waitPage("window.__speech.count() === 1 && window.__speech.last().started === true", "首个实例启动", 4000);
+    await evalPage('window.__speech.emitAt(0, "第一段"); true');
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文E 第一段"`, "第一段写入", 4000);
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "停止口述")`, "停止第一段口述");
+    await waitPage("window.__speech.instance(0).stopped === true", "首个实例停止", 4000);
+    // 尚未收到最终转写/结束前立即重新口述
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "口述灵感")`, "重新开始口述");
+    await waitPage("window.__speech.count() === 2 && window.__speech.last().started === true", "第二个实例启动", 4000);
+    const firstAfterRestart = await evalPage("window.__speech.instance(0)");
+    assert.equal(firstAfterRestart.aborted, true, "重新开始口述必须强制中止旧实例：" + JSON.stringify(firstAfterRestart));
+    await evalPage('window.__speech.emitAt(0, "旧实例最终转写"); true');
+    await evalPage('window.__speech.endAt(0); true');
+    await evalPage('window.__speech.failAt(0, "network"); true');
+    await flushFrames(3);
+    assert.equal(await inputValueByPlaceholder(SPARK_TEXT_PLACEHOLDER), "原正文E 第一段", "旧实例迟到结果不得影响新实例草稿");
+    assert.equal((await toastText()).includes("口述识别失败"), false, "旧实例错误不得影响新实例");
+    assert.equal(await evalPage('[...document.querySelectorAll("button")].some((b) => (b.textContent || "").trim() === "停止口述")'), true, "旧实例回调不得把新实例置为未监听");
+    await evalPage('window.__speech.emitAt(1, "第二段最终"); true');
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文E 第一段 第二段最终"`, "新实例转写正常写入", 4000);
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "停止口述")`, "停止第二段口述");
+    await evalPage('window.__speech.endAt(1); true');
+    await flushFrames(3);
+    assert.equal(await inputValueByPlaceholder(SPARK_TEXT_PLACEHOLDER), "原正文E 第一段 第二段最终");
+    return { instances: await evalPage("window.__speech.count()") };
+  });
+
+  await runScenario("33f P1-33 停止并等待最终转写后保存：请求体包含完整正文", async () => {
+    const note = { id: "sp-stop-f", novelId: "nov-1", chapterId: "ch-1", content: "原正文F", source: "manual", status: "inbox", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+    await resetMock({ sparkItems: [] }, [note]);
+    await mountUi("spark");
+    await waitPage('!!document.querySelector(\'button[aria-label="编辑闪念"]\')', "闪念加载", 5000);
+    await clickQuery('document.querySelector(\'button[aria-label="编辑闪念"]\')', "编辑 F");
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文F"`, "F 正文载入", 4000);
+    await evalPage(`(() => { const b = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "口述灵感"); if (!b || b.disabled) return false; b.click(); return true; })()`);
+    await waitPage("window.__speech.count() === 1 && window.__speech.last().started === true", "口述实例启动", 4000);
+    await evalPage('window.__speech.emitAt(0, "口述中的临时片段"); true');
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文F 口述中的临时片段"`, "临时片段写入", 4000);
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "停止口述")`, "停止口述");
+    await waitPage("window.__speech.instance(0).stopped === true", "收到停止", 4000);
+    await evalPage('window.__speech.emitAt(0, "口述最终完整正文"); true');
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原正文F 口述最终完整正文"`, "最终完整正文写入", 4000);
+    await evalPage("window.__speech.endAt(0); true");
+    await flushFrames(2);
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "保存修改")`, "保存最终正文");
+    await waitPage('window.__mock.sparkSnapshot().find((n) => n.id === "sp-stop-f").content === "原正文F 口述最终完整正文"', "最终正文落盘", 5000);
+    const patches = (await requestsSnapshot()).filter((r) => r.method === "PATCH" && r.path === "/api/spark/sp-stop-f");
+    assert.deepEqual(patches.map((r) => r.body), [{ content: "原正文F 口述最终完整正文" }], "保存请求体必须包含停止后返回的完整最终正文");
+    return { body: patches[0].body };
+  });
+
+  await runScenario("34a P1-33补充 临时文字→停止→立即保存被守卫拦截且无请求→最终文字返回→保存完整正文", async () => {
+    const note = { id: "sp-hold-a", novelId: "nov-1", chapterId: "ch-1", content: "原34A", source: "manual", status: "inbox", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+    await resetMock({ sparkItems: [] }, [note]);
+    await mountUi("spark");
+    await waitPage('!!document.querySelector(\'button[aria-label="编辑闪念"]\')', "闪念加载", 5000);
+    await clickQuery('document.querySelector(\'button[aria-label="编辑闪念"]\')', "编辑 34A");
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原34A"`, "正文载入", 4000);
+    await evalPage(`(() => { const b = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "口述灵感"); if (!b || b.disabled) return false; b.click(); return true; })()`);
+    await waitPage("window.__speech.count() === 1 && window.__speech.last().started === true", "口述实例启动", 4000);
+    await evalPage('window.__speech.emitAt(0, "临时34A"); true');
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原34A 临时34A"`, "临时文字写入", 4000);
+    // 同一 tick 内点击停止后立即点击保存：按钮渲染尚未更新时保存函数入口也必须拦截
+    const syncClick = await evalPage(`(() => {
+      const stop = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "停止口述");
+      const save = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "保存修改");
+      if (!stop || !save) return false;
+      stop.click();
+      save.click();
+      return true;
+    })()`);
+    assert.equal(syncClick, true, "停止与保存按钮必须存在");
+    await waitPage("window.__speech.instance(0).stopped === true", "识别实例收到停止", 4000);
+    await flushFrames(3);
+    assert.equal(await requestCount("PATCH", "/api/spark/"), 0, "等待最终转写期间保存函数入口必须拦截，不得提前发送 PATCH");
+    const saveDisabled = await evalPage(`(() => { const save = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "保存修改"); return save ? save.disabled : null; })()`);
+    assert.equal(saveDisabled, true, "等待最终转写期间保存按钮必须禁用");
+    await evalPage('window.__speech.emitAt(0, "最终完整34A"); true');
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原34A 最终完整34A"`, "最终文字写入草稿", 4000);
+    await waitPage(`(() => { const save = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "保存修改"); return !!save && !save.disabled; })()`, "最终文字写入后恢复保存按钮", 4000);
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "保存修改")`, "保存最终正文");
+    await waitPage('window.__mock.sparkSnapshot().find((n) => n.id === "sp-hold-a").content === "原34A 最终完整34A"', "最终正文落盘", 5000);
+    const patches = (await requestsSnapshot()).filter((r) => r.method === "PATCH" && r.path === "/api/spark/sp-hold-a");
+    assert.deepEqual(patches.map((r) => r.body), [{ content: "原34A 最终完整34A" }], "最终转写后保存请求体必须包含完整正文且仅一次");
+    await evalPage("window.__speech.endAt(0); true");
+    return { body: patches[0].body };
+  });
+
+  await runScenario("34b P1-33补充 停止后等待超时：恢复保存能力，已有正文保留并可保存", async () => {
+    const note = { id: "sp-hold-b", novelId: "nov-1", chapterId: "ch-1", content: "原34B", source: "manual", status: "inbox", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+    await resetMock({ sparkItems: [] }, [note]);
+    await mountUi("spark");
+    await waitPage('!!document.querySelector(\'button[aria-label="编辑闪念"]\')', "闪念加载", 5000);
+    await clickQuery('document.querySelector(\'button[aria-label="编辑闪念"]\')', "编辑 34B");
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原34B"`, "正文载入", 4000);
+    await evalPage(`(() => { const b = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "口述灵感"); if (!b || b.disabled) return false; b.click(); return true; })()`);
+    await waitPage("window.__speech.count() === 1 && window.__speech.last().started === true", "口述实例启动", 4000);
+    await evalPage('window.__speech.emitAt(0, "超时前正文"); true');
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原34B 超时前正文"`, "临时正文写入", 4000);
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "停止口述")`, "停止口述");
+    await waitPage("window.__speech.instance(0).stopped === true", "识别实例收到停止", 4000);
+    assert.equal(await evalPage(`(() => { const save = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "保存修改"); return save ? save.disabled : null; })()`), true, "超时前保存按钮保持禁用");
+    // 不返回最终文字/onend，等待 3 秒兜底超时恢复
+    await waitPage(`(() => { const save = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "保存修改"); return !!save && !save.disabled; })()`, "超时后恢复保存按钮", 6000);
+    const instanceAfterTimeout = await evalPage("window.__speech.instance(0)");
+    assert.equal(instanceAfterTimeout.aborted, true, "超时后必须中止并清理旧实例：" + JSON.stringify(instanceAfterTimeout));
+    assert.equal(await inputValueByPlaceholder(SPARK_TEXT_PLACEHOLDER), "原34B 超时前正文", "超时后已有正文必须保留");
+    await evalPage('window.__speech.emitAt(0, "超时后迟到最终"); true');
+    await flushFrames(3);
+    assert.equal(await inputValueByPlaceholder(SPARK_TEXT_PLACEHOLDER), "原34B 超时前正文", "超时后迟到结果不得覆盖");
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "保存修改")`, "超时后保存");
+    await waitPage('window.__mock.sparkSnapshot().find((n) => n.id === "sp-hold-b").content === "原34B 超时前正文"', "超时后保存落盘", 5000);
+    const patches = (await requestsSnapshot()).filter((r) => r.method === "PATCH" && r.path === "/api/spark/sp-hold-b");
+    assert.deepEqual(patches.map((r) => r.body), [{ content: "原34B 超时前正文" }]);
+    return { aborted: instanceAfterTimeout.aborted };
+  });
+
+  await runScenario("34c P1-33补充 停止后手动编辑：旧转写不覆盖、立即恢复保存并保存新正文", async () => {
+    const note = { id: "sp-hold-c", novelId: "nov-1", chapterId: "ch-1", content: "原34C", source: "manual", status: "inbox", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+    await resetMock({ sparkItems: [] }, [note]);
+    await mountUi("spark");
+    await waitPage('!!document.querySelector(\'button[aria-label="编辑闪念"]\')', "闪念加载", 5000);
+    await clickQuery('document.querySelector(\'button[aria-label="编辑闪念"]\')', "编辑 34C");
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原34C"`, "正文载入", 4000);
+    await evalPage(`(() => { const b = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "口述灵感"); if (!b || b.disabled) return false; b.click(); return true; })()`);
+    await waitPage("window.__speech.count() === 1 && window.__speech.last().started === true", "口述实例启动", 4000);
+    await evalPage('window.__speech.emitAt(0, "临时34C"); true');
+    await waitPage(`([...document.querySelectorAll("textarea")].find((el) => el.getAttribute("placeholder") === ${JSON.stringify(SPARK_TEXT_PLACEHOLDER)}) || {}).value === "原34C 临时34C"`, "临时文字写入", 4000);
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "停止口述")`, "停止口述");
+    await waitPage("window.__speech.instance(0).stopped === true", "识别实例收到停止", 4000);
+    assert.equal(await evalPage(`(() => { const save = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "保存修改"); return save ? save.disabled : null; })()`), true, "停止等待期间保存禁用");
+    await setInputByPlaceholder(SPARK_TEXT_PLACEHOLDER, "手动34C正文");
+    await waitPage(`(() => { const save = [...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "保存修改"); return !!save && !save.disabled; })()`, "手动编辑后恢复保存按钮", 4000);
+    assert.equal((await evalPage("window.__speech.instance(0)")).aborted, true, "手动输入必须立即失效并中止旧口述实例");
+    await evalPage('window.__speech.emitAt(0, "旧最终34C"); true');
+    await flushFrames(3);
+    assert.equal(await inputValueByPlaceholder(SPARK_TEXT_PLACEHOLDER), "手动34C正文", "旧转写不得覆盖手动新正文");
+    await clickQuery(`[...document.querySelectorAll("button")].find((b) => (b.textContent || "").trim() === "保存修改")`, "保存手动正文");
+    await waitPage('window.__mock.sparkSnapshot().find((n) => n.id === "sp-hold-c").content === "手动34C正文"', "手动正文落盘", 5000);
+    const patches = (await requestsSnapshot()).filter((r) => r.method === "PATCH" && r.path === "/api/spark/sp-hold-c");
+    assert.deepEqual(patches.map((r) => r.body), [{ content: "手动34C正文" }]);
+    return { body: patches[0].body };
   });
 
   assert.deepEqual(pageErrors, [], "页面不得出现未捕获异常：" + pageErrors.join(" | "));

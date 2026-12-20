@@ -30,6 +30,8 @@ export interface DesktopCloudState {
   hubUrl: string;
   hasToken: boolean;
   tokenStorage: "none" | "os-keychain" | "plaintext-fallback";
+  /** 历史歧义地址（尾部 /yanfield）运行期标记：提示用户重新保存地址与令牌；旧版桌面壳可能缺省。 */
+  legacyHubUrlAmbiguous?: boolean;
   autoMirrorOnStartup: boolean;
   mirrorKeepCount: number;
   mirrorDirectory: string;
