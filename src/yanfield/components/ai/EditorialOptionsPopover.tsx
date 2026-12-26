@@ -172,7 +172,7 @@ export function EditorialOptionsPopover({
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [expanded]);
+  }, [expanded, present]);
 
   const toggleExpanded = () => {
     if (operableRef.current) {

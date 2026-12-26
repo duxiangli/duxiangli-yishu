@@ -2291,35 +2291,41 @@ try {
       const scroller = document.querySelector('#agent-scroller');
       if (!scroller.__origScrollTo) scroller.__origScrollTo = scroller.scrollTo.bind(scroller);
       scroller.__scrollCalls = [];
-      scroller.scrollTo = (opts, y) => {
-        const value = typeof opts === 'object' ? opts : { top: y };
+      scroller.scrollTo = (...args) => {
+        const [opts, y] = args;
+        const value = opts && typeof opts === 'object' ? opts : { top: y };
         scroller.__scrollCalls.push({ top: value.top, behavior: value.behavior });
-        return scroller.__origScrollTo(opts, y);
+        return scroller.__origScrollTo(...args);
       };
       window.__4b2.agent.resetOtherScroll();
       return true;
     })()`);
-    await setMedia([{ name: "prefers-reduced-motion", value: "reduce" }]);
-    await waitPage(`window.matchMedia('(prefers-reduced-motion: reduce)').matches === true`, "reduced-motion 已模拟", 4000);
-    await clickReviewButton("下一处");
-    await waitReviewCounter("2/2", "reduced-motion 定位");
-    await waitPage(`document.querySelector('#agent-scroller').__scrollCalls.length >= 1`, "reduced-motion 滚动调用", 5000);
-    const reduced = await evalPage(`(() => { const s = document.querySelector('#agent-scroller'); return { last: s.__scrollCalls[s.__scrollCalls.length - 1], otherTop: document.querySelector('#other-scroller').scrollTop, windowY: window.scrollY }; })()`);
-    assert.equal(reduced.last.behavior, "auto", "prefers-reduced-motion 时必须使用 auto 滚动");
-    assert.equal(reduced.otherTop, 0, "不得滚动其他编辑器滚动容器");
-    assert.equal(reduced.windowY, 0, "不得滚动外层页面");
-    await setMedia([]);
-    await flushFrames(2);
-    await evalPage(`document.querySelector('#agent-scroller').__scrollCalls = []; true`);
-    await clickReviewButton("上一处");
-    await waitReviewCounter("1/2", "恢复正常动效定位");
-    await waitPage(`document.querySelector('#agent-scroller').__scrollCalls.length >= 1`, "正常滚动调用", 5000);
-    const normal = await evalPage(`(() => { const s = document.querySelector('#agent-scroller'); return { last: s.__scrollCalls[s.__scrollCalls.length - 1], otherTop: document.querySelector('#other-scroller').scrollTop, windowY: window.scrollY }; })()`);
-    assert.equal(normal.last.behavior, "smooth", "未开启 reduced-motion 时恢复平滑滚动");
-    assert.equal(normal.otherTop, 0);
-    assert.equal(normal.windowY, 0);
-    await evalPage(`(() => { const s = document.querySelector('#agent-scroller'); if (s && s.__origScrollTo) { s.scrollTo = s.__origScrollTo; delete s.__origScrollTo; delete s.__scrollCalls; } return true; })()`);
-    return { reduced, normal };
+    try {
+      await setMedia([{ name: "prefers-reduced-motion", value: "reduce" }]);
+      await waitPage(`window.matchMedia('(prefers-reduced-motion: reduce)').matches === true`, "reduced-motion 已模拟", 4000);
+      await clickReviewButton("下一处");
+      await waitReviewCounter("2/2", "reduced-motion 定位");
+      await waitPage(`document.querySelector('#agent-scroller').__scrollCalls.length >= 1`, "reduced-motion 滚动调用", 5000);
+      const reduced = await evalPage(`(() => { const s = document.querySelector('#agent-scroller'); return { last: s.__scrollCalls[s.__scrollCalls.length - 1], otherTop: document.querySelector('#other-scroller').scrollTop, windowY: window.scrollY }; })()`);
+      assert.equal(reduced.last.behavior, "auto", "prefers-reduced-motion 时必须使用 auto 滚动");
+      assert.equal(reduced.otherTop, 0, "不得滚动其他编辑器滚动容器");
+      assert.equal(reduced.windowY, 0, "不得滚动外层页面");
+      await setMedia([{ name: "prefers-reduced-motion", value: "no-preference" }]);
+      await waitPage(`window.matchMedia('(prefers-reduced-motion: reduce)').matches === false`, "正常动效偏好已模拟", 4000);
+      await flushFrames(2);
+      await evalPage(`document.querySelector('#agent-scroller').__scrollCalls = []; true`);
+      await clickReviewButton("上一处");
+      await waitReviewCounter("1/2", "恢复正常动效定位");
+      await waitPage(`document.querySelector('#agent-scroller').__scrollCalls.length >= 1`, "正常滚动调用", 5000);
+      const normal = await evalPage(`(() => { const s = document.querySelector('#agent-scroller'); return { last: s.__scrollCalls[s.__scrollCalls.length - 1], otherTop: document.querySelector('#other-scroller').scrollTop, windowY: window.scrollY }; })()`);
+      assert.equal(normal.last.behavior, "smooth", "未开启 reduced-motion 时恢复平滑滚动");
+      assert.equal(normal.otherTop, 0);
+      assert.equal(normal.windowY, 0);
+      return { reduced, normal };
+    } finally {
+      await setMedia([]);
+      await evalPage(`(() => { const s = document.querySelector('#agent-scroller'); if (s && s.__origScrollTo) { s.scrollTo = s.__origScrollTo; delete s.__origScrollTo; delete s.__scrollCalls; } return true; })()`);
+    }
   });
 
   await runScenario("24 真实手动批改、触屏入口及原业务回归", async () => {
