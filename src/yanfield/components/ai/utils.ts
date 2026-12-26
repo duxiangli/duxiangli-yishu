@@ -1,258 +1,320 @@
 "use client";
 
-import { textToInsertHtml } from "@/lib/editor/bridge";
 import { localizedAgentName } from "@/lib/ai/agent-display";
-import { AGENTS, CUSTOM_AGENT, DEFAULT_CONTEXT_CONFIG, applyAgentOverride, type AgentDef, type AgentId, type AiAction, type AppSettings, type ChatMessage, type ContextConfig } from "@/lib/types";
+import { textToInsertHtml } from "@/lib/editor/bridge";
+import {
+  AGENTS,
+  CUSTOM_AGENT,
+  DEFAULT_CONTEXT_CONFIG,
+  applyAgentOverride,
+  type AgentDef,
+  type AgentId,
+  type AiAction,
+  type AppSettings,
+  type ChatMessage,
+  type ContextConfig,
+} from "@/lib/types";
 import type { ContextPreview, ContextSection, MentionRef, PanelMode, UIMessage } from "./types";
 
-export interface AgentTintStyle { avatar: string; soft: string; text: string; border: string; ring: string; }
+/* ------------------------------ 智能体外观与解析 ------------------------------ */
+
+export interface AgentTintStyle { ring: string; border: string; text: string; soft: string; avatar: string; }
+
+const makeTint = (avatar: string, soft: string, text: string, border: string, ring: string): AgentTintStyle => ({
+  avatar, soft, text, border, ring,
+});
 
 export const AGENT_TINT_CLASS: Record<AgentDef["tint"], AgentTintStyle> = {
-  accent: { avatar: 'border-accent/25 border text-accent bg-accent-soft', soft: 'text-accent bg-accent-soft', text: "text-accent", border: "border-accent/30", ring: "ring-accent/20" },
-  jade: { avatar: 'border-jade/25 border text-jade bg-jade-soft', soft: 'text-jade bg-jade-soft', text: "text-jade", border: "border-jade/30", ring: "ring-jade/20" },
-  gold: { avatar: 'border-gold/25 border text-gold bg-gold-soft', soft: 'text-gold bg-gold-soft', text: "text-gold", border: "border-gold/30", ring: "ring-gold/20" },
-  ink: { avatar: 'border-line border text-ink-2 bg-surface-2', soft: 'text-ink-2 bg-surface-2', text: "text-ink-2", border: "border-line-strong", ring: "ring-ink-4/20" },
+  ink: makeTint("border-line border text-ink-2 bg-surface-2", "text-ink-2 bg-surface-2", "text-ink-2", "border-line-strong", "ring-ink-4/20"),
+  gold: makeTint("border-gold/25 border text-gold bg-gold-soft", "text-gold bg-gold-soft", "text-gold", "border-gold/30", "ring-gold/20"),
+  jade: makeTint("border-jade/25 border text-jade bg-jade-soft", "text-jade bg-jade-soft", "text-jade", "border-jade/30", "ring-jade/20"),
+  accent: makeTint("border-accent/25 border text-accent bg-accent-soft", "text-accent bg-accent-soft", "text-accent", "border-accent/30", "ring-accent/20"),
 };
 
-export function agentInitial(agent: AgentDef): string {
-  const label = localizedAgentName(agent).trim();
+export function agentInitial(profile: AgentDef): string {
+  const label = localizedAgentName(profile).trim();
   if (!label) return "AI";
   const head = label.charAt(0);
-  return /[a-z]/.test(head) ? head.toUpperCase() : head;
+  const code = label.charCodeAt(0);
+  return code >= 97 && code <= 122 ? String.fromCharCode(code - 32) : head;
 }
 
-export function hasCustomAgent(settings?: AppSettings | null): boolean {
-  const draft = settings?.customAgent;
-  if (!draft) return false;
-  return [draft.name, draft.role, draft.greeting, draft.persona].some((field) => Boolean(field?.trim()));
+export function hasCustomAgent(preferences?: AppSettings | null): boolean {
+  const { customAgent } = preferences ?? {};
+  if (!customAgent) return false;
+  const probes = [customAgent.name, customAgent.role, customAgent.greeting, customAgent.persona];
+  return probes.some((probe) => typeof probe === "string" && probe.trim().length > 0);
 }
 
-function overlayCustom(custom: NonNullable<AppSettings["customAgent"]> | undefined, settings?: AppSettings | null): AgentDef {
-  const extra = settings?.agentOverrides?.custom?.instructions?.trim();
+function overlayCustom(custom: NonNullable<AppSettings["customAgent"]> | undefined, preferences?: AppSettings | null): AgentDef {
+  const extra = preferences?.agentOverrides?.custom?.instructions;
+  const instruction = typeof extra === "string" ? extra.trim() : "";
+  const choose = (candidate: string | undefined, fallback: string) => (candidate && candidate.trim() ? candidate.trim() : fallback);
   const merged: AgentDef = {
     ...CUSTOM_AGENT,
-    name: custom?.name?.trim() || CUSTOM_AGENT.name,
-    role: custom?.role?.trim() || CUSTOM_AGENT.role,
-    greeting: custom?.greeting?.trim() || CUSTOM_AGENT.greeting,
-    description: custom?.persona?.trim() || CUSTOM_AGENT.description,
+    description: choose(custom?.persona, CUSTOM_AGENT.description),
+    greeting: choose(custom?.greeting, CUSTOM_AGENT.greeting),
+    role: choose(custom?.role, CUSTOM_AGENT.role),
+    name: choose(custom?.name, CUSTOM_AGENT.name),
   };
-  return extra ? { ...merged, instructions: extra } : merged;
+  return instruction ? { ...merged, instructions: instruction } : merged;
 }
 
-export function resolveAgent(agentId: AgentId, settings?: AppSettings | null): AgentDef {
-  const preset = AGENTS.find((agent) => agent.id === agentId);
-  if (preset) return applyAgentOverride(preset, settings?.agentOverrides?.[preset.id]);
-  if (agentId === "custom" && hasCustomAgent(settings)) return overlayCustom(settings?.customAgent, settings);
-  const chief = AGENTS.find((agent) => agent.id === "supervisor");
-  if (chief) return applyAgentOverride(chief, settings?.agentOverrides?.supervisor);
-  throw new Error("AGENTS 配置缺失：至少需要保留主编（supervisor）");
+export function resolveAgent(target: AgentId, preferences?: AppSettings | null): AgentDef {
+  const saved = preferences?.agentOverrides;
+  const known = target === "custom" ? undefined : AGENTS.find((entry) => entry.id === target);
+  if (known) return applyAgentOverride(known, saved?.[known.id]);
+  if (target === "custom" && hasCustomAgent(preferences)) return overlayCustom(preferences?.customAgent, preferences);
+  const lead = AGENTS.find((entry) => entry.id === "supervisor");
+  if (!lead) throw new Error("内置智能体缺少主编（supervisor）配置");
+  return applyAgentOverride(lead, saved?.supervisor);
 }
 
-export function listAgents(settings?: AppSettings | null): AgentDef[] {
-  const builtinList = AGENTS.map((agent) => applyAgentOverride(agent, settings?.agentOverrides?.[agent.id]));
-  return hasCustomAgent(settings) ? [...builtinList, resolveAgent("custom", settings)] : builtinList;
+export function listAgents(preferences?: AppSettings | null): AgentDef[] {
+  const saved = preferences?.agentOverrides;
+  const roster = AGENTS.map((entry) => applyAgentOverride(entry, saved?.[entry.id]));
+  if (!hasCustomAgent(preferences)) return roster;
+  roster.push(resolveAgent("custom", preferences));
+  return roster;
 }
 
-export function createContextConfig(settings?: AppSettings | null): ContextConfig {
-  return { ...DEFAULT_CONTEXT_CONFIG, ...(settings?.defaultContext ?? {}) };
+/* ------------------------------ 上下文开关与配置 ------------------------------ */
+
+export function createContextConfig(preferences?: AppSettings | null): ContextConfig {
+  const preset = preferences?.defaultContext;
+  return preset ? { ...DEFAULT_CONTEXT_CONFIG, ...preset } : { ...DEFAULT_CONTEXT_CONFIG };
 }
 
 export interface ContextToggleSpec {
-  get: (config: ContextConfig) => boolean;
-  set: (config: ContextConfig, enabled: boolean) => Partial<ContextConfig>;
   hint?: string;
+  set: (config: ContextConfig, enabled: boolean) => Partial<ContextConfig>;
+  get: (config: ContextConfig) => boolean;
 }
 
 const SUMMARY_DEFAULT = 3;
 
+function summaryLimit(state: ContextConfig): number {
+  const current = state.includeChapterSummaries;
+  return current > 0 ? current : SUMMARY_DEFAULT;
+}
+
 export const CHAPTER_SUMMARY_TOGGLE: ContextToggleSpec = {
-  get: (config) => config.includeChapterSummaries > 0,
-  set: (config, enabled) => ({
-    includeChapterSummaries: enabled ? (config.includeChapterSummaries > 0 ? config.includeChapterSummaries : SUMMARY_DEFAULT) : 0,
-  }),
   hint: "关闭后不再携带前情摘要；启用后可选择最近 1–10 章",
+  set: (config, enabled) => ({ includeChapterSummaries: enabled ? summaryLimit(config) : 0 }),
+  get: (config) => config.includeChapterSummaries > 0,
 };
 
-function booleanSpec(key: keyof ContextConfig): ContextToggleSpec {
+function flagSpec(field: keyof ContextConfig): ContextToggleSpec {
   return {
-    get: (config) => Boolean(config[key]),
-    set: (_config, enabled) => ({ [key]: enabled }) as Partial<ContextConfig>,
+    set: (_previous, next) => ({ [field]: next }) as Partial<ContextConfig>,
+    get: (state) => Boolean(state[field]),
   };
 }
 
-const ALIASES_BY_KEY: ReadonlyArray<readonly [keyof ContextConfig, readonly string[]]> = [
-  ["includeSelection", ["选中内容", "选中文本", "selection"]],
-  ["includeStyleGuide", ["文风指南", "文风", "style", "styleGuide"]],
-  ["includeForeshadows", ["伏笔", "foreshadow", "foreshadows"]],
-  ["includeWorld", ["世界观", "设定", "worldsettings", "worldSettings", "world"]],
-  ["includeCharacters", ["角色表", "角色", "character", "characters"]],
-  ["includeArchives", ["档案", "故事档案", "storyArchives", "archive", "archives"]],
-  ["includeChapterBlueprint", ["本章章纲", "章纲", "blueprint", "chapter-blueprint", "chapterBlueprint"]],
-  ["includeVolumeOutline", ["卷纲", "volume_outline", "volume-outline", "volumeOutline"]],
-  ["includeNovelOutline", ["全书大纲", "总纲", "outline", "novel_outline", "novel-outline", "novelOutline"]],
+const CONTEXT_ALIAS_GROUPS: ReadonlyArray<{ field: keyof ContextConfig; words: readonly string[] }> = [
+  { field: "includeNovelOutline", words: ["全书大纲", "总纲", "outline", "novel_outline", "novel-outline", "novelOutline"] },
+  { field: "includeVolumeOutline", words: ["卷纲", "volume_outline", "volume-outline", "volumeOutline"] },
+  { field: "includeChapterBlueprint", words: ["本章章纲", "章纲", "blueprint", "chapter-blueprint", "chapterBlueprint"] },
+  { field: "includeSelection", words: ["选中内容", "选中文本", "selection"] },
+  { field: "includeStyleGuide", words: ["文风指南", "文风", "style", "styleGuide"] },
+  { field: "includeForeshadows", words: ["伏笔", "foreshadow", "foreshadows"] },
+  { field: "includeWorld", words: ["世界观", "设定", "worldsettings", "worldSettings", "world"] },
+  { field: "includeCharacters", words: ["角色表", "角色", "character", "characters"] },
+  { field: "includeArchives", words: ["档案", "故事档案", "storyArchives", "archive", "archives"] },
 ];
 
-const normalizeKey = (raw: unknown): string | null => {
-  if (typeof raw !== "string") return null;
-  const cleaned = raw.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]/g, "");
-  return cleaned.length > 0 ? cleaned : null;
-};
+function normalizeKey(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const stripped = value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, "");
+  return stripped.length === 0 ? null : stripped;
+}
 
-const TOGGLE_BY_ALIAS: ReadonlyMap<string, ContextToggleSpec> = (() => {
+function buildToggleRegistry(): Map<string, ContextToggleSpec> {
   const registry = new Map<string, ContextToggleSpec>();
-  for (const [field, aliases] of ALIASES_BY_KEY) {
-    const spec = booleanSpec(field);
-    for (const alias of aliases) {
-      const key = normalizeKey(alias);
-      if (key) registry.set(key, spec);
+  for (const group of CONTEXT_ALIAS_GROUPS) {
+    const spec = flagSpec(group.field);
+    for (const word of group.words) {
+      const alias = normalizeKey(word);
+      if (alias !== null) registry.set(alias, spec);
     }
   }
   return registry;
-})();
-
-export function resolveContextToggle(key: unknown, label?: unknown): ContextToggleSpec | null {
-  const primary = normalizeKey(key);
-  const direct = primary ? TOGGLE_BY_ALIAS.get(primary) : undefined;
-  if (direct) return direct;
-  const secondary = normalizeKey(label);
-  return secondary ? TOGGLE_BY_ALIAS.get(secondary) ?? null : null;
 }
 
-const nonEmptyString = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
+const TOGGLE_REGISTRY = buildToggleRegistry();
 
-const finiteNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
-
-function collectArray<T>(input: unknown): T[] {
-  if (!Array.isArray(input)) return [];
-  return input as T[];
-}
-
-function countSectionTokens(list: ContextSection[]): number {
-  let total = 0;
-  for (const block of list) total += block.tokens;
-  return total;
-}
-
-function textEntries(list: unknown[]): string[] {
-  const kept: string[] = [];
-  for (const candidate of list) {
-    if (typeof candidate === "string") kept.push(candidate);
+export function resolveContextToggle(inputKey: unknown, inputLabel?: unknown): ContextToggleSpec | null {
+  const candidates: unknown[] = [inputKey, inputLabel];
+  for (const raw of candidates) {
+    const alias = normalizeKey(raw);
+    if (!alias) continue;
+    const spec = TOGGLE_REGISTRY.get(alias);
+    if (spec) return spec;
   }
-  return kept;
+  return null;
 }
 
-function sectionFromRaw(input: unknown, position: number): ContextSection | null {
-  if (!input || typeof input !== "object") return null;
-  const row = input as Record<string, unknown>;
-  const idCandidate = row.id ?? row.key ?? row.label;
-  const id = nonEmptyString(idCandidate) ? idCandidate.trim() : `section-${position + 1}`;
-  const label = nonEmptyString(row.label) ? row.label.trim() : id;
-  const tokens = finiteNumber(row.tokens) ? row.tokens : 0;
-  const rawText = typeof row.text === "string" ? row.text : row.content;
-  const text = nonEmptyString(rawText) ? rawText : undefined;
-  const included = typeof row.included === "boolean" ? row.included : true;
-  const truncated = typeof row.truncated === "boolean" ? row.truncated : undefined;
-  const priority = finiteNumber(row.priority) ? row.priority : undefined;
-  const rawMode = row.mode;
-  const mode = nonEmptyString(rawMode) ? rawMode.trim() : truncated ? "已截断" : undefined;
-  return { id, label, tokens, included, text, truncated, priority, mode };
+/* ------------------------------ 上下文预览归一化 ------------------------------ */
+
+const isFilledText = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
+const isFiniteNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const booleanOr = (value: unknown, fallback: boolean): boolean => (typeof value === "boolean" ? value : fallback);
+
+function readSection(entry: unknown, position: number): ContextSection | null {
+  if (entry === null || typeof entry !== "object") return null;
+  const record = entry as Record<string, unknown>;
+  const idSeed = record.id ?? record.key ?? record.label;
+  const id = isFilledText(idSeed) ? idSeed.trim() : `section-${position + 1}`;
+  const label = isFilledText(record.label) ? record.label.trim() : id;
+  const tokens = isFiniteNumber(record.tokens) ? record.tokens : 0;
+  const textSeed = typeof record.text === "string" ? record.text : record.content;
+  const text = isFilledText(textSeed) ? textSeed : undefined;
+  const included = booleanOr(record.included, true);
+  const truncated = typeof record.truncated === "boolean" ? record.truncated : undefined;
+  const priority = isFiniteNumber(record.priority) ? record.priority : undefined;
+  const mode = isFilledText(record.mode) ? record.mode.trim() : (truncated ? "已截断" : undefined);
+  return { mode, priority, truncated, text, included, tokens, label, id };
 }
 
-export function normalizeContextPreview(raw: unknown): ContextPreview {
-  const root = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  const rawSections = collectArray<unknown>(root.sections);
-  const sections = rawSections
-    .map((entry, position) => sectionFromRaw(entry, position))
-    .filter((section): section is ContextSection => section !== null);
-  const rawTotal = typeof root.tokens === "number" && Number.isFinite(root.tokens)
-    ? root.tokens
-    : typeof root.totalTokens === "number" && Number.isFinite(root.totalTokens)
-      ? root.totalTokens
-      : countSectionTokens(sections);
-  const budget = typeof root.budget === "number" && Number.isFinite(root.budget) && root.budget >= 0 ? root.budget : 0;
-  const dropped = Array.isArray(root.dropped) ? textEntries(root.dropped) : undefined;
-  const memoryContext = root.memoryContext && typeof root.memoryContext === "object"
-    ? (root.memoryContext as ContextPreview["memoryContext"])
-    : null;
-  return { sections, totalTokens: rawTotal, budget, dropped, memoryContext };
+export function normalizeContextPreview(input: unknown): ContextPreview {
+  const root = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  const rows = Array.isArray(root.sections) ? root.sections : [];
+  const sections: ContextSection[] = [];
+  rows.forEach((entry, position) => {
+    const parsed = readSection(entry, position);
+    if (parsed !== null) sections.push(parsed);
+  });
+  let totalTokens = 0;
+  for (const block of sections) totalTokens += block.tokens;
+  if (isFiniteNumber(root.tokens)) totalTokens = root.tokens;
+  else if (isFiniteNumber(root.totalTokens)) totalTokens = root.totalTokens;
+  const rawBudget = root.budget;
+  const budget = isFiniteNumber(rawBudget) && rawBudget >= 0 ? rawBudget : 0;
+  const rawDropped = root.dropped;
+  const dropped = Array.isArray(rawDropped)
+    ? rawDropped.filter((entry): entry is string => typeof entry === "string")
+    : undefined;
+  const memory = root.memoryContext;
+  const memoryContext = memory && typeof memory === "object" ? (memory as ContextPreview["memoryContext"]) : null;
+  return { memoryContext, dropped, budget, totalTokens, sections };
 }
+
+/* ------------------------------ 请求拼装与消息转换 ------------------------------ */
+
+const DRAFT_PREFIX = "【起草模式】请直接输出可用的正文内容，" + "不要输出解释、寒暄或写作建议。";
+
+const REQUEST_MODES: Record<PanelMode, "chat" | "collaborate"> = {
+  chat: "chat",
+  draft: "chat",
+  skill: "collaborate",
+};
 
 export function modeToRequestMode(mode: PanelMode): "chat" | "collaborate" {
-  return mode === "skill" ? "collaborate" : "chat";
+  return REQUEST_MODES[mode] ?? "chat";
 }
 
 export function composeChatMessage(text: string, mode: PanelMode): string {
-  if (mode !== "draft") return text;
-  return `【起草模式】请直接输出可用的正文内容，不要输出解释、寒暄或写作建议。\n\n${text}`;
+  return mode === "draft" ? `${DRAFT_PREFIX}\n\n${text}` : text;
 }
 
 export function toRequestMentions(refs: MentionRef[]): MentionRef[] {
-  const output: MentionRef[] = [];
-  for (const { label, id, type } of refs) output.push({ type, id, label });
-  return output;
+  const normalized: MentionRef[] = [];
+  refs.forEach((entry) => normalized.push({ label: entry.label, id: entry.id, type: entry.type }));
+  return normalized;
 }
 
-export const ACTION_LABEL: Record<AiAction["type"], string> = {
-  "save-blueprint": "保存章纲", "save-entity": "保存设定", "save-outline": "保存大纲", "save-archive": "保存档案",
-  "replace-chapter": "替换整章", "replace-selection": "替换选中", append: "追加到末尾", insert: "插入正文",
-  "selection-reference": "引用正文", "agent-run": "任务与改动",
-};
+const ACTION_ENTRIES: ReadonlyArray<readonly [AiAction["type"], string]> = [
+  ["insert", "插入正文"],
+  ["append", "追加到末尾"],
+  ["replace-chapter", "替换整章"],
+  ["replace-selection", "替换选中"],
+  ["save-blueprint", "保存章纲"],
+  ["save-entity", "保存设定"],
+  ["save-outline", "保存大纲"],
+  ["save-archive", "保存档案"],
+  ["selection-reference", "引用正文"],
+  ["agent-run", "任务与改动"],
+];
 
-const BODY_ACTION_TYPES: ReadonlySet<AiAction["type"]> = new Set(["insert", "append", "replace-selection", "replace-chapter"]);
+export const ACTION_LABEL = Object.fromEntries(ACTION_ENTRIES) as Record<AiAction["type"], string>;
+
+const BODY_ACTION_TYPES: ReadonlySet<AiAction["type"]> = new Set<AiAction["type"]>([
+  "append", "replace-selection", "insert", "replace-chapter",
+]);
 
 export function isBodyAction(action: AiAction): boolean {
   return BODY_ACTION_TYPES.has(action.type);
 }
 
-const PAYLOAD_TEXT_KEYS = ["html", "content", "text", "markdown", "after", "body"] as const;
+const PAYLOAD_TEXT_KEYS: ReadonlyArray<string> = ["markdown", "body", "html", "content", "text", "after"];
 
 export function extractActionText(action: AiAction): string {
-  const payload = action.payload;
-  if (typeof payload === "string") return payload.trim();
-  if (!payload || typeof payload !== "object") return "";
-  const bag = payload as Record<string, unknown>;
-  for (const field of PAYLOAD_TEXT_KEYS) {
-    const text = bag[field];
-    if (typeof text === "string" && text.trim().length > 0) return text.trim();
+  const source = action.payload;
+  if (typeof source === "string") return source.trim();
+  if (!source || typeof source !== "object") return "";
+  const fields = source as Record<string, unknown>;
+  for (const key of PAYLOAD_TEXT_KEYS) {
+    const value = fields[key];
+    if (typeof value !== "string") continue;
+    const clean = value.trim();
+    if (clean !== "") return clean;
   }
   return "";
 }
 
-export function actionToHtml(text: string): string {
-  return textToInsertHtml(text);
-}
+export const actionToHtml = (text: string): string => textToInsertHtml(text);
 
-export function toUiMessage(message: ChatMessage): UIMessage {
+export function toUiMessage(input: ChatMessage): UIMessage {
+  const {
+    createdAt, role, content, actions, status, provider, model, usage, error, id,
+  } = input;
   return {
-    id: message.id,
-    role: message.role,
-    content: message.content ?? "",
-    actions: Array.isArray(message.actions) ? message.actions : [],
-    status: message.status ?? "complete",
-    provider: message.provider ?? "",
-    model: message.model ?? "",
-    usage: message.usage ?? null,
-    error: message.error ?? "",
-    createdAt: message.createdAt ?? new Date().toISOString(),
+    content: content ?? "",
+    status: status ?? "complete",
+    actions: Array.isArray(actions) ? actions : [],
+    provider: provider ?? "",
+    model: model ?? "",
+    usage: usage ?? null,
+    error: error ?? "",
+    createdAt: createdAt ?? new Date().toISOString(),
+    role,
+    id,
   };
 }
 
-export function formatTokens(value: number): string {
-  if (!Number.isFinite(value) || value <= 0) return "0";
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
-  if (value >= 10_000) return `${Math.round(value / 1000)}k`;
-  if (value >= 1000) return `${(value / 1000).toFixed(1)}k`;
-  return String(Math.round(value));
-}
+const TOKEN_UNITS: ReadonlyArray<{ floor: number; show: (value: number) => string }> = [
+  { floor: 1_000_000, show: (amount) => `${(amount / 1_000_000).toFixed(1)}M` },
+  { floor: 10_000, show: (amount) => `${Math.round(amount / 1_000)}k` },
+  { floor: 1_000, show: (amount) => `${(amount / 1_000).toFixed(1)}k` },
+];
 
-export const MENTION_TYPE_LABEL: Record<MentionRef["type"], string> = {
-  chapter: "章节", character: "角色", world: "世界观", location: "地点", foreshadow: "伏笔", archive: "档案",
+export const formatTokens = (value: number): string => {
+  if (value <= 0 || !Number.isFinite(value)) return "0";
+  const unit = TOKEN_UNITS.find((entry) => value >= entry.floor);
+  return unit ? unit.show(value) : String(Math.round(value));
 };
 
-export const MENTION_TYPE_ORDER: MentionRef["type"][] = ["chapter", "character", "location", "world", "foreshadow", "archive"];
+const MENTION_ENTRIES: ReadonlyArray<readonly [MentionRef["type"], string]> = [
+  ["archive", "档案"],
+  ["foreshadow", "伏笔"],
+  ["location", "地点"],
+  ["world", "世界观"],
+  ["character", "角色"],
+  ["chapter", "章节"],
+];
 
-export function isAbortError(error: unknown): boolean {
-  if (!error) return false;
-  if (typeof DOMException !== "undefined" && error instanceof DOMException) return error.name === "AbortError";
-  return typeof error === "object" && (error as { name?: unknown }).name === "AbortError";
+export const MENTION_TYPE_LABEL = Object.fromEntries(MENTION_ENTRIES) as Record<MentionRef["type"], string>;
+
+const MENTION_ORDER_SEED: MentionRef["type"][] = ["chapter", "character"];
+export const MENTION_TYPE_ORDER: MentionRef["type"][] = MENTION_ORDER_SEED.concat(["location", "world", "foreshadow", "archive"]);
+
+export function isAbortError(cause: unknown): boolean {
+  if (!cause) return false;
+  const label = (cause as { name?: unknown }).name;
+  const isAbort = label === "AbortError";
+  if (typeof DOMException !== "undefined" && cause instanceof DOMException) return isAbort;
+  return typeof cause === "object" && isAbort;
 }

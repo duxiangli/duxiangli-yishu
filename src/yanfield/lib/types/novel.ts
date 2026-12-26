@@ -1,171 +1,165 @@
 /**
- * 作品 / 卷 / 章 / 三级大纲 基础领域类型
+ * 作品 / 卷 / 章 / 三级大纲领域模型。
+ * 所有字段均为可 JSON 序列化的纯数据，供前后端共享。
  */
 
+/** 统一主键形态。 */
 export type ID = string;
 
-/* ============================== 作品 / 卷 / 章 ============================== */
-
-export type NovelStatus = "draft" | "serializing" | "completed" | "archived";
-
-export interface Novel {
+/** 带主键的实体基类。 */
+export interface Identifiable {
   id: ID;
-  title: string;
-  subtitle: string;
-  author: string;
-  genre: string;
-  tags: string[];
-  synopsis: string;
-  /** 占位封面样式：预设渐变 key */
-  coverKey: string;
-  status: NovelStatus;
-  /** 目标总字数 */
-  wordGoal: number;
-  targetChapters: number;
-  /** 文风指南：叙述视角、语言风格、禁用词等，会进入 AI 上下文 */
-  styleGuide: string;
-  pov: string;
-  forbiddenWords: string[];
-  /** 主要角色速览（用于 AI 上文摘要，也可从 characters 生成） */
+}
+
+/** 归属于某部作品的实体。 */
+export interface NovelOwned {
+  novelId: ID;
+}
+
+/** 带创建时间与更新时间的实体。 */
+export interface Timestamped {
   createdAt: string;
   updatedAt: string;
+}
+
+/** 作品库与写作流程中的生命周期状态。 */
+export type NovelStatus = "draft" | "serializing" | "completed" | "archived";
+
+export interface Novel extends Identifiable, Timestamped {
+  title: string;
+  genre: string;
+  status: NovelStatus;
+  synopsis: string;
+  /** 预设封面渐变的 key。 */
+  coverKey: string;
+  author: string;
+  subtitle: string;
+  /** 标签与题材关键词。 */
+  tags: string[];
+  /** 全书计划字数。 */
+  wordGoal: number;
+  targetChapters: number;
+  pov: string;
+  /** 叙述视角、语言风格、禁用词等写作约束，会送入 AI 上下文。 */
+  styleGuide: string;
+  forbiddenWords: string[];
+  /** 最近一次打开时间；从未打开时为 null。 */
   lastOpenedAt: string | null;
 }
 
-export interface Volume {
-  id: ID;
-  novelId: ID;
+export interface Volume extends NovelOwned, Identifiable, Timestamped {
+  orderIndex: number;
   title: string;
   summary: string;
-  orderIndex: number;
-  createdAt: string;
-  updatedAt: string;
 }
 
 export type ChapterStatus = "draft" | "revising" | "done";
 
-export interface Chapter {
-  id: ID;
-  novelId: ID;
-  volumeId: ID | null;
+export interface Chapter extends NovelOwned, Identifiable, Timestamped {
   title: string;
-  /** 正文 HTML（Tiptap 序列化） */
-  content: string;
-  /** 本章摘要（作者或 AI 生成，进入后文上下文） */
-  summary: string;
   status: ChapterStatus;
-  orderIndex: number;
+  /** 正文 HTML（Tiptap 序列化结果）。 */
+  content: string;
+  /** 本章摘要，后续章节目录与上下文会引用。 */
+  summary: string;
+  volumeId: ID | null;
   wordCount: number;
-  /** 备注：本章要写什么、修改待办 */
+  orderIndex: number;
+  /** 本章待办与写作备注。 */
   notes: string;
-  createdAt: string;
-  updatedAt: string;
 }
 
+/** 不含正文的章节列表项。 */
 export type ChapterSummary = Omit<Chapter, "content">;
 
-/** 章节级不可变金句。与 settings.goldenSnippets（文风参考）分开。 */
-export interface ChapterLock {
-  id: ID;
-  novelId: ID;
+/** 章节内不可变金句；与全局文风金句库相互独立。 */
+export interface ChapterLock extends NovelOwned, Identifiable, Timestamped {
   chapterId: ID;
-  /** 原文纯文本，不含 HTML。 */
+  status: "active" | "stale";
+  /** 规范化后的纯文本原句。 */
   quote: string;
-  /** sha256(normalize(quote))，用于章节内去重。 */
-  quoteHash: string;
-  /** 原句前 12 字，用于同句多次出现时消歧。 */
+  /** 锁定时的整章文本哈希，用于发现正文漂移。 */
+  chapterHash: string;
+  /** 原句前 12 字，重复出现时用于消歧。 */
   prefix: string;
-  /** 原句后 12 字，用于同句多次出现时消歧。 */
-  suffix: string;
-  /** 创建时原句在章内是否出现多次；true 时必须用 prefix/suffix 定位。 */
+  /** 原句在章内出现多次，定位必须依赖前后缀。 */
   ambiguous: boolean;
-  /** 相对 normalizeManuscript(chapter.content) 的偏移。 */
+  /** 原句后 12 字，重复出现时用于消歧。 */
+  suffix: string;
+  /** 相对 normalizeManuscript(content) 的起止偏移。 */
   startOffset: number;
   endOffset: number;
-  /** 锁定时的整章文本哈希；用于识别漂移。 */
-  chapterHash: string;
-  status: "active" | "stale";
-  createdAt: string;
-  updatedAt: string;
+  /** 句子规范化后的 sha256，用于章内去重。 */
+  quoteHash: string;
 }
 
-/** 锁列表/违约回执的只读展示字段；不落库，按当前正文实时计算。 */
+/** 金句列表与违约回执的展示视图，不落库。 */
 export interface ChapterLockView extends ChapterLock {
-  /** 同一句在章内的第几次出现，0 基。 */
-  occurrenceIndex: number;
-  /** 所在自然段，0 基；-1 表示无法定位。 */
+  /** 所属自然段序号（从 0 计数），-1 表示无法定位。 */
   paragraphIndex: number;
+  /** 同句在章内第几次出现（从 0 计数）。 */
+  occurrenceIndex: number;
 }
 
-/* ============================== 三级大纲 ============================== */
+/* ------------------------------ 大纲 ------------------------------ */
 
-export interface NovelOutline {
-  id: ID;
-  novelId: ID;
-  /** 一句话故事 */
+export interface NovelOutline extends NovelOwned, Identifiable {
+  /** 一句话故事。 */
   premise: string;
+  mainPlot: string;
   theme: string;
   tone: string;
-  /** 主线 */
-  mainPlot: string;
-  subplots: string[];
-  characterArcs: { character: string; arc: string }[];
-  worldRules: string[];
-  /** 结局构想 */
+  /** 结局走向。 */
   ending: string;
-  /** 核心冲突 / 卖点 */
+  subplots: string[];
+  worldRules: string[];
+  /** 核心冲突与卖点。 */
   hooks: string[];
+  characterArcs: { character: string; arc: string }[];
   updatedAt: string;
 }
 
-export interface VolumeOutline {
-  id: ID;
+export interface VolumeOutline extends NovelOwned, Identifiable {
   volumeId: ID;
-  novelId: ID;
-  summary: string;
-  arcGoal: string;
   keyEvents: string[];
-  /** 本卷要收/埋的伏笔 */
+  summary: string;
+  /** 本卷计划埋设或回收的伏笔。 */
   foreshadowPlan: string[];
+  arcGoal: string;
   updatedAt: string;
 }
 
 export interface ScenePlan {
-  id: string;
   title: string;
-  summary: string;
   purpose: string;
-  characters: string[];
-  location: string;
-  /** 情绪走向，如「压抑 → 爆发 → 余韵」 */
+  summary: string;
+  /** 情绪走向，例如「压抑 → 爆发 → 余韵」。 */
   emotion: string;
+  location: string;
+  characters: string[];
+  id: string;
 }
 
-/** 章纲的节奏标记：悬念与转折的强度，方便扫读整卷的起伏。 */
+/** 章纲的悬念/转折强度标记。 */
 export type BlueprintTension = "low" | "medium" | "high";
 
-export interface ChapterBlueprint {
-  id: ID;
+export interface ChapterBlueprint extends NovelOwned, Identifiable {
   chapterId: ID;
-  novelId: ID;
-  /** 本章目标 / 一句话简介 */
   goal: string;
-  pov: string;
-  /** 核心冲突 */
-  conflict: string;
-  /** 情绪曲线 */
-  emotionalArc: string;
-  /** 分场计划 */
-  scenes: ScenePlan[];
-  /** 关键情节节点 */
-  plotPoints: string[];
-  /** 章末钩子 */
-  hooks: string[];
-  /** 悬念强度：这一章留下的疑问有多强 */
+  /** 悬念强度。 */
   suspense: BlueprintTension;
-  /** 转折强度：这一章推翻或反转的力度 */
+  conflict: string;
+  /** 转折强度。 */
   twist: BlueprintTension;
-  targetWords: number;
+  /** 情绪曲线。 */
+  emotionalArc: string;
+  /** 分场计划。 */
+  scenes: ScenePlan[];
+  plotPoints: string[];
   notes: string;
+  /** 章末钩子。 */
+  hooks: string[];
+  targetWords: number;
+  pov: string;
   updatedAt: string;
 }

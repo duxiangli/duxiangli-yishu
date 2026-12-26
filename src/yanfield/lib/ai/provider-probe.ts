@@ -134,7 +134,7 @@ export async function probeProvider(provider: ProviderConfig, model: string): Pr
   if (provider.kind === "harness") {
     return {
       ok: true, latencyMs: 0, streaming: null, tools: null,
-      message: "DSH 宿主路由：能力由宿主模型服务决定。",
+      message: "宿主托管路由：能力由宿主模型服务决定。",
     }
   }
 

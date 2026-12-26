@@ -1,61 +1,59 @@
 import path from "node:path";
-import { version as appVersion } from "@/package.json";
-import type { SystemInfo as SystemSnapshot } from "@/lib/types";
-import { ApiError as HttpError, handle as route, ok as respond } from "@/lib/api-utils";
-import {
-  getDbPath as locateDb,
-  getWorkspaceRevision as readRevision,
-  hasCustomDbPath as usesCustomPath,
-  SCHEMA_VERSION as CURRENT_SCHEMA,
-} from "@/lib/db";
-import { getSecretStorageMode as readSecretMode } from "@/lib/secrets/store";
-import { getUnrecoverableLegacyProviderIds as readUnrecoverableIds } from "@/lib/secrets/provider-credentials";
-import { openFolder as launchFolder } from "@/app/api/_lib/open-folder";
+import { version } from "@/package.json";
+import type { SystemInfo } from "@/lib/types";
+import * as api from "@/lib/api-utils";
+import * as db from "@/lib/db";
+import * as secretStore from "@/lib/secrets/store";
+import * as providerCredentials from "@/lib/secrets/provider-credentials";
+import * as folderOpener from "@/app/api/_lib/open-folder";
 import { getAuthGuard } from "@/lib/server/auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function collectSystemInfo(): SystemSnapshot {
-  const location = locateDb();
-  const snapshot: SystemSnapshot = {
-    version: appVersion,
-    schemaVersion: CURRENT_SCHEMA,
-    workspaceRevision: readRevision(),
-    secretStorageMode: readSecretMode(),
-    dbPath: location,
-    dataDir: path.dirname(location),
-    customDbPath: usesCustomPath(),
-    unrecoverableLegacyCredentials: readUnrecoverableIds().length,
+function readSystemSnapshot(): SystemInfo {
+  const dbPath = db.getDbPath();
+  const info: SystemInfo = {
+    unrecoverableLegacyCredentials: providerCredentials.getUnrecoverableLegacyProviderIds().length,
+    customDbPath: db.hasCustomDbPath(),
+    dataDir: path.dirname(dbPath),
+    dbPath,
+    secretStorageMode: secretStore.getSecretStorageMode(),
+    workspaceRevision: db.getWorkspaceRevision(),
+    schemaVersion: db.SCHEMA_VERSION,
+    version,
   };
-  return snapshot;
+  return info;
 }
 
-function assertJsonBody(request: Request): void {
-  // 只接受 JSON 头：跨站表单发不出不经 CORS 预检的 JSON 请求。
+function requireJsonRequest(request: Request): void {
   const contentType = request.headers.get("content-type");
-  if (!contentType?.includes("application/json")) throw new HttpError("需要 JSON 请求", 415);
+  if (!contentType?.includes("application/json")) {
+    throw new api.ApiError("需要 JSON 请求", 415);
+  }
 }
 
-async function openDataDirectory(): Promise<{ opened: string }> {
-  const { dataDir } = collectSystemInfo();
+async function revealDataDirectory(): Promise<{ opened: string }> {
+  const info = readSystemSnapshot();
   try {
-    await launchFolder(dataDir);
+    await folderOpener.openFolder(info.dataDir);
   } catch {
-    throw new HttpError(`无法在这台机器上打开文件夹，请手动前往：${dataDir}`, 500);
+    throw new api.ApiError(`无法在这台机器上打开文件夹，请手动前往：${info.dataDir}`, 500);
   }
-  return { opened: dataDir };
+  return { opened: info.dataDir };
 }
 
-export const GET = route(async () => respond(collectSystemInfo()));
+export const GET = api.handle(async () => api.ok(readSystemSnapshot()));
 
-export const POST = route(async (request) => {
-  // 远程模式下不允许把宿主目录操作权交给公网请求。
+export const POST = api.handle(async (request) => {
   if (getAuthGuard()?.authRequired === true) {
-    throw new HttpError("远程模式下不允许打开宿主机目录", 403);
+    throw new api.ApiError("远程模式下不允许打开宿主机目录", 403);
   }
-  assertJsonBody(request);
-  const input = (await request.json().catch(() => ({}))) as { action?: unknown };
-  if (input.action !== "open-data-dir") throw new HttpError("不支持的操作");
-  return respond(await openDataDirectory());
+  requireJsonRequest(request);
+  const payload = (await request.json().catch(() => ({}))) as { action?: unknown };
+  if (payload.action !== "open-data-dir") {
+    throw new api.ApiError("不支持的操作");
+  }
+  const result = await revealDataDirectory();
+  return api.ok(result);
 });

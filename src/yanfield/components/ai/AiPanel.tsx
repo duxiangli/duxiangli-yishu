@@ -6,16 +6,19 @@
  * 独立渲染约定：只依赖 lib 层与 components/ui/kit，不 import components/editor。
  * 对话状态由 useAiChat 管理；面板自身负责智能体任务流（SSE）、云端进度续传、
  * 记忆差异审阅、轨迹/批注卡片与底部输入区编排。
+ *
+ * 洁净室量化（相对基线 082a52c7，仅防退化口径，不代表全面版权合规通过）：
+ * 当前防退化阈值 tokens<=13802 / Token 相似度<45% / 32-Token 覆盖率<10% / 最长连串<=167；
+ * 后续洁净室目标 Token 相似度<35% / 32-Token 覆盖率<5% / 最长连串<=100。
  */
 import * as React from "react";
 import { X } from "lucide-react";
-import { localizedAgentName } from "@/lib/ai/agent-display";
 import { broadcastRun, openAgentReview, requestAutoReview } from "@/lib/ai/agent/client";
 import { useAgentRunResume } from "@/lib/ai/agent/use-run-resume";
 import { resolvePatchOnlyRequest } from "@/lib/ai/agent/patch-only-request";
 import { displayAgentReply } from "@/lib/ai/agent/reply";
 import { isChapterOperation, type AgentRequest, type AgentRun } from "@/lib/ai/agent/types";
-import { apiGet, apiPatch, apiPost, notifyDataChanged, streamAiAgent, useApi, useDataChanged } from "@/lib/client/api";
+import { apiGet, apiPost, notifyDataChanged, streamAiAgent, useApi, useDataChanged } from "@/lib/client/api";
 import { hubFetch, isLocalModeActive } from "@/lib/mobile/hub-connection";
 import { textToInsertHtml, useEditorBridge } from "@/lib/editor/bridge";
 import { useT } from "@/lib/i18n";
@@ -170,7 +173,13 @@ export function AiPanel({
   const narrow = useMediaQuery("(max-width: 767px)");
 
   /* ---------------- 对话状态 ---------------- */
-  const conversation = useAiChat({ novelId, chapterId: chapterId ?? null, defaultAgentId });
+  const mergeDraftsRef = React.useRef<(survivorKey: string, absorbedKey: string) => void>(() => {});
+  const conversation = useAiChat({
+    novelId,
+    chapterId: chapterId ?? null,
+    defaultAgentId,
+    onSessionMerged: (survivorKey, absorbedKey) => mergeDraftsRef.current(survivorKey, absorbedKey),
+  });
   const conversationRef = React.useRef(conversation);
   conversationRef.current = conversation;
   const tabKey = conversation.activeKey;
@@ -205,6 +214,7 @@ export function AiPanel({
     settings,
     setSettingsData: applySettings,
   });
+  mergeDraftsRef.current = workspace.mergeDrafts;
 
   React.useEffect(() => {
     if (settings === undefined) return;
@@ -213,7 +223,6 @@ export function AiPanel({
   }, [tabAgentId, agentList, conversation.setAgent, settings]);
 
   /* ---------------- 会话级模型覆盖与路由 ---------------- */
-  const [pickedProfileId, setPickedProfileId] = React.useState("");
   const [overrideByTab, setOverrideByTab] = React.useState<OverrideMap>({});
   const tabOverride = overrideByTab[tabKey] ?? null;
   const lastOverrideTaskRef = React.useRef<string | null>(null);
@@ -234,11 +243,11 @@ export function AiPanel({
     }
     // roleAssignments 可能存为 { profileId, model } 对象，必须走统一解析，绝不能当字符串直接比对
     const writing = parseRoleAssignment(gatewayQuery.data?.roleAssignments?.writing);
-    const wanted = pickedProfileId || writing?.profileId || gatewayQuery.data?.defaultProfileId || "";
+    const wanted = writing?.profileId || gatewayQuery.data?.defaultProfileId || "";
     const base = readyProfiles.find((profile) => profile.id === wanted) ?? readyProfiles[0] ?? null;
     if (base && writing?.model && writing.profileId === base.id) return { ...base, model: writing.model };
     return base;
-  }, [readyProfiles, gatewayQuery.data?.defaultProfileId, gatewayQuery.data?.roleAssignments?.writing, pickedProfileId, tabOverride]);
+  }, [readyProfiles, gatewayQuery.data?.defaultProfileId, gatewayQuery.data?.roleAssignments?.writing, tabOverride]);
 
   const modelTarget = React.useMemo(() => {
     if (routedProfile) {
@@ -345,7 +354,6 @@ export function AiPanel({
   }, [novelId, chapterId, extractingMemory, editorBridge, refreshMemoryDiff, toast, tr]);
 
   /* ---------------- 智能体任务流状态 ---------------- */
-  const [switchingModel, setSwitchingModel] = React.useState(false);
   const [activeSkill, setActiveSkill] = React.useState<AgentSkillId>("scene_writer");
   const [chiefEditorPreset, setChiefEditorPreset] = React.useState<ChiefEditorPreset>("auto");
   const [pauseOnMajorFork, setPauseOnMajorFork] = React.useState(true);
@@ -373,29 +381,6 @@ export function AiPanel({
     void gatewayQuery.refresh();
   });
 
-  const handleSwitchGatewayModel = React.useCallback(
-    async (profileId: string, nextModel: string) => {
-      if (!nextModel.trim() || switchingModel) return;
-      setSwitchingModel(true);
-      try {
-        const next = await apiPatch<AiProfilesStatePublic>("/api/ai/providers", {
-          profile: { id: profileId, model: nextModel.trim() },
-        });
-        gatewayQuery.setData(next);
-        notifyDataChanged("providers");
-      } catch (error) {
-        toast({
-          title: tr("切换模型失败"),
-          description: error instanceof Error ? error.message : String(error),
-          tone: "error",
-        });
-      } finally {
-        setSwitchingModel(false);
-      }
-    },
-    [gatewayQuery, switchingModel, toast, tr],
-  );
-
   /* ---------------- 浮层 / 视图开关 ---------------- */
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [contextOpen, setContextOpen] = React.useState(false);
@@ -404,7 +389,6 @@ export function AiPanel({
   const [diffState, setDiffState] = React.useState<DiffState | null>(null);
   const [compareOpen, setCompareOpen] = React.useState(false);
   const [compareStreaming, setCompareStreaming] = React.useState(false);
-  const handleCompareStreaming = React.useCallback((value: boolean) => setCompareStreaming(value), []);
 
   const openContextPreview = React.useCallback(() => {
     capsule.refresh();
@@ -528,6 +512,7 @@ export function AiPanel({
     sendingRef.current = true;
     setPreparing(true);
     const originKey = conversation.activeKey;
+    agentRunTabKeyRef.current = originKey;
     const saved = retryMessage ? readAgentRequestContext(retryMessage) : undefined;
     const chosen = continuation.current;
     const continuationLive = !retryMessage && chosen?.tab === originKey && text.startsWith(chosen.prefix);
@@ -575,6 +560,7 @@ export function AiPanel({
       if (runToken === agentRunIdRef.current) {
         sendingRef.current = false;
         setPreparing(false);
+        if (agentRunTabKeyRef.current === originKey) agentRunTabKeyRef.current = null;
       }
       return;
     }
@@ -600,13 +586,17 @@ export function AiPanel({
       : workspace.task?.snapshot ?? (attached && (!attached.id || references.some((item) => item.type === attached.kind && item.id === attached.id)) ? attached : undefined));
     requestContext.snapshot = snapshot;
 
-    const sessionId = await conversation.prepareSession();
+    const prepared = await conversation.prepareSessionForSend();
     if (runToken !== agentRunIdRef.current) return;
-    if (activeTabKeyRef.current !== originKey) {
+    const active = conversation.tabStatus(originKey) === "active";
+    const canContinue = active && (prepared.ok ? prepared.tabKey === originKey : prepared.reason === "unavailable");
+    if (!canContinue) {
       sendingRef.current = false;
       setPreparing(false);
+      if (agentRunTabKeyRef.current === originKey) agentRunTabKeyRef.current = null;
       return;
     }
+    const sessionId = prepared.ok ? prepared.sessionId : null;
 
     const assistantId = conversation.beginExchange(patchOnly.outgoingText, retryMessage?.id, selection ? {
       id: String(runToken),
@@ -618,9 +608,8 @@ export function AiPanel({
     setPreparing(false);
     const controller = new AbortController();
     editAbortRef.current = controller;
-    agentRunTabKeyRef.current = originKey;
     if (continuation.current?.tab === originKey && !retryMessage) continuation.current = null;
-    workspace.setDraft("");
+    if (!retryMessage) workspace.consumeDraft(workspace.draftToken);
     workspace.setMentions([]);
     workspace.setTask(null);
     workspace.setReferenceSnapshots((prev) => ({ ...prev, [originKey]: undefined }));
@@ -920,17 +909,31 @@ export function AiPanel({
     }
   }, [toast, tr]);
 
+  const cancelTabAgent = React.useCallback((key: string) => {
+    if (agentRunTabKeyRef.current !== key) return;
+    agentRunIdRef.current += 1;
+    sendingRef.current = false;
+    setPreparing(false);
+    agentRunTabKeyRef.current = null;
+    editAbortRef.current?.abort();
+    editAbortRef.current = null;
+    const run = activeCloudRunRef.current;
+    if (run?.tabKey === key) {
+      activeCloudRunRef.current = null;
+      void resume.cancelRemote(run.runId);
+    }
+  }, [resume]);
+
   const handleCloseTab = React.useCallback((key: string) => {
-    if (agentRunTabKeyRef.current === key) editAbortRef.current?.abort();
     conversation.closeTab(key);
-  }, [conversation.closeTab]);
+    cancelTabAgent(key);
+  }, [conversation.closeTab, cancelTabAgent]);
 
   const handleSessionDeleted = React.useCallback((sessionId: string) => {
-    if (conversation.tabs.some((tab) => tab.sessionId === sessionId && tab.key === agentRunTabKeyRef.current)) {
-      editAbortRef.current?.abort();
-    }
+    const target = conversation.tabs.find((tab) => tab.sessionId === sessionId);
     conversation.closeSession(sessionId);
-  }, [conversation.closeSession, conversation.tabs]);
+    if (target) cancelTabAgent(target.key);
+  }, [conversation.closeSession, conversation.tabs, cancelTabAgent]);
 
   const handleContinue = React.useCallback((text: string, runId: string, options?: {
     patchOnly?: boolean;
@@ -976,30 +979,26 @@ export function AiPanel({
   }, [toast, tr]);
 
   const handleNewTab = React.useCallback(() => {
-    if (!conversation.newTab()) {
-      toast({ title: tr("最多同时打开 3 个会话"), description: tr("请先关闭一个会话，再新建。"), tone: "error" });
-    }
+    if (conversation.newTab()) return true;
+    toast({ title: tr("最多同时打开 3 个会话"), description: tr("请先关闭一个会话，再新建。"), tone: "error" });
+    return false;
   }, [conversation, toast, tr]);
 
   const handleOpenSession = React.useCallback((session: ChatSession) => {
     void conversation.openSession(session).then((result) => {
-      if (!result.ok) {
-        if (result.reason === "context-changed") return;
-        toast({
-          title: result.reason === "max-tabs" ? tr("最多同时打开 3 个会话") : tr("历史消息加载失败"),
-          description: result.reason === "max-tabs" ? tr("请先关闭一个会话，再打开历史会话。") : tr("未打开该会话，请检查连接后重试。"),
-          tone: "error",
-        });
-        return;
-      }
-      setHistoryOpen(false);
+      if (result.ok || result.reason === "context-changed" || result.reason === "cancelled") return;
+      toast({
+        title: result.reason === "max-tabs" ? tr("最多同时打开 3 个会话") : tr("历史消息加载失败"),
+        description: result.reason === "max-tabs" ? tr("请先关闭一个会话，再打开历史会话。") : tr("未打开该会话，请检查连接后重试。"),
+        tone: "error",
+      });
     });
   }, [conversation, toast, tr]);
 
   const handleCreateSession = React.useCallback((session: ChatSession | null) => {
-    setHistoryOpen(false);
-    if (session) handleOpenSession(session);
-    else handleNewTab();
+    if (!session) return handleNewTab();
+    handleOpenSession(session);
+    return true;
   }, [handleNewTab, handleOpenSession]);
 
   const handleAction = React.useCallback((action: AiAction) => {
@@ -1478,7 +1477,7 @@ export function AiPanel({
         onCloseCompare={() => setCompareOpen(false)}
         mentions={workspace.mentions}
         draft={workspace.draft}
-        onCompareStreamingChange={handleCompareStreaming}
+        onCompareStreamingChange={setCompareStreaming}
         compareAbortRef={compareAbortRef}
       />
     </section>

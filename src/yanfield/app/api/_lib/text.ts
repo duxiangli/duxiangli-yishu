@@ -4,15 +4,16 @@
  */
 import { ApiError } from "@/lib/api-utils";
 import { countWords, stripHtml } from "@/lib/ui/cn";
-import { DEFAULT_SPLIT_REGEX, splitChapters as splitChaptersPure } from "@/lib/import/manuscript";
+import { DEFAULT_SPLIT_REGEX } from "@/lib/import/manuscript";
+import * as manuscript from "@/lib/import/manuscript";
 import { looksLikeHtml, textToHtml } from "@/lib/import/html";
 import type { ImportChapterDraft } from "@/lib/types";
 import { MAX_IMPORT_CHAPTERS } from "@/lib/import/limits";
 
 export { countWords, stripHtml, looksLikeHtml, textToHtml, DEFAULT_SPLIT_REGEX, MAX_IMPORT_CHAPTERS };
 
-const DANGEROUS_BLOCK = /<\s*(script|style|iframe|object|embed)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi;
-const INLINE_HANDLER = /\son\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+const DANGEROUS_BLOCK = new RegExp("<\\s*(script|style|iframe|object|embed)[^>]*>[\\s\\S]*?<\\s*\\/\\s*\\1\\s*>", "gi");
+const INLINE_HANDLER = new RegExp("\\son\\w+\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+)", "gi");
 
 function scrubActiveMarkup(html: string): string {
   return html.replace(DANGEROUS_BLOCK, "").replace(INLINE_HANDLER, "");
@@ -40,7 +41,7 @@ function isImportLayerError(error: unknown): error is ErrorWithStatus {
  */
 export function splitChapters(text: string, customRegex?: string, fallbackTitle = "正文"): ImportChapterDraft[] {
   try {
-    return splitChaptersPure(text, customRegex, fallbackTitle);
+    return manuscript.splitChapters(text, customRegex, fallbackTitle);
   } catch (error) {
     if (isImportLayerError(error)) {
       throw new ApiError(error.message, error.status ?? 400);

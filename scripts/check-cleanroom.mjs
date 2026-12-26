@@ -87,42 +87,31 @@ const trackedOutput = gitQuiet(["ls-files"]);
 const tracked = new Set(trackedOutput === null ? [] : trackedOutput.split("\n").filter(Boolean));
 if (tracked.size === 0) fail("无法读取 git ls-files（不在 git 工作区内？）");
 
-const hasBaseline = gitQuiet(["cat-file", "-e", `${baseline}^{commit}`]) !== null
-  || gitQuiet(["fetch", "--quiet", "--depth=1", "origin", baseline]) !== null
-  || gitQuiet(["cat-file", "-e", `${baseline}^{commit}`]) !== null;
-
-let inherited = [];
-let strict = false;
-if (hasBaseline) {
-  const tree = gitQuiet(["ls-tree", "-r", "--name-only", baseline]);
-  if (tree !== null) {
-    inherited = tree.split("\n").filter((file) => file && tracked.has(file));
-    strict = true;
-  }
-}
-
-if (strict) {
-  const inheritedSet = new Set(inherited);
-  for (const file of inherited) {
-    if (!byPath.has(file)) fail(`漏记上游继承文件：${file}`);
-  }
-  for (const [file, entry] of byPath) {
-    const stillInherited = inheritedSet.has(file);
-    if (!stillInherited && entry.status !== "removed") {
-      fail(`${file}: 已不在上游继承集合内，却没标 removed`);
-    }
-    if (stillInherited && entry.status === "removed") {
-      fail(`${file}: 标了 removed 但文件仍在仓内`);
-    }
-  }
-} else {
-  console.warn(
-    `[cleanroom] 警告：基线提交 ${baseline.slice(0, 12)} 不可用，本次只做台账自洽校验（CI 使用 fetch-depth: 0 可恢复严格校验）`,
+const hasBaseline = gitQuiet(["cat-file", "-e", `${baseline}^{commit}`]) !== null;
+if (!hasBaseline) {
+  // Fail-Closed：基线提交不可用时直接报错退出，绝不静默降级为台账自洽
+  console.error(
+    `[cleanroom] FAILED：缺少上游基线提交 ${baseline}（请以完整历史克隆，例如 fetch-depth: 0），拒绝执行降级校验`,
   );
-  for (const [file, entry] of byPath) {
-    const present = tracked.has(file);
-    if (entry.status === "removed" && present) fail(`${file}: 标了 removed 但文件仍在仓内`);
-    if (entry.status !== "removed" && !present) fail(`${file}: 台账登记为在仓内，但工作区已找不到该文件`);
+  process.exit(1);
+}
+const baselineTree = gitQuiet(["ls-tree", "-r", "--name-only", baseline]);
+if (baselineTree === null) {
+  console.error(`[cleanroom] FAILED：无法读取基线 ${baseline} 的文件树`);
+  process.exit(1);
+}
+const inherited = baselineTree.split("\n").filter((file) => file && tracked.has(file));
+const inheritedSet = new Set(inherited);
+for (const file of inherited) {
+  if (!byPath.has(file)) fail(`漏记上游继承文件：${file}`);
+}
+for (const [file, entry] of byPath) {
+  const stillInherited = inheritedSet.has(file);
+  if (!stillInherited && entry.status !== "removed") {
+    fail(`${file}: 已不在上游继承集合内，却没标 removed`);
+  }
+  if (stillInherited && entry.status === "removed") {
+    fail(`${file}: 标了 removed 但文件仍在仓内`);
   }
 }
 
@@ -130,7 +119,7 @@ if (strict) {
 const replaced = entries.filter((entry) => entry.status === "replaced").length;
 const removed = entries.filter((entry) => entry.status === "removed").length;
 const pending = entries.filter((entry) => entry.status === "pending").length;
-const baselineSize = strict ? inherited.length + removed : entries.length;
+const baselineSize = inherited.length + removed;
 
 if (failures.length) {
   console.error(failures.map((item) => `- ${item}`).join("\n"));
@@ -141,7 +130,7 @@ if (failures.length) {
 console.log(
   `[cleanroom] baseline=${baselineSize}, replaced=${replaced}, removed=${removed}, remaining=${pending}`,
 );
-if (strict) console.log(`[cleanroom] 台账与 ${baseline.slice(0, 12)} 的 ${inherited.length} 个在仓继承文件逐条对齐`);
+console.log(`[cleanroom] 台账与 ${baseline.slice(0, 12)} 的 ${inherited.length} 个在仓继承文件逐条对齐`);
 console.log(
   `[cleanroom] phases: ${[...PHASES]
     .map((phase) => `${phase}=${entries.filter((entry) => entry.phase === phase).length}`)

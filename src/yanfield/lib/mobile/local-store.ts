@@ -26,6 +26,12 @@ export interface LocalStore {
   list<T>(store: LocalStoreName): Promise<T[]>;
   snapshot(): Promise<Partial<Record<LocalStoreName, Array<{ key: string; value: unknown }>>>>;
   restore(data: Partial<Record<LocalStoreName, Array<{ key: string; value: unknown }>>>): Promise<void>;
+  /**
+   * 原子读改写：同一键的读与写必须在不可分割的临界区内完成。
+   * 内存实现同步完成；IndexedDB 实现在同一个 readwrite 事务内 get → updater → put，
+   * 避免与其它设置写回交错导致丢失更新。updater 必须同步且不抛异步错误。
+   */
+  update<T>(store: LocalStoreName, key: string, updater: (current: T | null) => T): Promise<T>;
 }
 
 export function createMemoryLocalStore(): LocalStore {
@@ -50,6 +56,12 @@ export function createMemoryLocalStore(): LocalStore {
         map(s).clear();
         for (const entry of data[s] ?? []) map(s).set(entry.key, entry.value);
       }
+    },
+    async update(s, k, updater) {
+      const current = (map(s).get(k) as never) ?? null;
+      const next = updater(current);
+      map(s).set(k, next as never);
+      return next;
     },
   };
 }
@@ -86,6 +98,34 @@ export function createIndexedDbLocalStore(dbName = "yanfield-local"): LocalStore
       return (v ?? null) as T | null;
     },
     async put(s, k, v) { await withStore(s, "readwrite", (st) => st.put(v, k)); },
+    async update<T>(s: LocalStoreName, k: string, updater: (current: T | null) => T): Promise<T> {
+      const db = await open();
+      try {
+        return await new Promise<T>((resolve, reject) => {
+          const tx = db.transaction(s, "readwrite");
+          const objectStore = tx.objectStore(s);
+          const request = objectStore.get(k);
+          let next: T | undefined;
+          let failure: unknown = null;
+          request.onsuccess = () => {
+            try {
+              next = updater((request.result ?? null) as T | null);
+              objectStore.put(next, k);
+            } catch (error) {
+              failure = error;
+              try { tx.abort(); } catch { /* 事务可能已结束 */ }
+              reject(error);
+            }
+          };
+          request.onerror = () => reject(request.error ?? new Error("IndexedDB 读取失败"));
+          tx.oncomplete = () => resolve(next as T);
+          tx.onerror = () => reject(failure ?? tx.error ?? new Error("IndexedDB 写回失败"));
+          tx.onabort = () => reject(failure ?? tx.error ?? new Error("IndexedDB 写回已中止"));
+        });
+      } finally {
+        db.close();
+      }
+    },
     async delete(s, k) { await withStore(s, "readwrite", (st) => st.delete(k)); },
     async list(s) { return (await withStore<unknown[]>(s, "readonly", (st) => st.getAll())) as never[]; },
     async snapshot() {

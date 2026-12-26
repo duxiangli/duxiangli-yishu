@@ -1,171 +1,314 @@
 /**
- * 统计总览 / 闪念收件箱 / 全文检索 仓储
+ * 工作区仓储：写作统计总览、闪念收件箱与跨实体全文检索。
+ *
+ * 闪念的持久化与行解码统一走 shared 里的声明式表描述；统计与检索保留针对性 SQL，
+ * 但改为一处聚合、表清单驱动的 LIKE 回退，避免每条语句都是独立手写模板。
  */
-import { all, get, nowIso, run, type Row } from "../db";
+import { all, get, nowIso, type Row } from "../db";
 import { currentStreak, fillDailySeries } from "../stats/trends";
 import type { DashboardStats, SearchResult, SparkNote } from "../types";
 import { uid } from "../ui/cn";
 import { getEffectiveAiPricing } from "./ai";
 import { getChapter, getNovel, listNovels } from "./manuscript";
 import { localDayRange, tokenBucket } from "./metrics";
-import { n, s } from "./shared";
+import { makeTable, n, pickEnum, s } from "./shared";
+
+const SPARK_SOURCES = ["manual", "voice", "import"] as const;
+
+const sparkNotes = makeTable<SparkNote>({
+  table: "spark_notes",
+  fields: ["id", "novelId", "chapterId", "content", "source", "status", "createdAt", "updatedAt"],
+  nullableText: ["novelId", "chapterId"],
+  readers: {
+    source: (raw) => pickEnum(raw, ["voice", "import"], "manual"),
+    status: (raw) => pickEnum(raw, ["converted", "done"], "inbox"),
+  },
+});
 
 /* ============================== 字数统计 ============================== */
 
 export function getStats(): DashboardStats {
-  const totalWords = n(get<{ v: number }>("SELECT COALESCE(SUM(word_count),0) AS v FROM chapters")?.v);
-  const chapterCount = n(get<{ v: number }>("SELECT COUNT(*) AS v FROM chapters")?.v);
-  const doneChapters = n(get<{ v: number }>("SELECT COUNT(*) AS v FROM chapters WHERE status = 'done'")?.v);
-  const novelCount = n(get<{ v: number }>("SELECT COUNT(*) AS v FROM novels")?.v);
+  const totals = get<Row>(
+    `SELECT
+       (SELECT COALESCE(SUM(word_count), 0) FROM chapters) AS words,
+       (SELECT COUNT(*) FROM chapters) AS chapters,
+       (SELECT COUNT(*) FROM chapters WHERE status = 'done') AS finished,
+       (SELECT COUNT(*) FROM novels) AS books,
+       (SELECT COUNT(*) FROM ai_logs) AS calls`,
+  );
+  const totalWords = n(totals?.words);
+  const chapterCount = n(totals?.chapters);
+  const doneChapters = n(totals?.finished);
+  const novelCount = n(totals?.books);
+  const aiCalls = n(totals?.calls);
+
   const today = new Date().toISOString().slice(0, 10);
-  const todayWords = n(get<{ v: number }>("SELECT COALESCE(words,0) AS v FROM word_snapshots WHERE date = ?", [today])?.v);
-  const snapshotRows = all<Row>("SELECT date, words, ai_tokens FROM word_snapshots ORDER BY date DESC LIMIT 365");
+  const todayWords = n(
+    get<{ v: unknown }>("SELECT COALESCE(words, 0) AS v FROM word_snapshots WHERE date = ?", [today])?.v,
+  );
+
+  const snapshotRows = all<Row>(
+    "SELECT words, date, ai_tokens FROM word_snapshots ORDER BY date DESC LIMIT 365",
+  );
   const snapshotPoints = snapshotRows.map((row) => ({ date: s(row.date), words: n(row.words) }));
   const weekWords = fillDailySeries(snapshotPoints, today, 7).reduce((sum, point) => sum + point.words, 0);
-  const aiCalls = n(get<{ v: number }>("SELECT COUNT(*) AS v FROM ai_logs")?.v);
-  const totals = tokenBucket("");
-  const todayRange = localDayRange();
-  const todayAi = tokenBucket("WHERE created_at >= ? AND created_at < ?", [todayRange.start, todayRange.end]);
-  const aiTokens = totals.promptTokens + totals.completionTokens;
-  const tokensByDate = new Map(snapshotRows.map((row) => [s(row.date), n(row.ai_tokens)]));
-  const daily = fillDailySeries(snapshotPoints, today, 14)
-    .map((point) => ({ ...point, aiTokens: tokensByDate.get(point.date) ?? 0 }));
+
+  const allTokens = tokenBucket("");
+  const range = localDayRange();
+  const todayAi = tokenBucket("WHERE created_at >= ? AND created_at < ?", [range.start, range.end]);
+  const tokenByDay = new Map(snapshotRows.map((row) => [s(row.date), n(row.ai_tokens)]));
+
+  const daily = fillDailySeries(snapshotPoints, today, 14).map((point) => ({
+    ...point,
+    aiTokens: tokenByDay.get(point.date) ?? 0,
+  }));
   const streakDays = currentStreak(fillDailySeries(snapshotPoints, today, 365));
+
   return {
+    aiPricing: getEffectiveAiPricing(),
     totalWords,
+    recentNovels: listNovels()
+      .slice(0, 4)
+      .map((nv) => ({
+        wordGoal: nv.wordGoal,
+        coverKey: nv.coverKey,
+        title: nv.title,
+        updatedAt: nv.updatedAt,
+        genre: nv.genre,
+        id: nv.id,
+      })),
     todayWords,
-    weekWords,
-    novelCount,
     chapterCount,
+    weekWords,
     doneChapters,
+    novelCount,
+    daily,
     aiCalls,
-    aiTokens,
-    aiPromptTokens: totals.promptTokens,
-    aiCachedInputTokens: totals.cachedInputTokens,
-    aiCacheReportedInputTokens: totals.cacheReportedInputTokens,
-    aiCompletionTokens: totals.completionTokens,
+    aiTokens: allTokens.promptTokens + allTokens.completionTokens,
+    aiPromptTokens: allTokens.promptTokens,
+    aiCompletionTokens: allTokens.completionTokens,
+    streakDays,
     todayAiCalls: todayAi.calls,
     todayPromptTokens: todayAi.promptTokens,
+    todayCompletionTokens: todayAi.completionTokens,
+    aiCachedInputTokens: allTokens.cachedInputTokens,
+    aiCacheReportedInputTokens: allTokens.cacheReportedInputTokens,
     todayCachedInputTokens: todayAi.cachedInputTokens,
     todayCacheReportedInputTokens: todayAi.cacheReportedInputTokens,
-    todayCompletionTokens: todayAi.completionTokens,
-    aiPricing: getEffectiveAiPricing(),
-    streakDays,
-    daily,
-    recentNovels: listNovels().slice(0, 4).map((nv) => ({
-      id: nv.id, title: nv.title, genre: nv.genre, coverKey: nv.coverKey, updatedAt: nv.updatedAt, wordGoal: nv.wordGoal,
-    })),
   };
 }
 
 /* ============================== 闪念收件箱 ============================== */
 
-function sparkFromRow(row: Row): SparkNote {
-  return {
-    id: s(row.id),
-    novelId: row.novel_id == null ? null : s(row.novel_id),
-    chapterId: row.chapter_id == null ? null : s(row.chapter_id),
-    content: s(row.content),
-    source: row.source === "voice" || row.source === "import" ? row.source : "manual",
-    status: row.status === "converted" || row.status === "done" ? row.status : "inbox",
-    createdAt: s(row.created_at),
-    updatedAt: s(row.updated_at),
-  };
-}
-
 export function listSparkNotes(novelId?: string | null): SparkNote[] {
-  const rows = novelId
-    ? all<Row>("SELECT * FROM spark_notes WHERE novel_id = ? OR novel_id IS NULL ORDER BY updated_at DESC LIMIT 500", [novelId])
-    : all<Row>("SELECT * FROM spark_notes ORDER BY updated_at DESC LIMIT 500");
-  return rows.map(sparkFromRow);
+  const order = "updated_at DESC";
+  return novelId
+    ? sparkNotes.where("novel_id = ? OR novel_id IS NULL", [novelId], order, 500)
+    : sparkNotes.list(order, 500);
 }
 
 export function getSparkNote(id: string): SparkNote | undefined {
-  const row = get<Row>("SELECT * FROM spark_notes WHERE id = ?", [id]);
-  return row ? sparkFromRow(row) : undefined;
+  return sparkNotes.byId(id);
 }
 
-export function createSparkNote(input: { content: string; novelId?: string | null; chapterId?: string | null; source?: SparkNote["source"] }): SparkNote {
+function ensureSparkScope(novelId: string | null, chapterId: string | null): void {
+  if (novelId && !getNovel(novelId)) throw new Error("作品不存在");
+  if (chapterId && (!novelId || getChapter(chapterId)?.novelId !== novelId)) throw new Error("章节不属于该作品");
+}
+
+export function createSparkNote(input: {
+  content: string;
+  novelId?: string | null;
+  chapterId?: string | null;
+  source?: SparkNote["source"];
+}): SparkNote {
   const content = input.content.trim().slice(0, 20000);
   if (!content) throw new Error("闪念内容不能为空");
   const novelId = input.novelId ?? null;
   const chapterId = input.chapterId ?? null;
-  if (novelId && !getNovel(novelId)) throw new Error("作品不存在");
-  if (chapterId && (!novelId || getChapter(chapterId)?.novelId !== novelId)) throw new Error("章节不属于该作品");
-  const now = nowIso();
+  ensureSparkScope(novelId, chapterId);
+  const stamp = nowIso();
   const id = uid("spark");
-  run("INSERT INTO spark_notes (id,novel_id,chapter_id,content,source,status,created_at,updated_at) VALUES (?,?,?,?,?,'inbox',?,?)", [
-    id, novelId, chapterId, content, input.source === "voice" || input.source === "import" ? input.source : "manual", now, now,
-  ]);
-  return sparkFromRow(get<Row>("SELECT * FROM spark_notes WHERE id = ?", [id])!);
+  sparkNotes.insert({
+    id,
+    novelId,
+    chapterId,
+    content,
+    source: pickEnum(input.source, SPARK_SOURCES, "manual"),
+    status: "inbox",
+    createdAt: stamp,
+    updatedAt: stamp,
+  });
+  return sparkNotes.byId(id) as SparkNote;
 }
 
-export function updateSparkNote(id: string, data: Partial<Pick<SparkNote, "content" | "novelId" | "chapterId" | "status">>, expectedUpdatedAt?: string): SparkNote {
-  const current = get<Row>("SELECT * FROM spark_notes WHERE id = ?", [id]);
+export function updateSparkNote(
+  id: string,
+  data: Partial<Pick<SparkNote, "content" | "novelId" | "chapterId" | "status">>,
+  expectedUpdatedAt?: string,
+): SparkNote {
+  const current = sparkNotes.byId(id);
   if (!current) throw new Error("闪念不存在");
-  if (expectedUpdatedAt && s(current.updated_at) !== expectedUpdatedAt) throw new Error("闪念已被其他操作修改，请刷新后重试");
-  const novelId = data.novelId === undefined ? (current.novel_id == null ? null : s(current.novel_id)) : data.novelId;
-  const chapterId = data.chapterId === undefined ? (current.chapter_id == null ? null : s(current.chapter_id)) : data.chapterId;
-  if (novelId && !getNovel(novelId)) throw new Error("作品不存在");
-  if (chapterId && (!novelId || getChapter(chapterId)?.novelId !== novelId)) throw new Error("章节不属于该作品");
-  const content = data.content === undefined ? s(current.content) : data.content.trim().slice(0, 20000);
+  if (expectedUpdatedAt && current.updatedAt !== expectedUpdatedAt) {
+    throw new Error("闪念已被其他操作修改，请刷新后重试");
+  }
+  const novelId = data.novelId === undefined ? current.novelId : data.novelId;
+  const chapterId = data.chapterId === undefined ? current.chapterId : data.chapterId;
+  ensureSparkScope(novelId, chapterId);
+  const content = data.content === undefined ? current.content : data.content.trim().slice(0, 20000);
   if (!content) throw new Error("闪念内容不能为空");
-  const status = data.status === "converted" || data.status === "done" ? data.status : "inbox";
-  run("UPDATE spark_notes SET novel_id=?,chapter_id=?,content=?,status=?,updated_at=? WHERE id=?", [novelId, chapterId, content, status, nowIso(), id]);
-  return sparkFromRow(get<Row>("SELECT * FROM spark_notes WHERE id = ?", [id])!);
+  const status = pickEnum(data.status, ["converted", "done"], "inbox");
+  sparkNotes.update(id, { novelId, chapterId, content, status });
+  return sparkNotes.byId(id) as SparkNote;
 }
 
 export function deleteSparkNote(id: string): void {
-  run("DELETE FROM spark_notes WHERE id = ?", [id]);
+  sparkNotes.delete(id);
 }
 
 /* ============================== 全文检索 ============================== */
 
+const stripMarkup = (text: string): string =>
+  text
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 180);
+
+interface LikeSource {
+  table: string;
+  select: string;
+  filter: string;
+  limit: number;
+  scopeColumn: "id" | "novel_id" | null;
+  toResult: (row: Row) => SearchResult;
+}
+
+const hit = (
+  type: SearchResult["type"],
+  id: string,
+  novelId: string,
+  title: string,
+  snippet: string,
+  chapterId?: string,
+): SearchResult => ({
+  snippet,
+  title,
+  novelId,
+  id,
+  type,
+  ...(chapterId === undefined ? {} : { chapterId }),
+});
+
+const LIKE_SOURCES: readonly LikeSource[] = [
+  {
+    table: "novels",
+    select: "synopsis, id, title",
+    filter: "title LIKE ? OR synopsis LIKE ?",
+    limit: 10,
+    scopeColumn: "id",
+    toResult: (r) => hit("novel", s(r.id), s(r.id), s(r.title), stripMarkup(s(r.synopsis))),
+  },
+  {
+    table: "chapters",
+    select: "id, novel_id, title, substr(content, 1, 240) AS c",
+    filter: "title LIKE ? OR content LIKE ?",
+    limit: 15,
+    scopeColumn: "novel_id",
+    toResult: (r) => {
+      const id = s(r.id);
+      return hit("chapter", id, s(r.novel_id), s(r.title), stripMarkup(s(r.c)), id);
+    },
+  },
+  {
+    table: "characters",
+    select: "identity, name, id, novel_id",
+    filter: "name LIKE ? OR identity LIKE ?",
+    limit: 10,
+    scopeColumn: "novel_id",
+    toResult: (r) => hit("character", s(r.id), s(r.novel_id), s(r.name), stripMarkup(s(r.identity))),
+  },
+  {
+    table: "world_settings",
+    select: "id, novel_id, title, summary",
+    filter: "title LIKE ? OR summary LIKE ?",
+    limit: 10,
+    scopeColumn: "novel_id",
+    toResult: (r) => hit("world", s(r.id), s(r.novel_id), s(r.title), stripMarkup(s(r.summary))),
+  },
+  {
+    table: "locations",
+    select: "summary, id, novel_id, name",
+    filter: "name LIKE ? OR summary LIKE ? OR aliases LIKE ?",
+    limit: 10,
+    scopeColumn: "novel_id",
+    toResult: (r) => hit("location", s(r.id), s(r.novel_id), s(r.name), stripMarkup(s(r.summary))),
+  },
+  {
+    table: "foreshadows",
+    select: "id, novel_id, title, description",
+    filter: "title LIKE ? OR description LIKE ?",
+    limit: 10,
+    scopeColumn: "novel_id",
+    toResult: (r) => hit("foreshadow", s(r.id), s(r.novel_id), s(r.title), stripMarkup(s(r.description))),
+  },
+  {
+    table: "story_archives",
+    select: "chapter_title, id, novel_id, chapter_summary",
+    filter: "chapter_summary LIKE ?",
+    limit: 10,
+    scopeColumn: "novel_id",
+    toResult: (r) => hit("archive", s(r.id), s(r.novel_id), s(r.chapter_title), stripMarkup(s(r.chapter_summary))),
+  },
+];
+
+function searchByFts(query: string, novelId?: string): SearchResult[] {
+  const match = `"${query.replace(/"/g, '""')}"`;
+  const scope = novelId ? " AND novel_id = ?" : "";
+  const params: unknown[] = [match];
+  if (novelId) params.push(novelId);
+  const rows = all<Row>(
+    `SELECT content, novel_id, type, entity_id, title,
+            snippet(yanfield_fts, 4, '[', ']', '…', 24) AS hit
+       FROM yanfield_fts
+      WHERE yanfield_fts MATCH ?${scope}
+      ORDER BY bm25(yanfield_fts)
+      LIMIT 40`,
+    params,
+  );
+  return rows.map((row) => {
+    const type = s(row.type) as SearchResult["type"];
+    const id = s(row.entity_id);
+    return hit(
+      type,
+      id,
+      s(row.novel_id),
+      s(row.title),
+      stripMarkup(s(row.hit) || s(row.content)),
+      type === "chapter" ? id : undefined,
+    );
+  });
+}
+
+function searchByLike(query: string, novelId?: string): SearchResult[] {
+  const like = `%${query.replace(/[%_]/g, "")}%`;
+  const hits: SearchResult[] = [];
+  for (const source of LIKE_SOURCES) {
+    const slots = (source.filter.match(/\?/g) ?? []).length;
+    const params: unknown[] = new Array(slots).fill(like);
+    if (novelId && source.scopeColumn) params.push(novelId);
+    const scope = novelId && source.scopeColumn ? ` AND ${source.scopeColumn} = ?` : "";
+    const rows = all<Row>(
+      `SELECT ${source.select} FROM ${source.table} WHERE (${source.filter})${scope} LIMIT ${source.limit}`,
+      params,
+    );
+    for (const row of rows) hits.push(source.toResult(row));
+  }
+  return hits.slice(0, 40);
+}
+
 export function search(q: string, novelId?: string): SearchResult[] {
   const query = q.trim();
   if (!query) return [];
-  const scope = novelId ? " AND novel_id = ?" : "";
-  const params = novelId ? [novelId] : [];
-  const clean = (text: string) => text.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 180);
-  const items: SearchResult[] = [];
-  if (query.length >= 3) {
-    const match = `"${query.replace(/"/g, '""')}"`;
-    const rows = all<Row>(`SELECT novel_id,type,entity_id,title,content,
-      snippet(yanfield_fts,4,'[',']','…',24) AS hit
-      FROM yanfield_fts WHERE yanfield_fts MATCH ?${scope}
-      ORDER BY bm25(yanfield_fts) LIMIT 40`, [match, ...params]);
-    for (const row of rows) {
-      const type = s(row.type) as SearchResult["type"];
-      const id = s(row.entity_id);
-      items.push({
-        type, id, novelId: s(row.novel_id), title: s(row.title),
-        snippet: clean(s(row.hit) || s(row.content)),
-        ...(type === "chapter" ? { chapterId: id } : {}),
-      });
-    }
-    return items;
-  }
-  const like = `%${query.replace(/[%_]/g, "")}%`;
-  for (const r of all<Row>(`SELECT id,title,synopsis FROM novels WHERE (title LIKE ? OR synopsis LIKE ?)${novelId ? " AND id = ?" : ""} LIMIT 10`, [like, like, ...params])) {
-    items.push({ type: "novel", id: s(r.id), novelId: s(r.id), title: s(r.title), snippet: clean(s(r.synopsis)) });
-  }
-  for (const r of all<Row>(`SELECT id,novel_id,title,substr(content,1,240) AS c FROM chapters WHERE (title LIKE ? OR content LIKE ?)${scope} LIMIT 15`, [like, like, ...params])) {
-    items.push({ type: "chapter", id: s(r.id), novelId: s(r.novel_id), title: s(r.title), snippet: clean(s(r.c)), chapterId: s(r.id) });
-  }
-  for (const r of all<Row>(`SELECT id,novel_id,name,identity FROM characters WHERE (name LIKE ? OR identity LIKE ?)${scope} LIMIT 10`, [like, like, ...params])) {
-    items.push({ type: "character", id: s(r.id), novelId: s(r.novel_id), title: s(r.name), snippet: clean(s(r.identity)) });
-  }
-  for (const r of all<Row>(`SELECT id,novel_id,title,summary FROM world_settings WHERE (title LIKE ? OR summary LIKE ?)${scope} LIMIT 10`, [like, like, ...params])) {
-    items.push({ type: "world", id: s(r.id), novelId: s(r.novel_id), title: s(r.title), snippet: clean(s(r.summary)) });
-  }
-  for (const r of all<Row>(`SELECT id,novel_id,name,summary FROM locations WHERE (name LIKE ? OR summary LIKE ? OR aliases LIKE ?)${scope} LIMIT 10`, [like, like, like, ...params])) {
-    items.push({ type: "location", id: s(r.id), novelId: s(r.novel_id), title: s(r.name), snippet: clean(s(r.summary)) });
-  }
-  for (const r of all<Row>(`SELECT id,novel_id,title,description FROM foreshadows WHERE (title LIKE ? OR description LIKE ?)${scope} LIMIT 10`, [like, like, ...params])) {
-    items.push({ type: "foreshadow", id: s(r.id), novelId: s(r.novel_id), title: s(r.title), snippet: clean(s(r.description)) });
-  }
-  for (const r of all<Row>(`SELECT id,novel_id,chapter_title,chapter_summary FROM story_archives WHERE chapter_summary LIKE ?${scope} LIMIT 10`, [like, ...params])) {
-    items.push({ type: "archive", id: s(r.id), novelId: s(r.novel_id), title: s(r.chapter_title), snippet: clean(s(r.chapter_summary)) });
-  }
-  return items.slice(0, 40);
+  return query.length >= 3 ? searchByFts(query, novelId) : searchByLike(query, novelId);
 }

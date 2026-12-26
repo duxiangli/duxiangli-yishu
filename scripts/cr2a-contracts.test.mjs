@@ -440,6 +440,27 @@ try {
       "重复 ensureReady 不得重复插入默认数据",
     );
 
+    // P1-01 回归：resetDemo 只能替换已登记的示例作品，绝不按书名/作者误删用户自建书稿
+    const userBooks = ["长夜行", "潮信", "自建对照"].map((title) => {
+      const book = repo.createNovel({ title, author: "独立作者甲", genre: "悬疑", synopsis: `${title} 的自建简介` });
+      const chapter = repo.createChapter(book.id, { title: `${title}·第一章`, content: `<p>${title} 的自建正文</p>` }, { trackWriting: false });
+      return { id: book.id, title, chapterId: chapter.id };
+    });
+    const previousDemoId = novel.id;
+    const resetResult = seed.resetDemo();
+    assert.equal(resetResult.ok, true, "resetDemo 应返回成功");
+    assert.notEqual(resetResult.novelId, previousDemoId, "重置后应生成新的示例作品 ID");
+    assert.equal(repo.getNovel(previousDemoId), undefined, "原登记示例作品应被替换删除");
+    for (const book of userBooks) {
+      const kept = repo.getNovel(book.id);
+      assert.ok(kept, `用户自建书稿《${book.title}》不得被 resetDemo 误删`);
+      assert.equal(kept.title, book.title);
+      const keptChapter = repo.getChapter(book.chapterId);
+      assert.ok(keptChapter, `用户自建书稿《${book.title}》的章节不得被级联清空`);
+      assert.ok(keptChapter.content.includes(book.title), `用户自建书稿《${book.title}》正文必须 100% 完整保留`);
+    }
+    assert.equal(repo.listNovels().length, 4, "重置后应为 3 本用户自建书 + 1 本新示例作品");
+
     // 原创性：示例作品不得残留上游示例文本（本批次重写要求）
     assert.notEqual(novel.title, "潮信", "示例作品必须换成原创书名，不得沿用上游《潮信》");
     const allText = [novel.title, novel.subtitle, novel.synopsis, ...written.map((chapter) => chapter.content)].join("\n");

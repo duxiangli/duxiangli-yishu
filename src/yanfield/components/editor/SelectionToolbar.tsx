@@ -3,13 +3,14 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { Bold, BookmarkPlus, Copy, Highlighter, Italic, LockKeyhole, MoreHorizontal, Sparkles, UserCheck } from "lucide-react";
-import { apiGet, apiPatch, apiPost } from "@/lib/client/api";
+import { apiGet, apiPost, notifyDataChanged } from "@/lib/client/api";
 import { handToAssistant } from "@/lib/editor/hand-off";
 import { useToast } from "@/components/ui/kit";
-import type { AppSettings, EntityHoverEntry } from "@/lib/types";
+import type { EntityHoverEntry } from "@/lib/types";
 import type { Editor } from "@tiptap/react";
 import { cn } from "@/lib/ui/cn";
 import type { SelectionInfo } from "@/lib/editor/types";
+import { mutateGoldenSnippets } from "@/components/settings/golden-snippets-client";
 import { useT } from "@/lib/i18n";
 import { useMediaQuery, useYanfieldPanelBounds } from "@/lib/ui/hooks";
 import { yanfieldPortal } from "@/lib/ui/portal";
@@ -57,6 +58,8 @@ export function SelectionToolbar({ editor, selection, chapterId, novelId, onAskA
   const pickerPanel = React.useRef<HTMLDivElement>(null);
   const [menuOpen, setMenuOpen] = React.useState(false);
   const [pickerOpen, setPickerOpen] = React.useState(false);
+  const bookmarkDraftRef = React.useRef<{ key: string; id: string; createdAt: string } | null>(null);
+  const bookmarkBusyRef = React.useRef(false);
   const [dims, setDims] = React.useState<ToolbarSize>({ width: 0, height: 0 });
   const [coords, setCoords] = React.useState<ToolbarPlacement | null>(null);
   const [layoutTick, setLayoutTick] = React.useState(0);
@@ -201,14 +204,25 @@ export function SelectionToolbar({ editor, selection, chapterId, novelId, onAskA
   const bookmarkSelection = () => {
     const text = currentText().trim();
     if (!text) return;
-    void apiGet<AppSettings>("/api/settings")
-      .then((settings) => {
-        const snippet = { id: `gs-sel-${Date.now()}`, tag: "选区", text, createdAt: new Date().toISOString() };
-        return apiPatch("/api/settings", { goldenSnippets: [snippet, ...(settings.goldenSnippets ?? [])].slice(0, 200) });
-      })
-      .then(() => toast({ title: tr("已存入金句库"), tone: "success" }))
-      .catch(() => toast({ title: tr("保存失败"), tone: "error" }));
+    const key = `${chapterId}\n${text}`;
+    // 同一选区失败重试复用稳定 ID（服务端按 ID 幂等）；成功后才清理草稿并提示。
+    if (!bookmarkDraftRef.current || bookmarkDraftRef.current.key !== key) {
+      bookmarkDraftRef.current = { key, id: `gs-sel-${Date.now()}`, createdAt: new Date().toISOString() };
+    }
+    const draft = bookmarkDraftRef.current;
     setMenuOpen(false);
+    if (bookmarkBusyRef.current) return;
+    bookmarkBusyRef.current = true;
+    void mutateGoldenSnippets({ op: "add", snippet: { id: draft.id, tag: "选区", text, createdAt: draft.createdAt } })
+      .then(() => {
+        if (bookmarkDraftRef.current && bookmarkDraftRef.current.id === draft.id) bookmarkDraftRef.current = null;
+        notifyDataChanged("settings");
+        toast({ title: tr("已存入金句库"), tone: "success" });
+      })
+      .catch((error: unknown) => {
+        toast({ title: tr("保存失败"), description: error instanceof Error ? error.message : tr("请稍后再试"), tone: "error" });
+      })
+      .finally(() => { bookmarkBusyRef.current = false; });
   };
 
   /** 存为本书土著梗：scope=book、source_kind=argot、发酵阶段直接记为已埋设，并顺手写入首条出场轨迹。 */

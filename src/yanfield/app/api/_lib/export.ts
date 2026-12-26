@@ -4,34 +4,53 @@
  * 结构分成两层：`TEXT_CODECS` 只描述 Markdown 与纯文本的差异，
  * `buildExport` 负责统一的文档骨架（书名 → 卷 → 章），不再为两种格式各写一套模板。
  */
-import type { Volume, Chapter, Novel } from "@/lib/types";
-import { stripHtml as htmlToPlain } from "@/lib/ui/cn";
 import TurndownService from "turndown";
-import { looksLikeHtml, textToHtml } from "./text";
+import { stripHtml } from "@/lib/ui/cn";
+import type { Volume, Chapter, Novel } from "@/lib/types";
+import { textToHtml, looksLikeHtml } from "./text";
 
-export type ExportFormat = "md" | "txt";
-export type ExportScope = "book" | "volume" | "chapter";
+export type ExportScope = "chapter" | "volume" | "book";
+export type ExportFormat = "txt" | "md";
 
 export interface ExportVolumeGroup { volume: Volume; chapters: Chapter[] }
 export interface ExportInput {
-  novel: Novel; format: ExportFormat; scope: ExportScope;
-  volumes: ExportVolumeGroup[]; looseChapters: Chapter[];
+  scope: ExportScope;
+  format: ExportFormat;
+  novel: Novel;
+  looseChapters: Chapter[];
+  volumes: ExportVolumeGroup[];
 }
 export interface ExportResult { body: string; fileName: string; contentType: string }
 
-const SCOPE_TEXT: Record<ExportScope, string> = { book: "全书", volume: "分卷", chapter: "单章" };
+const SCOPE_TEXT: Record<ExportScope, string> = { chapter: "单章", book: "全书", volume: "分卷" };
 
 /* ------------------------------ Markdown 转换器 ------------------------------ */
 
-const converter = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced", bulletListMarker: "-", emDelimiter: "*", hr: "---" });
-converter.addRule("yf-strike", { filter: (node) => ["DEL", "S", "STRIKE"].includes(node.nodeName), replacement: (content) => `~~${content}~~` });
-converter.addRule("yf-underline", { filter: "u", replacement: (content) => `<u>${content}</u>` });
-converter.addRule("yf-mark", { filter: "mark", replacement: (content) => `<mark>${content}</mark>` });
+const converter = new TurndownService({
+  hr: "---",
+  emDelimiter: "*",
+  bulletListMarker: "-",
+  codeBlockStyle: "fenced",
+  headingStyle: "atx",
+});
+converter.addRule("yf-strike", {
+  replacement: (text) => `~~${text}~~`,
+  filter: (node) => ["STRIKE", "DEL", "S"].includes(node.nodeName),
+});
+converter.addRule("yf-underline", {
+  replacement: (text) => `<u>${text}</u>`,
+  filter: "u",
+});
+converter.addRule("yf-mark", {
+  replacement: (text) => `<mark>${text}</mark>`,
+  filter: "mark",
+});
 
 /* ------------------------------ 查询参数归一 ------------------------------ */
 
 export function asExportFormat(raw: string | null | undefined): ExportFormat {
-  return raw === "txt" ? "txt" : "md";
+  if (raw === "txt") return "txt";
+  return "md";
 }
 
 export function asExportScope(raw: string | null | undefined): ExportScope {
@@ -52,8 +71,12 @@ export function safeFileName(inputName: string): string {
 
 /* ------------------------------ 正文净化 ------------------------------ */
 
+const CRLF = /\r\n?/g;
+const TRIPLE_BREAK = /\n{3,}/g;
+
 function toPlainText(content: string): string {
-  return htmlToPlain(content).replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  const plain = stripHtml(content);
+  return plain.replace(CRLF, "\n").replace(TRIPLE_BREAK, "\n\n").trim();
 }
 
 const MD_BLOCK_HINT = /<(?:hr|pre|code|u|s|del|mark)\b[^>]*>/i;

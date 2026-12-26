@@ -1,9 +1,9 @@
 /**
- * 设定卡 / 故事档案 / 叙事图谱 / 共享宇宙 / 资产 领域类型
+ * 设定资料、故事档案、叙事图谱、共享宇宙与项目资产类型。
  */
-import type { ChapterStatus, ID, ScenePlan } from "./novel";
+import type { ChapterStatus, ID, Identifiable, NovelOwned, ScenePlan, Timestamped } from "./novel";
 
-/* ============================== 角色 / 世界观 / 伏笔 ============================== */
+/* ------------------------------ 角色 / 世界观 / 伏笔 ------------------------------ */
 
 export type CharacterRole =
   | "protagonist"
@@ -14,40 +14,39 @@ export type CharacterRole =
   | "other";
 
 export interface CharacterRelation {
+  note: string;
   targetId: ID;
   relation: string;
-  note: string;
 }
 
-export interface Character {
-  id: ID;
-  novelId: ID;
+export interface Character extends NovelOwned, Identifiable, Timestamped {
   name: string;
-  aliases: string[];
   role: CharacterRole;
-  gender: string;
-  age: string;
+  aliases: string[];
   identity: string;
+  age: string;
+  gender: string;
   appearance: string;
-  /** 性格与行事逻辑 */
+  /** 性格与行为逻辑。 */
   personality: string;
   goals: string;
   secrets: string;
-  /** 人物弧光 */
+  /** 角色成长弧线。 */
   arc: string;
-  /** 说话风格 / 口头禅 */
+  /** 说话方式与口头禅。 */
   speechStyle: string;
-  relations: CharacterRelation[];
-  /** 当前状态（动态，档案会更新） */
+  /** 随剧情变化的当前状态，由故事档案更新。 */
   currentState: string;
-  /** 对 AI 可见 */
-  aiVisible: boolean;
-  /** 从第几章开始算「已揭示」（null = 不标注）；AI 仍然可见，只用于提醒它不要提前点破 */
-  revealAtChapter: number | null;
-  tags: string[];
+  relations: CharacterRelation[];
   pinned: boolean;
-  createdAt: string;
-  updatedAt: string;
+  tags: string[];
+  /** 是否允许进入 AI 上下文。 */
+  aiVisible: boolean;
+  /**
+   * 从第几章开始视为已揭示；null 表示不标注。
+   * 即使尚未揭示也对 AI 可见，仅用于提醒不要提前点破。
+   */
+  revealAtChapter: number | null;
 }
 
 export type WorldCategory =
@@ -60,28 +59,24 @@ export type WorldCategory =
 
 export type WorldImportance = "high" | "medium" | "low";
 
-export interface WorldSetting {
-  id: ID;
-  novelId: ID;
-  parentId: ID | null;
+export interface WorldSetting extends NovelOwned, Identifiable, Timestamped {
   title: string;
   category: WorldCategory;
-  /** 剧情重要程度：AI 组装上下文时优先保留高、先省略低。 */
+  /** 重要度：AI 组装上下文时优先保留高重要度内容。 */
   importance: WorldImportance;
+  parentId: ID | null;
   summary: string;
   content: string;
   tags: string[];
+  pinned: boolean;
+  orderIndex: number;
   aiVisible: boolean;
   revealAtChapter: number | null;
-  orderIndex: number;
-  pinned: boolean;
-  createdAt: string;
-  updatedAt: string;
 }
 
 /**
- * 地点卡的层级。大洲 → 国家 → 地区 → 城市 → 城镇 → 村庄 → 建筑 → 室内，
- * 另有道路、野外和其他。世界观仍放规则、势力、历史；地点卡只回答「人站在这里时是什么样」。
+ * 地点层级从大洲逐级收窄到室内，另含道路、野外与其他。
+ * 世界观卡承载规则与历史，地点卡只描述抵达现场时的空间与氛围。
  */
 export type LocationKind =
   | "continent"
@@ -96,154 +91,142 @@ export type LocationKind =
   | "wild"
   | "other";
 
-export interface Location {
-  id: ID;
-  novelId: ID;
-  parentId: ID | null;
+export interface Location extends NovelOwned, Identifiable, Timestamped {
   name: string;
-  /** 旧名、俗称、角色嘴里的叫法 */
-  aliases: string[];
   kind: LocationKind;
+  /** 旧称、俗称与角色口中的叫法。 */
+  aliases: string[];
   importance: WorldImportance;
-  /** 进门先看见的一两句，不是眼下被毁没被毁 */
+  parentId: ID | null;
+  /** 进入场景时最先看到的一两句印象。 */
   summary: string;
-  /** 光、声音、气味、冷热、脚下 */
+  /** 光线、声音、气味、温度与脚下触感。 */
   sensory: string;
-  /** 入口、分区、怎么走、哪里能躲 */
+  /** 入口、分区、动线与藏身之处。 */
   layout: string;
-  /** 平时谁在、谁说了算。可以是还没有角色卡的名字 */
+  /** 常驻者与掌控者，可以是尚未建卡的名字。 */
   occupants: string;
-  /** 进得去吗，什么不能做，哪里会出事 */
+  /** 通行限制、禁忌与危险区域。 */
   rules: string;
-  /** 这个地方在故事里通常用来发生什么 */
+  /** 该地点通常承担的叙事功能。 */
   storyRole: string;
-  /** 眼下：完好、被毁、被占、封了、换了季 */
+  /** 当前状态：完好、被毁、被占、封锁或季节变化。 */
   currentState: string;
+  pinned: boolean;
   tags: string[];
   aiVisible: boolean;
   revealAtChapter: number | null;
-  pinned: boolean;
-  createdAt: string;
-  updatedAt: string;
 }
 
 export type ForeshadowStatus = "planted" | "advanced" | "paid" | "dropped";
 
-export interface Foreshadow {
-  id: ID;
-  novelId: ID;
+export interface Foreshadow extends NovelOwned, Identifiable, Timestamped {
   title: string;
+  status: ForeshadowStatus;
   description: string;
   plantedChapterId: ID | null;
   payoffChapterId: ID | null;
-  status: ForeshadowStatus;
   notes: string;
-  createdAt: string;
-  updatedAt: string;
 }
 
-/* ============================== 故事档案 ============================== */
+/* ------------------------------ 故事档案 ------------------------------ */
 
 export type ArchiveStatus = "fresh" | "stale" | "pending";
 
 export interface CharacterState {
   name: string;
-  /** 本章结束时的状态：位置/伤势/心态/关系变化等 */
-  state: string;
-  /** 本章发生的变化 */
+  /** 本章发生的变化。 */
   changes: string;
+  /** 本章结束时的位置、伤势、心态与关系。 */
+  state: string;
 }
 
 export interface LedgerEntry {
   name: string;
-  /** 本章变化，如 +2 */
-  delta: string;
-  /** 结余，如 7 */
+  /** 当前结余，例如 7。 */
   balance: string;
+  /** 本章增减量，例如 +2。 */
+  delta: string;
   note: string;
 }
 
 export interface TimelineEntry {
-  storyTime: string;
   event: string;
+  storyTime: string;
 }
 
 export interface ArchiveConflict {
-  topic: string;
   detail: string;
+  topic: string;
   status: "pending";
 }
 
-export interface StoryArchive {
-  id: ID;
-  novelId: ID;
-  chapterId: ID | null;
+export interface StoryArchive extends NovelOwned, Identifiable, Timestamped {
   chapterTitle: string;
+  chapterId: ID | null;
   orderIndex: number;
-  /** 本章档案（事实摘要） */
-  chapterSummary: string;
-  characterStates: CharacterState[];
-  settingStates: { title: string; state: string }[];
-  ledger: LedgerEntry[];
-  timeline: TimelineEntry[];
-  foreshadows: { title: string; status: string; note: string }[];
-  /** 待确认的冲突 */
-  conflicts: ArchiveConflict[];
   status: ArchiveStatus;
+  /** 事实摘要。 */
+  chapterSummary: string;
   sourceWordCount: number;
   generatedBy: "ai" | "manual";
   model: string;
-  createdAt: string;
-  updatedAt: string;
+  /** 待确认的冲突清单。 */
+  conflicts: ArchiveConflict[];
+  foreshadows: { title: string; status: string; note: string }[];
+  timeline: TimelineEntry[];
+  ledger: LedgerEntry[];
+  settingStates: { title: string; state: string }[];
+  characterStates: CharacterState[];
 }
 
-/* ============================== 图谱 / 叙事 / 场景包 / 宇宙 ============================== */
+/* ------------------------------ 图谱 / 叙事 / 场景包 / 宇宙 ------------------------------ */
 
 export interface GraphNode {
-  id: string;
-  kind: "character" | "world" | "location" | "foreshadow" | "chapter";
-  entityId: string;
   label: string;
+  entityId: string;
+  kind: "character" | "world" | "location" | "foreshadow" | "chapter";
+  id: string;
   subtitle?: string;
-  chapterId?: string;
-  orderIndex?: number;
   status?: string;
+  orderIndex?: number;
+  chapterId?: string;
 }
 
 export interface GraphEdge {
-  id: string;
+  kind: "character-relation" | "world-parent" | "location-parent" | "foreshadow-planted" | "foreshadow-payoff";
   sourceId: string;
   targetId: string;
-  kind: "character-relation" | "world-parent" | "location-parent" | "foreshadow-planted" | "foreshadow-payoff";
-  label?: string;
+  id: string;
   note?: string;
+  label?: string;
 }
 
 export interface GraphTimelineEntry {
-  id: string;
+  chapterTitle: string;
   archiveId: string;
   chapterId: string | null;
-  chapterTitle: string;
-  chapterOrder: number;
-  storyTime: string;
+  id: string;
   event: string;
+  storyTime: string;
+  chapterOrder: number;
   archiveStatus: string;
 }
 
 export interface GraphIssue {
-  code: "missing-target" | "orphan-archive" | "duplicate-archive";
   message: string;
-  sourceId?: string;
-  targetId?: string;
+  code: "missing-target" | "orphan-archive" | "duplicate-archive";
   sourceTitle?: string;
+  targetId?: string;
+  sourceId?: string;
 }
 
 export interface NovelGraph {
-  novelId: string;
-  nodes: GraphNode[];
-  edges: GraphEdge[];
-  timeline: GraphTimelineEntry[];
   issues: GraphIssue[];
+  timeline: GraphTimelineEntry[];
+  edges: GraphEdge[];
+  nodes: GraphNode[];
+  novelId: string;
 }
 
 export type NarrativeIssueCode =
@@ -256,194 +239,175 @@ export type NarrativeIssueCode =
   | "duplicate-archive";
 
 export interface NarrativeIssue {
-  code: NarrativeIssueCode;
   title: string;
-  chapterId?: string;
+  code: NarrativeIssueCode;
   foreshadowId?: string;
+  chapterId?: string;
 }
 
 export interface NarrativeChapter {
   id: string;
-  title: string;
   volumeId: string | null;
   volumeTitle: string;
-  /** Zero-based order across volumes, followed by unassigned chapters. */
-  orderIndex: number;
+  title: string;
   status: ChapterStatus;
-  wordCount: number;
+  orderIndex: number;
   targetWords: number;
+  wordCount: number;
+  goal: string;
   hasBlueprint: boolean;
   sceneCount: number;
-  goal: string;
   hasConflict: boolean;
-  suspense: "low" | "medium" | "high" | null;
-  twist: "low" | "medium" | "high" | null;
-  /** Archive continuity conflicts, not the chapter's dramatic conflict. */
-  conflictCount: number;
-  archiveStatus: ArchiveStatus | null;
-  plantedCount: number;
   payoffCount: number;
-  /** 0–10 estimate; null when no authored blueprint exists. */
+  /** 强度估计（0–10）；没有作者章纲时为 null。 */
   intensity: number | null;
+  plantedCount: number;
+  suspense: "low" | "medium" | "high" | null;
+  archiveStatus: ArchiveStatus | null;
+  /** 档案连续性冲突数，而非章节内的戏剧冲突。 */
+  conflictCount: number;
+  twist: "low" | "medium" | "high" | null;
 }
 
 export interface NarrativeForeshadow extends Foreshadow {
-  plantedOrder: number | null;
-  payoffOrder: number | null;
-  plantedTitle: string | null;
-  payoffTitle: string | null;
-  span: number | null;
   hasValidEndpoints: boolean;
+  span: number | null;
+  payoffTitle: string | null;
+  plantedTitle: string | null;
+  payoffOrder: number | null;
+  plantedOrder: number | null;
 }
 
 export interface NarrativeOverview {
-  novelId: string;
-  chapters: NarrativeChapter[];
   foreshadows: NarrativeForeshadow[];
   issues: NarrativeIssue[];
+  chapters: NarrativeChapter[];
+  novelId: string;
 }
 
 export interface ScenePackEntry {
-  kind: "character" | "location" | "world" | "foreshadow" | "archive";
-  id: string;
   title: string;
   summary: string;
+  id: string;
+  kind: "character" | "location" | "world" | "foreshadow" | "archive";
 }
 
 export interface ScenePack {
-  novelId: string;
-  chapterId: string;
-  chapterTitle: string;
-  goal: string;
-  conflict: string;
-  emotionalArc: string;
-  scenes: ScenePlan[];
-  entries: ScenePackEntry[];
   unresolved: string[];
+  entries: ScenePackEntry[];
+  scenes: ScenePlan[];
+  emotionalArc: string;
+  conflict: string;
+  goal: string;
+  chapterTitle: string;
+  chapterId: string;
+  novelId: string;
 }
 
-export interface Universe {
+export interface Universe extends Timestamped {
   id: string;
   name: string;
-  description: string;
   rules: string[];
-  createdAt: string;
-  updatedAt: string;
+  description: string;
 }
 
-export interface UniverseMember {
+export interface UniverseMember extends Timestamped {
   id: string;
-  universeId: string;
-  novelId: string;
   note: string;
-  createdAt: string;
-  updatedAt: string;
+  novelId: string;
+  universeId: string;
 }
 
 export type UniverseEntityKind = "character" | "location" | "world" | "item" | "event";
 
-export interface UniverseEntity {
+export interface UniverseEntity extends Timestamped {
   id: string;
-  universeId: string;
-  kind: UniverseEntityKind;
   name: string;
+  kind: UniverseEntityKind;
+  universeId: string;
   summary: string;
-  details: Record<string, unknown>;
   sourceNovelId: string | null;
   sourceEntityId: string | null;
-  createdAt: string;
-  updatedAt: string;
+  details: Record<string, unknown>;
 }
 
-export interface MapLocation {
+export interface MapLocation extends Timestamped {
   id: string;
-  novelId: string | null;
-  universeId: string | null;
-  parentId: string | null;
-  sourceLocationId: string | null;
   name: string;
   summary: string;
   x: number;
   y: number;
-  createdAt: string;
-  updatedAt: string;
+  sourceLocationId: string | null;
+  parentId: string | null;
+  universeId: string | null;
+  novelId: string | null;
 }
 
-export interface MigrationEvent {
+export interface MigrationEvent extends Timestamped {
   id: string;
-  novelId: string;
   characterId: string;
-  chapterId: string | null;
-  fromLocationId: string | null;
-  toLocationId: string | null;
-  storyTime: string;
+  novelId: string;
   note: string;
-  createdAt: string;
-  updatedAt: string;
+  storyTime: string;
+  toLocationId: string | null;
+  fromLocationId: string | null;
+  chapterId: string | null;
 }
 
-export interface StoryItem {
+export interface StoryItem extends Timestamped {
   id: string;
-  novelId: string;
-  sourceWorldId: string | null;
   name: string;
-  description: string;
   tags: string[];
-  createdAt: string;
-  updatedAt: string;
+  description: string;
+  sourceWorldId: string | null;
+  novelId: string;
 }
 
 export type ItemLedgerAction = "acquired" | "transferred" | "lost" | "used" | "changed";
 
-export interface ItemLedgerEntry {
+export interface ItemLedgerEntry extends Timestamped {
   id: string;
-  novelId: string;
   itemId: string;
-  chapterId: string | null;
-  actorCharacterId: string | null;
-  holderCharacterId: string | null;
+  novelId: string;
   action: ItemLedgerAction;
+  holderCharacterId: string | null;
+  actorCharacterId: string | null;
+  chapterId: string | null;
   state: string;
-  storyTime: string;
   note: string;
-  createdAt: string;
-  updatedAt: string;
+  storyTime: string;
 }
 
-export interface Moodboard {
+export interface Moodboard extends Timestamped {
   id: string;
-  novelId: string;
-  title: string;
   description: string;
-  createdAt: string;
-  updatedAt: string;
+  title: string;
+  novelId: string;
 }
 
-export interface MoodboardCard {
+export interface MoodboardCard extends Timestamped {
   id: string;
-  novelId: string;
-  moodboardId: string;
-  assetId: string | null;
   title: string;
+  assetId: string | null;
+  moodboardId: string;
+  novelId: string;
   note: string;
   tags: string[];
-  x: number;
-  y: number;
   width: number;
   height: number;
-  createdAt: string;
-  updatedAt: string;
+  y: number;
+  x: number;
 }
 
 export interface AssetFile {
-  id: string;
-  novelId: string;
   name: string;
+  id: string;
   relativePath: string;
   mime: string;
-  size: number;
-  sha256: string;
   width: number | null;
   height: number | null;
+  size: number;
+  sha256: string;
   createdAt: string;
+  novelId: string;
 }

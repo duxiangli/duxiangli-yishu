@@ -23,7 +23,7 @@ const AMOUNT_PATTERN = /^-?\d+(?:\.\d+)?$/;
 
 const MESSAGES = {
   unsupported: "此服务暂未接入官方余额查询",
-  accountMissing: "没有读到已登录的 DeepSeek 账号：请先在 DSH 里登录 DeepSeek 账号，或给这个服务填官方 API Key",
+  accountMissing: "没有读到已登录的 DeepSeek 账号：请先在宿主账号页登录 DeepSeek 账号，或给这个服务填官方 API Key",
   missingKey: "请先填写 API Key",
   unauthorized: "余额查询鉴权失败，请检查 API Key",
   badShape: "余额接口返回格式不受支持",

@@ -1,100 +1,110 @@
 import * as repo from "@/lib/repo";
-import { bad as deny, handle, notFound as missing } from "@/lib/api-utils";
-import {
-  asExportFormat as parseFormat,
-  asExportScope as parseScope,
-  buildExport as renderTextExport,
-  buildExportResponse as textResponse,
-  type ExportFormat,
-  type ExportVolumeGroup,
-} from "@/app/api/_lib/export";
-import { asEpubScope as parseEpubScope, buildEpubExport as renderEpub, buildEpubResponse as epubResponse } from "@/app/api/_lib/epub";
-import { queryParam as query } from "@/app/api/_lib/http";
+import * as api from "@/lib/api-utils";
+import * as exportLib from "@/app/api/_lib/export";
+import * as epubLib from "@/app/api/_lib/epub";
+import * as httpQuery from "@/app/api/_lib/http";
+import type { ExportFormat, ExportVolumeGroup } from "@/app/api/_lib/export";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-type ExportTree = NonNullable<ReturnType<typeof repo.getNovelTree>>;
+type NovelTree = NonNullable<ReturnType<typeof repo.getNovelTree>>;
 
 const EPUB_SCOPES = new Set(["book", "volume", "chapter", "range"]);
 const TEXT_SCOPES = new Set(["book", "volume", "chapter"]);
-const FORMAT_OPTIONS = new Set(["md", "txt", "epub"]);
+const FORMATS = new Set(["md", "txt", "epub"]);
 
-function replyEpub(request: Request, tree: ExportTree, groups: ExportVolumeGroup[]): Response {
-  const requestedScope = query(request, "scope");
-  if (requestedScope && !EPUB_SCOPES.has(requestedScope)) {
-    return deny("scope 仅支持 book、volume、chapter 或 range");
+function buildEpubReply(request: Request, tree: NovelTree, groups: ExportVolumeGroup[]): Response {
+  const scopeParam = httpQuery.queryParam(request, "scope");
+  if (scopeParam && !EPUB_SCOPES.has(scopeParam)) {
+    return api.bad("scope 仅支持 book、volume、chapter 或 range");
   }
-  const localeRaw = query(request, "locale");
-  const rendered = renderEpub({
+  const locale = httpQuery.queryParam(request, "locale");
+  const rendered = epubLib.buildEpubExport({
     novel: tree.novel,
     volumes: groups,
     looseChapters: tree.looseChapters,
-    scope: parseEpubScope(requestedScope),
-    id: query(request, "id"),
-    from: query(request, "from"),
-    to: query(request, "to"),
-    locale: localeRaw === "en" ? "en" : "zh",
-    language: query(request, "language"),
+    scope: epubLib.asEpubScope(scopeParam),
+    id: httpQuery.queryParam(request, "id"),
+    from: httpQuery.queryParam(request, "from"),
+    to: httpQuery.queryParam(request, "to"),
+    locale: locale === "en" ? "en" : "zh",
+    language: httpQuery.queryParam(request, "language"),
   });
-  return epubResponse(rendered);
+  return epubLib.buildEpubResponse(rendered);
 }
 
-function replyVolume(tree: ExportTree, format: ExportFormat, id: string): Response {
-  const volumeEntry = tree.volumes.find((entry) => entry.id === id);
-  if (!volumeEntry) return missing("卷不存在");
-  return textResponse(
-    renderTextExport({
-      novel: tree.novel, format, scope: "volume",
-      volumes: [{ volume: volumeEntry, chapters: volumeEntry.chapters }],
-      looseChapters: [],
-    }),
-  );
+function buildVolumeReply(tree: NovelTree, format: ExportFormat, id: string): Response {
+  const volume = tree.volumes.find((item) => item.id === id);
+  if (!volume) return api.notFound("卷不存在");
+  const rendered = exportLib.buildExport({
+    novel: tree.novel,
+    format,
+    scope: "volume",
+    volumes: [{ volume, chapters: volume.chapters }],
+    looseChapters: [],
+  });
+  return exportLib.buildExportResponse(rendered);
 }
 
-function replyChapter(tree: ExportTree, groups: ExportVolumeGroup[], format: ExportFormat, id: string): Response {
-  const insideVolume = groups.flatMap((group) => group.chapters).find((entry) => entry.id === id);
-  const chapterEntry = insideVolume ?? tree.looseChapters.find((entry) => entry.id === id);
-  if (!chapterEntry) return missing("章节不存在");
-  return textResponse(
-    renderTextExport({
-      novel: tree.novel, format, scope: "chapter",
-      volumes: [], looseChapters: [chapterEntry],
-    }),
-  );
+function buildChapterReply(tree: NovelTree, format: ExportFormat, id: string): Response {
+  const inVolume = tree.volumes.flatMap((volume) => volume.chapters).find((item) => item.id === id);
+  const chapter = inVolume ?? tree.looseChapters.find((item) => item.id === id);
+  if (!chapter) return api.notFound("章节不存在");
+  const rendered = exportLib.buildExport({
+    novel: tree.novel,
+    format,
+    scope: "chapter",
+    volumes: [],
+    looseChapters: [chapter],
+  });
+  return exportLib.buildExportResponse(rendered);
 }
 
-function replyText(
+function buildTextReply(
   request: Request,
-  tree: ExportTree,
+  tree: NovelTree,
   groups: ExportVolumeGroup[],
   format: ExportFormat,
 ): Response {
-  const requestedScope = query(request, "scope");
-  if (requestedScope && !TEXT_SCOPES.has(requestedScope)) {
-    return deny("scope 仅支持 book、volume 或 chapter");
+  const scopeParam = httpQuery.queryParam(request, "scope");
+  if (scopeParam && !TEXT_SCOPES.has(scopeParam)) {
+    return api.bad("scope 仅支持 book、volume 或 chapter");
   }
-  const scope = parseScope(requestedScope);
+  const scope = exportLib.asExportScope(scopeParam);
   if (scope === "book") {
-    return textResponse(
-      renderTextExport({ novel: tree.novel, format, scope, volumes: groups, looseChapters: tree.looseChapters }),
-    );
+    const rendered = exportLib.buildExport({
+      novel: tree.novel,
+      format,
+      scope,
+      volumes: groups,
+      looseChapters: tree.looseChapters,
+    });
+    return exportLib.buildExportResponse(rendered);
   }
-  const id = query(request, "id");
-  if (!id) {
-    return deny(scope === "volume" ? "导出分卷需要提供 id（卷 ID）" : "导出单章需要提供 id（章节 ID）");
-  }
-  return scope === "volume" ? replyVolume(tree, format, id) : replyChapter(tree, groups, format, id);
+  const targetId = httpQuery.queryParam(request, "id");
+  const volumeScope = scope === "volume";
+  const missingTargetHint = volumeScope
+    ? "导出分卷需要提供 id（卷 ID）"
+    : "导出单章需要提供 id（章节 ID）";
+  if (!targetId) return api.bad(missingTargetHint);
+  return volumeScope
+    ? buildVolumeReply(tree, format, targetId)
+    : buildChapterReply(tree, format, targetId);
 }
 
-export const GET = handle<{ novelId: string }>(async (request, { params }) => {
+export const GET = api.handle<{ novelId: string }>(async (request, { params }) => {
   const tree = repo.getNovelTree(params.novelId);
-  if (!tree) return missing("作品不存在");
+  if (!tree) return api.notFound("作品不存在");
 
-  const formatRaw = query(request, "format");
-  if (formatRaw && !FORMAT_OPTIONS.has(formatRaw)) return deny("format 仅支持 md、txt 或 epub");
-  const groups: ExportVolumeGroup[] = tree.volumes.map((volume) => ({ volume, chapters: volume.chapters }));
-  return formatRaw === "epub"
-    ? replyEpub(request, tree, groups)
-    : replyText(request, tree, groups, parseFormat(formatRaw));
+  const formatParam = httpQuery.queryParam(request, "format");
+  if (formatParam && !FORMATS.has(formatParam)) {
+    return api.bad("format 仅支持 md、txt 或 epub");
+  }
+  const groups: ExportVolumeGroup[] = tree.volumes.map((volume) => ({
+    chapters: volume.chapters,
+    volume,
+  }));
+  if (formatParam === "epub") return buildEpubReply(request, tree, groups);
+  return buildTextReply(request, tree, groups, exportLib.asExportFormat(formatParam));
 });

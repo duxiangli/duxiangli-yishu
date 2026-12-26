@@ -1,42 +1,130 @@
 "use client";
-/** 角色关系编辑：对角色 + 关系类型 + 说明 */
-import { Plus, Trash2 } from "lucide-react"; import { Button, IconButton, Input, Select } from "@/components/ui/kit"; import type { Character, CharacterRelation } from "@/lib/types"; import { useT } from "@/lib/i18n";
 
-const ROW = "rounded-md border border-line bg-surface-2/50 p-2";
-const EMPTY = "rounded-md border border-dashed border-line px-3 py-2.5 text-[12px] leading-relaxed text-ink-3";
+/**
+ * 角色关系编辑：对角色 + 关系类型 + 说明。
+ * 旧数据可能引用已不在角色表里的对象，这里补一条只读选项，避免下拉显示为空。
+ */
+import { Button, IconButton, Input, Select } from "@/components/ui/kit";
+import { Plus, Trash2 } from "lucide-react";
+import { useT } from "@/lib/i18n";
+import type { Character, CharacterRelation } from "@/lib/types";
+import type { ReactNode } from "react";
 
-export function RelationsEditor({ relations, characters, selfId, title = "人物关系", onChange }: {
-  relations: CharacterRelation[]; characters: Character[]; selfId?: string;
-  /** 传 null 时不再渲染标题行（调用方已有分组标题时用） */
-  title?: React.ReactNode; onChange: (relations: CharacterRelation[]) => void;
-}) {
+type Translate = ReturnType<typeof useT>;
+type Choice = { value: string; label: string };
+
+type RelationRowProps = {
+  relation: CharacterRelation;
+  choices: Choice[];
+  onPatch: (patch: Partial<CharacterRelation>) => void;
+  onRemove: () => void;
+  tr: Translate;
+};
+
+/** 单条关系：目标角色下拉 + 关系名 + 备注 + 删除。 */
+function RelationRow({ relation, choices, onPatch, onRemove, tr }: RelationRowProps) {
+  return (
+    <div className="rounded-xl border border-line bg-surface-2/60 p-2.5">
+      <div className="gap-1.5 flex items-center">
+        <div className="shrink-0 w-[42%]">
+          <Select
+            className="text-[12.5px] h-8"
+            placeholder={tr("对角色")}
+            options={choices}
+            value={relation.targetId}
+            onChange={(event) => onPatch({ targetId: event.target.value })}
+          />
+        </div>
+        <Input
+          className="flex-1 h-8 text-[12.5px]"
+          placeholder={tr("关系类型：师徒 / 宿敌")}
+          value={relation.relation}
+          onChange={(event) => onPatch({ relation: event.target.value })}
+        />
+        <IconButton onClick={onRemove} size="sm" label={tr("删除关系")}>
+          <Trash2 className="size-3.5" />
+        </IconButton>
+      </div>
+      <Input
+        className="mt-1.5 text-[12.5px] h-8"
+        placeholder={tr("补充说明（可空）")}
+        value={relation.note}
+        onChange={(event) => onPatch({ note: event.target.value })}
+      />
+    </div>
+  );
+}
+
+type RelationsEditorProps = {
+  relations: CharacterRelation[];
+  characters: Character[];
+  selfId?: string;
+  /** 传 null 时不再渲染标题行（调用方已有分组标题时用）。 */
+  title?: ReactNode;
+  onChange: (relations: CharacterRelation[]) => void;
+};
+
+export function RelationsEditor(props: RelationsEditorProps) {
+  const { relations, characters, selfId, title = "人物关系", onChange } = props;
   const tr = useT();
-  const others = characters.filter((character) => character.id !== selfId);
+  const targets = characters.filter((item) => item.id !== selfId);
+  const baseChoices: Choice[] = targets.map((item) => ({ value: item.id, label: item.name }));
+
+  const addRow = () => {
+    onChange([...relations, { note: "", relation: "", targetId: targets[0]?.id ?? "" }]);
+  };
+  const addLabel = tr("添加关系");
+  const emptyHint = tr("还没有关系。关系会影响 AI 写人物互动时的称呼与态度。");
+  const caption = typeof title === "string" ? tr(title) : title;
+  const heading = title === null ? null : (
+    <span className="text-[13px] font-medium text-ink-2">{caption}</span>
+  );
+
+  const applyPatch = (index: number, patch: Partial<CharacterRelation>) => {
+    const next = relations.slice();
+    next[index] = { ...next[index], ...patch };
+    onChange(next);
+  };
+
+  const renderRow = (relation: CharacterRelation, index: number) => {
+    const choices = baseChoices.slice();
+    if (relation.targetId && !baseChoices.some((item) => item.value === relation.targetId)) {
+      const orphan = tr("{id}（未建卡）", { id: relation.targetId });
+      choices.unshift({ label: orphan, value: relation.targetId });
+    }
+    return (
+      <RelationRow
+        key={`${relation.targetId}-${index}`}
+        relation={relation}
+        choices={choices}
+        tr={tr}
+        onRemove={() => onChange(relations.filter((_, i) => i !== index))}
+        onPatch={(patch) => applyPatch(index, patch)}
+      />
+    );
+  };
+
   return (
     <div>
-      <div className="mb-2 flex items-center justify-between gap-2">
-        {title === null ? null : <span className="text-[12.5px] font-medium text-ink-2">{typeof title === "string" ? tr(title) : title}</span>}
-        <Button variant="subtle" size="sm" icon={<Plus className="size-3.5" />} disabled={others.length === 0} onClick={() => onChange([...relations, { targetId: others[0]?.id ?? "", relation: "", note: "" }])}>{tr("添加关系")}</Button>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-1.5">
+        {heading}
+        <Button
+          disabled={targets.length === 0}
+          onClick={addRow}
+          size="sm"
+          variant="subtle"
+          icon={<Plus className="size-3.5" />}
+        >
+          {addLabel}
+        </Button>
       </div>
-      {relations.length === 0 ? <p className={EMPTY}>{tr("还没有关系。关系会影响 AI 写人物互动时的称呼与态度。")}</p> : (
-        <div className="space-y-2">
-          {relations.map((relation, index) => {
-            const options = others.map((character) => ({ value: character.id, label: character.name }));
-            // 旧数据可能引用已不在角色表里的对象，补只读选项避免下拉显示为空
-            if (relation.targetId && !others.some((character) => character.id === relation.targetId)) options.unshift({ value: relation.targetId, label: tr("{id}（未建卡）", { id: relation.targetId }) });
-            const patchRow = (patch: Partial<CharacterRelation>) => onChange(relations.map((item, i) => (i === index ? { ...item, ...patch } : item)));
-            return (
-              <div key={`${relation.targetId}-${index}`} className={ROW}>
-                <div className="flex items-center gap-1.5">
-                  <div className="w-[42%] shrink-0"><Select className="h-8 text-[12.5px]" value={relation.targetId} onChange={(event) => patchRow({ targetId: event.target.value })} options={options} placeholder={tr("对角色")} /></div>
-                  <Input value={relation.relation} placeholder={tr("关系类型：师徒 / 宿敌")} className="h-8 flex-1 text-[12.5px]" onChange={(event) => patchRow({ relation: event.target.value })} />
-                  <IconButton label={tr("删除关系")} size="sm" onClick={() => onChange(relations.filter((_, i) => i !== index))}><Trash2 className="size-3.5" /></IconButton>
-                </div>
-                <Input value={relation.note} placeholder={tr("补充说明（可空）")} className="mt-1.5 h-8 text-[12.5px]" onChange={(event) => patchRow({ note: event.target.value })} />
-              </div>
-            );
-          })}
-        </div>
+
+      {relations.length === 0 ? (
+        <p className="rounded-2xl border border-dashed border-line px-3.5 py-3 text-[12.5px] leading-6 text-ink-3">
+          {emptyHint}
+        </p>
+      ) : (
+        <div className="space-y-1.5">{relations.map(renderRow)}</div>
       )}
     </div>
   );

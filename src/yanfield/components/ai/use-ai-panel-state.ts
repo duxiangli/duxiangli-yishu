@@ -42,6 +42,181 @@ interface UseAiPanelStateOptions {
   setSettingsData: (next: AppSettings) => void;
 }
 
+type SnapshotMap = Record<string, HandOffDetail["snapshot"]>;
+
+interface WorkspaceModel {
+  drafts: Record<string, string>;
+  draftRevisions: Record<string, number>;
+  mentionByKey: Record<string, MentionRef[]>;
+  snapshots: SnapshotMap;
+  context: ContextConfig;
+  mode: PanelMode;
+  focusTick: number;
+  task: HandOffTaskState | null;
+  blockedTags: string[];
+  unread: boolean;
+}
+
+type WorkspaceEvent =
+  | { type: "draftSet"; key: string; value: string }
+  | { type: "draftsUpdate"; action: React.SetStateAction<Record<string, string>> }
+  | { type: "consumeDraft"; key: string; revision: number; value: string }
+  | { type: "mentionsSet"; key: string; list: MentionRef[] }
+  | { type: "snapshotsUpdate"; action: React.SetStateAction<SnapshotMap> }
+  | { type: "contextUpdate"; action: React.SetStateAction<ContextConfig> }
+  | { type: "modeUpdate"; action: React.SetStateAction<PanelMode> }
+  | { type: "focusTickUpdate"; action: React.SetStateAction<number> }
+  | { type: "taskUpdate"; action: React.SetStateAction<HandOffTaskState | null> }
+  | { type: "blockedTagsUpdate"; action: React.SetStateAction<string[]> }
+  | { type: "unreadUpdate"; action: React.SetStateAction<boolean> }
+  | { type: "consumeHandOff"; detail: HandOffDetail; key: string }
+  | { type: "mergeDrafts"; survivorKey: string; absorbedKey: string }
+  | { type: "clearTask" };
+
+function resolveAction<T>(action: React.SetStateAction<T>, previous: T): T {
+  return typeof action === "function" ? (action as (prev: T) => T)(previous) : action;
+}
+
+function taskFromHandOff(detail: HandOffDetail): HandOffTaskState {
+  const chapterTarget = detail.reference && detail.reference.type === "chapter" ? detail.reference.id : undefined;
+  const task: HandOffTaskState = {
+    id: detail.taskId,
+    label: detail.taskLabel,
+    snapshot: detail.snapshot,
+    selection: detail.selection,
+    scenePackText: detail.scenePackText,
+    memes: detail.memes,
+    patchOnly: detail.patchOnly,
+    hint: detail.hint,
+    targetChapterId: chapterTarget,
+  };
+  if (detail.skillId !== undefined) task.skillId = detail.skillId;
+  if (detail.modelOverride !== undefined) task.modelOverride = detail.modelOverride;
+  if (detail.mode !== undefined) task.mode = detail.mode;
+  if (detail.characterId) {
+    task.characterId = detail.characterId;
+    task.castEntityIds = [detail.characterId];
+  } else {
+    if (detail.characterId !== undefined) task.characterId = detail.characterId;
+    if (detail.castEntityIds !== undefined) task.castEntityIds = detail.castEntityIds;
+  }
+  if (detail.characterName !== undefined) task.characterName = detail.characterName;
+  return task;
+}
+
+function applyHandOff(model: WorkspaceModel, detail: HandOffDetail, key: string): WorkspaceModel {
+  const base: WorkspaceModel = {
+    ...model,
+    mode: "chat",
+    focusTick: model.focusTick + 1,
+  };
+  if (detail.referenceOnly) {
+    const previousMentions = model.mentionByKey[key] ?? EMPTY_MENTIONS;
+    const reference = detail.reference;
+    const merged = reference
+      ? [
+          ...previousMentions.filter((item) => item.type !== reference.type || item.id !== reference.id),
+          reference,
+        ]
+      : previousMentions;
+    const nextTask: HandOffTaskState | null = reference
+      ? null
+      : { id: detail.taskId, label: detail.taskLabel, snapshot: detail.snapshot };
+    return {
+      ...base,
+      snapshots: { ...model.snapshots, [key]: detail.snapshot },
+      mentionByKey: { ...model.mentionByKey, [key]: merged },
+      task: nextTask,
+    };
+  }
+  return {
+    ...base,
+    drafts: { ...model.drafts, [key]: detail.prompt },
+    draftRevisions: { ...model.draftRevisions, [key]: (model.draftRevisions[key] ?? 0) + 1 },
+    mentionByKey: { ...model.mentionByKey, [key]: detail.reference ? [detail.reference] : [] },
+    snapshots: { ...model.snapshots, [key]: undefined },
+    task: taskFromHandOff(detail),
+  };
+}
+
+function workspaceEvent(model: WorkspaceModel, event: WorkspaceEvent): WorkspaceModel {
+  switch (event.type) {
+    case "draftSet":
+      return {
+        ...model,
+        drafts: { ...model.drafts, [event.key]: event.value },
+        draftRevisions: { ...model.draftRevisions, [event.key]: (model.draftRevisions[event.key] ?? 0) + 1 },
+      };
+    case "draftsUpdate": {
+      const drafts = resolveAction(event.action, model.drafts);
+      if (drafts === model.drafts) return model;
+      const draftRevisions = { ...model.draftRevisions };
+      for (const key of new Set([...Object.keys(model.drafts), ...Object.keys(drafts)])) {
+        if ((drafts[key] ?? "") !== (model.drafts[key] ?? "")) draftRevisions[key] = (draftRevisions[key] ?? 0) + 1;
+      }
+      return { ...model, drafts, draftRevisions };
+    }
+    case "consumeDraft": {
+      if ((model.draftRevisions[event.key] ?? 0) !== event.revision) return model;
+      if ((model.drafts[event.key] ?? "") !== event.value) return model;
+      return {
+        ...model,
+        drafts: { ...model.drafts, [event.key]: "" },
+        draftRevisions: { ...model.draftRevisions, [event.key]: event.revision + 1 },
+      };
+    }
+    case "mentionsSet":
+      return { ...model, mentionByKey: { ...model.mentionByKey, [event.key]: event.list } };
+    case "snapshotsUpdate":
+      return { ...model, snapshots: resolveAction(event.action, model.snapshots) };
+    case "contextUpdate":
+      return { ...model, context: resolveAction(event.action, model.context) };
+    case "modeUpdate":
+      return { ...model, mode: resolveAction(event.action, model.mode) };
+    case "focusTickUpdate":
+      return { ...model, focusTick: resolveAction(event.action, model.focusTick) };
+    case "taskUpdate":
+      return { ...model, task: resolveAction(event.action, model.task) };
+    case "blockedTagsUpdate":
+      return { ...model, blockedTags: resolveAction(event.action, model.blockedTags) };
+    case "unreadUpdate":
+      return { ...model, unread: resolveAction(event.action, model.unread) };
+    case "consumeHandOff":
+      return applyHandOff(model, event.detail, event.key);
+    case "mergeDrafts": {
+      const moved = model.drafts[event.absorbedKey] ?? "";
+      if (!moved) return model;
+      const kept = model.drafts[event.survivorKey] ?? "";
+      const next = !kept ? moved : kept === moved ? kept : kept + "\n" + moved;
+      const draftRevisions = { ...model.draftRevisions };
+      if (next !== kept) draftRevisions[event.survivorKey] = (draftRevisions[event.survivorKey] ?? 0) + 1;
+      draftRevisions[event.absorbedKey] = (draftRevisions[event.absorbedKey] ?? 0) + 1;
+      return { ...model, drafts: { ...model.drafts, [event.survivorKey]: next, [event.absorbedKey]: "" }, draftRevisions };
+    }
+    case "clearTask":
+      return { ...model, task: null };
+    default:
+      return model;
+  }
+}
+
+function buildInitialModel(novelId: string): WorkspaceModel {
+  const draftsKey = `ai-panel:${novelId}:drafts`;
+  const mentionsKey = `ai-panel:${novelId}:mentions`;
+  return {
+    drafts: readSession<Record<string, string>>(draftsKey) ?? {},
+    draftRevisions: {},
+    mentionByKey: readSession<Record<string, MentionRef[]>>(mentionsKey) ?? {},
+    snapshots: {},
+    context: createContextConfig(null),
+    mode: "chat",
+    focusTick: 0,
+    task: null,
+    blockedTags: [],
+    unread: false,
+  };
+}
+
 /**
  * 管理 AI 面板本地会话草稿、@ 引用、上下文配置、Hand-Off 任务队列以及消息滚动跟随。
  */
@@ -54,243 +229,261 @@ export function useAiPanelState({
 }: UseAiPanelStateOptions) {
   const { toast } = useToast();
   const tr = useT();
+  const mentionsKey = React.useMemo(() => `ai-panel:${novelId}:mentions`, [novelId]);
+  const draftsKey = React.useMemo(() => `ai-panel:${novelId}:drafts`, [novelId]);
+  const [model, send] = React.useReducer(workspaceEvent, novelId, buildInitialModel);
 
-  const mentionsKey = `ai-panel:${novelId}:mentions`;
-  const [mentionMap, setMentionMap] = React.useState<Record<string, MentionRef[]>>(
-    () => readSession<Record<string, MentionRef[]>>(mentionsKey) ?? {},
-  );
   React.useEffect(() => {
-    writeSession(mentionsKey, mentionMap);
-  }, [mentionsKey, mentionMap]);
-  const mentions = mentionMap[activeKey] ?? EMPTY_MENTIONS;
+    writeSession(mentionsKey, model.mentionByKey);
+  }, [mentionsKey, model.mentionByKey]);
 
-  const [contextConfig, setContextConfig] = React.useState<ContextConfig>(() => createContextConfig(null));
-  const settingsSyncedRef = React.useRef(false);
   React.useEffect(() => {
-    if (settings && !settingsSyncedRef.current) {
-      settingsSyncedRef.current = true;
-      setContextConfig(createContextConfig(settings));
-    }
+    writeSession(draftsKey, model.drafts);
+  }, [draftsKey, model.drafts]);
+
+  const settingsSeeded = React.useRef(false);
+  React.useEffect(() => {
+    if (!settings || settingsSeeded.current) return;
+    settingsSeeded.current = true;
+    const seeded = createContextConfig(settings);
+    send({ type: "contextUpdate", action: () => seeded });
   }, [settings]);
 
-  const handleBudgetChange = React.useCallback(
-    async (next: number) => {
-      setContextConfig((prev) => withContextBudget(prev, next));
+  const updateBudget = React.useCallback(
+    async (budget: number) => {
+      send({ type: "contextUpdate", action: (previous) => withContextBudget(previous, budget) });
       try {
-        const updated = await apiPatch<AppSettings>("/api/settings", {
-          defaultContext: { contextBudget: next },
+        const answer = await apiPatch<AppSettings>("/api/settings", {
+          defaultContext: { contextBudget: budget },
         });
-        setSettingsData(updated);
-        if (Number(updated?.defaultContext?.contextBudget) !== next) {
-          toast({
-            title: tr("预算已在本会话生效"),
-            description: tr("默认预算暂未写入设置，刷新后会恢复原值。"),
-            tone: "default",
-          });
+        setSettingsData(answer);
+        const persisted = Number(answer?.defaultContext?.contextBudget) === budget;
+        if (!persisted) {
+          const headline = tr("预算已在本会话生效");
+          const detail = tr("默认预算暂未写入设置，刷新后会恢复原值。");
+          toast({ tone: "default", title: headline, description: detail });
         }
-      } catch (error) {
-        if (error instanceof ApiError && error.status === 400) return;
-        const info = humanizeAiError(error, {
-          status: error instanceof ApiError ? error.status : undefined,
-        });
-        toast({ title: tr("默认预算保存失败"), description: info.title, tone: "error" });
+      } catch (cause) {
+        if (cause instanceof ApiError && cause.status === 400) return;
+        const status = cause instanceof ApiError ? cause.status : undefined;
+        const notice = humanizeAiError(cause, { status });
+        const headline = tr("默认预算保存失败");
+        toast({ tone: "error", title: headline, description: notice.title });
       }
     },
     [setSettingsData, toast, tr],
   );
 
   const style = React.useMemo(
-    () => readStyleFromInstruction(contextConfig.customInstruction),
-    [contextConfig.customInstruction],
+    () => readStyleFromInstruction(model.context.customInstruction),
+    [model.context.customInstruction],
   );
 
-  const handleStyleChange = React.useCallback(
-    (next: string | null) => {
-      setContextConfig((prev) => ({
-        ...prev,
-        customInstruction: applyStyleToInstruction(prev.customInstruction, next),
-      }));
-      toast({
-        title: next ? tr("文风：{style}", { style: tr(next) }) : tr("已清除文风"),
-        description: next ? tr("会随之后每次对话请求一起发送给模型。") : tr("之后的对话不再携带文风偏好。"),
-        tone: "default",
+  const changeStyle = React.useCallback(
+    (preset: string | null) => {
+      send({
+        type: "contextUpdate",
+        action: (previous) => ({
+          ...previous,
+          customInstruction: applyStyleToInstruction(previous.customInstruction, preset),
+        }),
       });
+      if (preset) {
+        const styleName = tr(preset);
+        const headline = tr("文风：{style}", { style: styleName });
+        const detail = tr("会随之后每次对话请求一起发送给模型。");
+        toast({ tone: "default", title: headline, description: detail });
+        return;
+      }
+      const cleared = tr("已清除文风");
+      const note = tr("之后的对话不再携带文风偏好。");
+      toast({ tone: "default", title: cleared, description: note });
     },
     [toast, tr],
   );
 
-  const draftsKey = `ai-panel:${novelId}:drafts`;
-  const [drafts, setDrafts] = React.useState<Record<string, string>>(
-    () => readSession<Record<string, string>>(draftsKey) ?? {},
-  );
-  React.useEffect(() => {
-    writeSession(draftsKey, drafts);
-  }, [draftsKey, drafts]);
+  const autoSendRef = React.useRef<string | null>(null);
 
-  const [referenceSnapshots, setReferenceSnapshots] = React.useState<Record<string, HandOffDetail["snapshot"]>>({});
-  const [mode, setMode] = React.useState<PanelMode>("chat");
-  const [focusSignal, setFocusSignal] = React.useState(0);
-  const [task, setTask] = React.useState<HandOffTaskState | null>(null);
-  const [excludedTagIds, setExcludedTagIds] = React.useState<string[]>([]);
-  const pendingAutoSendRef = React.useRef<string | null>(null);
-
-  const excludeTag = React.useCallback((tagId: string) => {
-    setExcludedTagIds((prev) => (prev.includes(tagId) ? prev : [...prev, tagId]));
+  const blockTag = React.useCallback((tagId: string) => {
+    send({
+      type: "blockedTagsUpdate",
+      action: (previous) => (previous.includes(tagId) ? previous : [...previous, tagId]),
+    });
   }, []);
 
-  const restoreExcludedTags = React.useCallback(() => {
-    setExcludedTagIds([]);
+  const releaseTags = React.useCallback(() => {
+    send({ type: "blockedTagsUpdate", action: [] });
   }, []);
 
-  const draft = drafts[activeKey] ?? "";
-  const setDraft = React.useCallback(
-    (value: string) => setDrafts((prev) => ({ ...prev, [activeKey]: value })),
+  const draft = model.drafts[activeKey] ?? "";
+  const draftRevision = model.draftRevisions[activeKey] ?? 0;
+  const draftToken = { key: activeKey, revision: draftRevision, value: draft };
+  const mentions = model.mentionByKey[activeKey] ?? EMPTY_MENTIONS;
+
+  const writeDraft = React.useCallback(
+    (value: string) => send({ type: "draftSet", key: activeKey, value }),
     [activeKey],
   );
-  const setMentions = React.useCallback(
-    (next: MentionRef[]) => setMentionMap((prev) => ({ ...prev, [activeKey]: next })),
+  const writeMentions = React.useCallback(
+    (list: MentionRef[]) => send({ type: "mentionsSet", key: activeKey, list }),
     [activeKey],
+  );
+  const setDrafts = React.useCallback(
+    (action: React.SetStateAction<Record<string, string>>) => send({ type: "draftsUpdate", action }),
+    [],
+  );
+  const setSnapshots = React.useCallback(
+    (action: React.SetStateAction<SnapshotMap>) => send({ type: "snapshotsUpdate", action }),
+    [],
+  );
+  const setContextConfig = React.useCallback(
+    (action: React.SetStateAction<ContextConfig>) => send({ type: "contextUpdate", action }),
+    [],
+  );
+  const setMode = React.useCallback(
+    (action: React.SetStateAction<PanelMode>) => send({ type: "modeUpdate", action }),
+    [],
+  );
+  const setFocusTick = React.useCallback(
+    (action: React.SetStateAction<number>) => send({ type: "focusTickUpdate", action }),
+    [],
+  );
+  const setTask = React.useCallback(
+    (action: React.SetStateAction<HandOffTaskState | null>) => send({ type: "taskUpdate", action }),
+    [],
+  );
+  const setBlockedTags = React.useCallback(
+    (action: React.SetStateAction<string[]>) => send({ type: "blockedTagsUpdate", action }),
+    [],
+  );
+  const setUnread = React.useCallback(
+    (action: React.SetStateAction<boolean>) => send({ type: "unreadUpdate", action }),
+    [],
+  );
+  const mergeDrafts = React.useCallback(
+    (survivorKey: string, absorbedKey: string) => send({ type: "mergeDrafts", survivorKey, absorbedKey }),
+    [],
+  );
+  const consumeDraft = React.useCallback(
+    (token: { key: string; revision: number; value: string }) => send({
+      type: "consumeDraft",
+      key: token.key,
+      revision: token.revision,
+      value: token.value,
+    }),
+    [],
   );
 
-  const handlePickSkill = React.useCallback(
+  const usePresetPrompt = React.useCallback(
     (prompt: string) => {
-      setDrafts((prev) => ({ ...prev, [activeKey]: prompt }));
-      setMode("chat");
-      setFocusSignal((value) => value + 1);
+      send({ type: "draftsUpdate", action: (previous) => ({ ...previous, [activeKey]: prompt }) });
+      send({ type: "modeUpdate", action: "chat" });
+      send({ type: "focusTickUpdate", action: (tick) => tick + 1 });
     },
     [activeKey],
   );
 
   React.useEffect(() => {
-    const apply = () => {
-      const detail: HandOffDetail | null = takeHandOff();
+    const consume = () => {
+      const detail = takeHandOff();
       if (!detail) return;
-      if (detail.referenceOnly) {
-        setReferenceSnapshots((prev) => ({ ...prev, [activeKey]: detail.snapshot }));
-        setMentionMap((prev) => ({
-          ...prev,
-          [activeKey]: detail.reference
-            ? [...(prev[activeKey] ?? []).filter((m) => m.type !== detail.reference!.type || m.id !== detail.reference!.id), detail.reference]
-            : (prev[activeKey] ?? []),
-        }));
-        setTask(detail.reference ? null : { id: detail.taskId, label: detail.taskLabel, snapshot: detail.snapshot });
-      } else {
-        setDrafts((prev) => ({ ...prev, [activeKey]: detail.prompt }));
-        setMentionMap((prev) => ({ ...prev, [activeKey]: detail.reference ? [detail.reference] : [] }));
-        setReferenceSnapshots((prev) => ({ ...prev, [activeKey]: undefined }));
-        setTask({
-          id: detail.taskId,
-          label: detail.taskLabel,
-          skillId: detail.skillId,
-          modelOverride: detail.modelOverride,
-          mode: detail.mode,
-          characterId: detail.characterId,
-          characterName: detail.characterName,
-          castEntityIds: detail.characterId ? [detail.characterId] : detail.castEntityIds,
-          snapshot: detail.snapshot,
-          selection: detail.selection,
-          scenePackText: detail.scenePackText,
-          memes: detail.memes,
-          patchOnly: detail.patchOnly,
-          hint: detail.hint,
-          targetChapterId: detail.reference?.type === "chapter" ? detail.reference.id : undefined,
-        });
-      }
-      if (detail.autoSend) pendingAutoSendRef.current = detail.prompt;
-      setMode("chat");
-      setFocusSignal((value) => value + 1);
+      if (detail.autoSend) autoSendRef.current = detail.prompt;
+      send({ type: "consumeHandOff", detail, key: activeKey });
     };
-    apply();
-    window.addEventListener(HAND_OFF_EVENT, apply);
-    return () => window.removeEventListener(HAND_OFF_EVENT, apply);
+    consume();
+    window.addEventListener(HAND_OFF_EVENT, consume);
+    return () => window.removeEventListener(HAND_OFF_EVENT, consume);
   }, [activeKey]);
 
   // 切换会话时丢弃上一会话遗留的交接任务（patchOnly / 附带报告 / 待发指令），避免污染后续普通对话
-  const taskKeyRef = React.useRef(activeKey);
+  const previousKey = React.useRef(activeKey);
   React.useEffect(() => {
-    if (taskKeyRef.current === activeKey) return;
-    taskKeyRef.current = activeKey;
-    setTask(null);
-    pendingAutoSendRef.current = null;
+    if (previousKey.current === activeKey) return;
+    previousKey.current = activeKey;
+    autoSendRef.current = null;
+    send({ type: "clearTask" });
   }, [activeKey]);
 
   React.useEffect(() => {
-    const focusComposer = () => setFocusSignal((value) => value + 1);
-    window.addEventListener("yanfield:editor-focus-ai", focusComposer);
-    return () => window.removeEventListener("yanfield:editor-focus-ai", focusComposer);
+    const bumpFocus = () => send({ type: "focusTickUpdate", action: (tick) => tick + 1 });
+    window.addEventListener("yanfield:editor-focus-ai", bumpFocus);
+    return () => window.removeEventListener("yanfield:editor-focus-ai", bumpFocus);
   }, []);
 
-  const scrollRef = React.useRef<HTMLDivElement | null>(null);
-  const followingRef = React.useRef(true);
-  const lastScrollTop = React.useRef(0);
-  const [hasNewProgress, setHasNewProgress] = React.useState(false);
+  const viewportRef = React.useRef<HTMLDivElement | null>(null);
+  const pinnedRef = React.useRef(true);
+  const lastTopRef = React.useRef(0);
 
-  const scrollToLatest = React.useCallback(() => {
-    const element = scrollRef.current;
-    if (!element) return;
-    element.scrollTop = element.scrollHeight;
-    lastScrollTop.current = element.scrollTop;
+  const pinToBottom = React.useCallback(() => {
+    const node = viewportRef.current;
+    if (!node) return;
+    node.scrollTop = node.scrollHeight;
+    lastTopRef.current = node.scrollTop;
   }, []);
 
-  const followLatest = React.useCallback(() => {
-    followingRef.current = true;
-    setHasNewProgress(false);
-    scrollToLatest();
-  }, [scrollToLatest]);
+  const resumeFollow = React.useCallback(() => {
+    pinnedRef.current = true;
+    send({ type: "unreadUpdate", action: false });
+    pinToBottom();
+  }, [pinToBottom]);
 
   React.useEffect(() => {
-    const element = scrollRef.current;
+    const node = viewportRef.current;
     if (messageCount === 0) {
-      followingRef.current = true;
-      setHasNewProgress(false);
-      if (element) element.scrollTop = 0;
-      lastScrollTop.current = 0;
+      pinnedRef.current = true;
+      send({ type: "unreadUpdate", action: false });
+      if (node) node.scrollTop = 0;
+      lastTopRef.current = 0;
       return;
     }
-    followLatest();
-  }, [activeKey, messageCount, followLatest]);
+    resumeFollow();
+  }, [activeKey, messageCount, resumeFollow]);
 
   React.useEffect(() => {
-    const content = scrollRef.current?.firstElementChild;
+    const content = viewportRef.current?.firstElementChild;
     if (!content || messageCount === 0 || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (followingRef.current) scrollToLatest();
+    const watcher = new ResizeObserver(() => {
+      if (pinnedRef.current) pinToBottom();
     });
-    observer.observe(content);
-    return () => observer.disconnect();
-  }, [activeKey, messageCount, scrollToLatest]);
+    watcher.observe(content);
+    return () => watcher.disconnect();
+  }, [activeKey, messageCount, pinToBottom]);
 
   return {
     mentions,
-    setMentions,
-    contextConfig,
+    setMentions: writeMentions,
+    contextConfig: model.context,
     setContextConfig,
-    handleBudgetChange,
+    handleBudgetChange: updateBudget,
     style,
-    handleStyleChange,
+    handleStyleChange: changeStyle,
     draft,
-    setDraft,
+    draftRevision,
+    draftToken,
+    setDraft: writeDraft,
     setDrafts,
-    referenceSnapshots,
-    setReferenceSnapshots,
-    mode,
+    mergeDrafts,
+    consumeDraft,
+    referenceSnapshots: model.snapshots,
+    setReferenceSnapshots: setSnapshots,
+    mode: model.mode,
     setMode,
-    focusSignal,
-    setFocusSignal,
-    task,
+    focusSignal: model.focusTick,
+    setFocusSignal: setFocusTick,
+    task: model.task,
     setTask,
-    excludedTagIds,
-    setExcludedTagIds,
-    excludeTag,
-    restoreExcludedTags,
-    pendingAutoSendRef,
-    handlePickSkill,
-    scrollRef,
-    followingRef,
-    lastScrollTop,
-    hasNewProgress,
-    setHasNewProgress,
-    scrollToLatest,
-    followLatest,
+    excludedTagIds: model.blockedTags,
+    setExcludedTagIds: setBlockedTags,
+    excludeTag: blockTag,
+    restoreExcludedTags: releaseTags,
+    pendingAutoSendRef: autoSendRef,
+    handlePickSkill: usePresetPrompt,
+    scrollRef: viewportRef,
+    followingRef: pinnedRef,
+    lastScrollTop: lastTopRef,
+    hasNewProgress: model.unread,
+    setHasNewProgress: setUnread,
+    scrollToLatest: pinToBottom,
+    followLatest: resumeFollow,
   };
 }

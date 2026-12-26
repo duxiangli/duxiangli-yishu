@@ -3,267 +3,10 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Check, Plus, Sparkles, Trash2, TriangleAlert } from "lucide-react";
 import { Badge, Button, Card, IconButton, Input, Skeleton, Textarea, useToast, type BadgeTone } from "@/components/ui/kit";
-import { useLocale, useT, t, type Translate } from "@/lib/i18n";
+import { t, useLocale, useT, type Translate } from "@/lib/i18n";
 import { cn } from "@/lib/ui/cn";
-import type { Chapter, ID, Volume, AiFeature } from "@/lib/types";
+import type { AiFeature, Chapter, ID, Volume } from "@/lib/types";
 import { AiAssistButton, AiAssistSheet } from "./ai-assist";
-
-/* ------------------------------- 排序与章号工具 ------------------------------- */
-
-interface VolumeOrder {
-  id: string;
-  orderIndex: number;
-}
-
-export function sortChaptersByVolume<T extends { volumeId: string | null; orderIndex: number }>(
-  chapters: T[], volumes: Pick<Volume, "id" | "orderIndex">[],
-): T[] {
-  const volumeRank = new Map(volumes.map((volume) => [volume.id, volume.orderIndex]));
-  const weightOf = (chapter: T) => (chapter.volumeId ? volumeRank.get(chapter.volumeId) ?? Number.MAX_SAFE_INTEGER : -1);
-  return chapters
-    .map((chapter, position) => ({ chapter, position }))
-    .sort((left, right) => {
-      const volumeDelta = weightOf(left.chapter) - weightOf(right.chapter);
-      if (volumeDelta !== 0) return volumeDelta;
-      const localDelta = left.chapter.orderIndex - right.chapter.orderIndex;
-      return localDelta !== 0 ? localDelta : left.position - right.position;
-    })
-    .map((entry) => entry.chapter);
-}
-
-export function reindexChaptersByVolume<T extends { volumeId: string | null; orderIndex: number }>(
-  chapters: T[], volumes: VolumeOrder[],
-): T[] {
-  const ordered = sortChaptersByVolume(chapters, volumes);
-  return ordered.map((chapter, index) => ({ ...chapter, orderIndex: index }));
-}
-
-const TITLE_NUMBER_PREFIX = /^第[\s0-9〇零一二三四五六七八九十百千两]+[章回节][\s·、,，.。:：\-—]*/;
-
-export function stripChapterNumber(title: string, translate: Translate = t): string {
-  const raw = title || "";
-  const cleaned = raw.replace(TITLE_NUMBER_PREFIX, "").trim();
-  if (cleaned.length > 0) return cleaned;
-  return raw.length > 0 ? raw : translate("未命名章节");
-}
-
-export function chapterRefLabel(chapter: Pick<Chapter, "orderIndex" | "title">, translate: Translate = t): string {
-  const labelTitle = stripChapterNumber(chapter.title, translate);
-  return translate("第 {order} 章 · {title}", { order: chapter.orderIndex + 1, title: labelTitle });
-}
-
-export function splitAiLines(text: string): string[] {
-  const result: string[] = [];
-  for (const line of text.split(/\r?\n/)) {
-    const normalized = line.replace(/^\s*(?:[-*+•·]|\d+[.)、])\s*/, "").trim();
-    if (normalized.length > 0) result.push(normalized);
-  }
-  return result;
-}
-
-export function parseTags(text: string): string[] {
-  const unique = new Set<string>();
-  for (const piece of text.split(/[,，、;；\s]+/)) {
-    const value = piece.trim();
-    if (value.length > 0) unique.add(value);
-  }
-  return Array.from(unique);
-}
-
-export function useErrorToast(error: string | null | undefined, title = "加载失败"): void {
-  const translate = useT();
-  const box = useToast();
-  const shown = useRef<string | null>(null);
-  useEffect(() => {
-    if (!error) {
-      shown.current = null;
-      return;
-    }
-    if (shown.current === error) return;
-    shown.current = error;
-    box.toast({ title: translate(title), description: error, tone: "error" });
-  }, [error, title, box, translate]);
-}
-
-export function unwrapEntity<T>(value: T | { item: T }): T {
-  if (value && typeof value === "object" && "item" in value) {
-    const candidate = (value as { item?: T }).item;
-    if (candidate !== undefined) return candidate;
-  }
-  return value as T;
-}
-
-export const ROLE_BADGE_TONE: Record<string, BadgeTone> = {
-  protagonist: "accent", antagonist: "danger", supporting: "jade",
-  mentor: "gold", ensemble: "default", other: "default",
-};
-
-export const CATEGORY_BADGE_TONE: Record<string, BadgeTone> = {
-  power: "accent", faction: "gold", item: "default",
-  rule: "accent", history: "gold", custom: "default",
-};
-
-/* ------------------------------- 版式组件 ------------------------------- */
-
-export function PageHeader(props: {
-  title: ReactNode;
-  badge?: ReactNode;
-  description?: ReactNode;
-  actions?: ReactNode;
-  className?: string;
-}) {
-  const { title, badge, description, actions, className } = props;
-  return (
-    <header className={cn("gap-x-6 gap-y-3 flex flex-wrap items-end justify-between", className)}>
-      <div className="min-w-0">
-        <div className="flex-wrap items-center gap-2 flex">
-          <h1 className="text-[22px] font-semibold leading-tight text-ink font-serif">{title}</h1>
-          {badge}
-        </div>
-        {description ? <p className="max-w-3xl text-[13px] leading-relaxed text-ink-3 mt-1">{description}</p> : null}
-      </div>
-      {actions ? <div className="flex-wrap items-end gap-2 flex">{actions}</div> : null}
-    </header>
-  );
-}
-
-export function PanelCard(props: {
-  title: ReactNode;
-  icon?: ReactNode;
-  description?: ReactNode;
-  actions?: ReactNode;
-  children: ReactNode;
-  footer?: ReactNode;
-  className?: string;
-  bodyClassName?: string;
-}) {
-  const { title, icon, description, actions, children, footer, className, bodyClassName } = props;
-  return (
-    <Card padded={false} className={cn("flex min-w-0 flex-col overflow-visible yf-document-section", className)}>
-      <div className="flex items-start justify-between gap-2 border-b border-line px-4 py-3 yf-document-section-heading">
-        <div className="min-w-0">
-          <h2 className="items-center gap-1.5 text-[14px] font-semibold text-ink flex">
-            {icon ? <span className="text-ink-3">{icon}</span> : null}
-            <span className="truncate">{title}</span>
-          </h2>
-          {description ? <p className="text-[11.5px] leading-relaxed text-ink-3 mt-0.5">{description}</p> : null}
-        </div>
-        {actions ? <div className="shrink-0 items-center gap-1 flex">{actions}</div> : null}
-      </div>
-      <div className={cn("px-4 py-3.5 min-w-0 flex-1", bodyClassName)}>{children}</div>
-      {footer ? <div className="border-line px-4 py-2.5 border-t">{footer}</div> : null}
-    </Card>
-  );
-}
-
-export function StatCard(props: {
-  label: ReactNode;
-  value: ReactNode;
-  hint?: ReactNode;
-  accent?: "accent" | "jade" | "gold";
-  loading?: boolean;
-}) {
-  const { label, value, hint, accent, loading } = props;
-  const colorClass = accent === "accent" ? "text-accent"
-    : accent === "jade" ? "text-jade"
-      : accent === "gold" ? "text-gold" : "text-ink";
-  return (
-    <Card padded={false} className="px-3.5 py-2.5 min-w-0">
-      <p className="text-[11px] text-ink-3 truncate">{label}</p>
-      {loading
-        ? <Skeleton className="h-6 w-12 mt-1" />
-        : <p className={cn("font-serif text-[20px] font-semibold leading-tight truncate mt-0.5 tabular-nums", colorClass)}>{value}</p>}
-      {hint ? <p className="truncate text-[11px] text-ink-3 mt-0.5">{hint}</p> : null}
-    </Card>
-  );
-}
-
-export function PanelSkeleton(props: { rows?: number; className?: string }) {
-  const { rows = 3, className } = props;
-  const widths = ["w-full", "w-4/5", "w-3/5"];
-  return <Card className={cn("space-y-2.5", className)}>{Array.from({ length: rows }, (_, index) => <Skeleton key={index} className={cn("h-4", widths[index % widths.length])} />)}</Card>;
-}
-
-export function InlineError({ message, onRetry }: { message: string; onRetry?: () => void }) {
-  const translate = useT();
-  return (
-    <div className="items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] leading-relaxed text-danger flex">
-      <TriangleAlert className="size-4 shrink-0 mt-0.5" />
-      <span className="flex-1 min-w-0">{message}</span>
-      {onRetry ? <Button variant="ghost" size="sm" className="px-2 text-danger h-6" onClick={onRetry}>{translate("重试")}</Button> : null}
-    </div>
-  );
-}
-
-/* ------------------------------- 字段与列表 ------------------------------- */
-
-export interface AiTextFieldProps {
-  label: ReactNode; value: string; onChange: (value: string) => void;
-  feature: AiFeature; novelId: ID; chapterId?: ID | null;
-  field: string; rows?: number; placeholder?: string;
-  hint?: ReactNode; ai?: boolean; className?: string;
-}
-
-export function AiTextField(props: AiTextFieldProps) {
-  const { label, value, onChange, feature, novelId, chapterId, field, rows = 3, placeholder, hint, ai = true, className } = props;
-  const translate = useT();
-  const fieldId = useId();
-  const heading = typeof label === "string" ? translate(label) : label;
-  const prompt = typeof placeholder === "string" ? translate(placeholder) : placeholder;
-  const helper = typeof hint === "string" ? translate(hint) : hint;
-  return (
-    <div className={cn("min-w-0", className)}>
-      <div className="flex items-center justify-between gap-2 mb-1.5">
-        <label htmlFor={fieldId} className="font-medium text-ink-2 text-[13px]">{heading}</label>
-        {ai ? (
-          <AiAssistButton
-            feature={feature} novelId={novelId} chapterId={chapterId} field={field}
-            value={value} onAdopt={(text) => onChange(text)}
-          />
-        ) : null}
-      </div>
-      <Textarea id={fieldId} value={value} onChange={(event) => onChange(event.target.value)} rows={rows} placeholder={prompt} className="min-h-0" />
-      {hint ? <p className="text-[11.5px] leading-relaxed text-ink-3 mt-1">{helper}</p> : null}
-    </div>
-  );
-}
-
-export function TagsInput(props: {
-  label?: ReactNode;
-  value: string[];
-  onChange: (value: string[]) => void;
-  placeholder?: string;
-  hint?: ReactNode;
-}) {
-  const { label, value, onChange, placeholder = "用逗号或顿号分隔", hint } = props;
-  const translate = useT();
-  const locale = useLocale();
-  const joiner = locale === "en" ? ", " : "、";
-  const serialized = value.join(joiner);
-  const [text, setText] = useState(serialized);
-  const knownSerialized = useRef(serialized);
-
-  useEffect(() => {
-    if (serialized === knownSerialized.current) return;
-    knownSerialized.current = serialized;
-    setText(serialized);
-  }, [serialized]);
-
-  const heading = typeof label === "string" ? translate(label) : label;
-  const helper = typeof hint === "string" ? translate(hint) : hint;
-
-  return (
-    <Input
-      label={heading} hint={helper} value={text} placeholder={translate(placeholder)}
-      onChange={(event) => {
-        const next = event.target.value;
-        setText(next);
-        knownSerialized.current = next;
-        onChange(parseTags(next));
-      }}
-    />
-  );
-}
 
 export interface StringListEditorProps {
   items: string[]; onChange: (items: string[]) => void;
@@ -271,53 +14,240 @@ export interface StringListEditorProps {
   ai?: { feature: AiFeature; novelId: ID; chapterId?: ID | null; field: string };
 }
 
-export function StringListEditor(props: StringListEditorProps) {
-  const { items, onChange, placeholder, addLabel, emptyHint, ai } = props;
+function volumeRanks(volumes: VolumeKey[]): Map<string, number> {
+  const map = new Map<string, number>();
+  volumes.forEach((item) => map.set(item.id, item.orderIndex));
+  return map;
+}
+
+export const PageHeader = (props: { title: ReactNode; badge?: ReactNode; description?: ReactNode; actions?: ReactNode; className?: string }) => (
+  <header className={cn("gap-x-6 justify-between items-end flex-wrap flex gap-y-3", props.className)}>
+    <div className="min-w-0">
+      <div className="items-center flex-wrap flex gap-2">
+        <h1 className="font-semibold text-[22px] font-serif text-ink">{props.title}</h1>
+        {props.badge}
+      </div>
+      {props.description ? <p className="text-[13px] max-w-3xl mt-1 text-ink-3">{props.description}</p> : null}
+    </div>
+    {props.actions ? <div className="items-end flex-wrap flex gap-2">{props.actions}</div> : null}
+  </header>
+);
+
+export interface AiTextFieldProps {
+  className?: string;
+  ai?: boolean;
+  hint?: ReactNode;
+  placeholder?: string;
+  rows?: number;
+  field: string;
+  chapterId?: ID | null;
+  novelId: ID;
+  feature: AiFeature;
+  onChange: (value: string) => void;
+  value: string;
+  label: ReactNode;
+}
+
+const ROW_FLEX = "flex flex-wrap items-center gap-2";
+const MUTED = "text-[11.5px] leading-relaxed text-ink-3";
+
+export const StatCard = (props: { label: ReactNode; value: ReactNode; hint?: ReactNode; accent?: "accent" | "jade" | "gold"; loading?: boolean }) => (
+  <Card padded={false} className="px-3.5 rounded-2xl min-w-0 py-2.5">
+    <p className="text-[11px] truncate text-ink-3">{props.label}</p>
+    {props.loading
+      ? <Skeleton className="h-6 mt-1 w-12" />
+      : <p className={cn("font-semibold text-[20px] font-serif truncate mt-0.5 tabular-nums", props.accent ? STAT_TONES[props.accent] : "text-ink")}>{props.value}</p>}
+    {props.hint ? <p className="text-[11px] truncate mt-0.5 text-ink-3">{props.hint}</p> : null}
+  </Card>
+);
+
+export const SaveBar = (props: { dirty: boolean; saving: boolean; onSave: () => void; hint?: ReactNode; children?: ReactNode }) => {
+  const translate = useT();
+  return (
+    <div className="justify-between items-center flex-wrap flex gap-2">
+      <div className="text-[11.5px] gap-2 items-center min-w-0 flex text-ink-3">
+        {props.dirty ? <Badge tone="gold">{translate("未保存")}</Badge> : <Badge tone="default">{translate("已保存")}</Badge>}
+        {props.hint ? <span className="truncate">{props.hint}</span> : null}
+        {props.children}
+      </div>
+      <Button variant="primary" size="sm" disabled={!props.dirty} loading={props.saving} icon={<Check className="size-3.5" />} onClick={props.onSave}>{translate("保存")}</Button>
+    </div>
+  );
+};
+
+
+export const TagsInput = (props: { label?: ReactNode; value: string[]; onChange: (value: string[]) => void; placeholder?: string; hint?: ReactNode }) => {
+  const translate = useT();
+  const separator = useLocale() === "en" ? ", " : "、";
+  const joined = props.value.join(separator);
+  const [text, setText] = useState(joined);
+  const synced = useRef(joined);
+  useEffect(() => { if (joined !== synced.current) { synced.current = joined; setText(joined); } }, [joined]);
+  const { label, hint, placeholder = "用逗号或顿号分隔" } = props;
+  return (
+    <Input
+      label={typeof label === "string" ? translate(label) : label}
+      hint={typeof hint === "string" ? translate(hint) : hint}
+      value={text}
+      placeholder={translate(placeholder)}
+      onChange={(event) => {
+        const next = event.target.value;
+        setText(next); synced.current = next; props.onChange(parseTags(next));
+      }}
+    />
+  );
+};
+
+const ROLE_TONES: Array<[string, BadgeTone]> = [["protagonist", "accent"], ["antagonist", "danger"], ["supporting", "jade"], ["mentor", "gold"], ["ensemble", "default"], ["other", "default"]];
+const CATEGORY_TONES: Array<[string, BadgeTone]> = [["power", "accent"], ["faction", "gold"], ["item", "default"], ["rule", "accent"], ["history", "gold"], ["custom", "default"]];
+export const ROLE_BADGE_TONE: Record<string, BadgeTone> = Object.fromEntries(ROLE_TONES);
+export const CATEGORY_BADGE_TONE: Record<string, BadgeTone> = Object.fromEntries(CATEGORY_TONES);
+
+const BULLET = /^\s*(?:[-*+•·]|\d+[.)、])\s*/;
+
+export function unwrapEntity<T>(input: T | { item: T }): T {
+  const boxed = input as { item?: T } | null;
+  if (boxed === null || typeof input !== "object" || !("item" in (input as object))) return input as T;
+  return boxed.item === undefined ? (input as T) : boxed.item;
+}
+
+export const InlineError = ({ message, onRetry }: { message: string; onRetry?: () => void }) => {
+  const translate = useT();
+  return (
+    <div className="text-[12.5px] py-2 px-3.5 bg-danger/10 border-danger/30 border rounded-xl gap-2 items-start flex text-danger">
+      <TriangleAlert className="size-4 mt-0.5 shrink-0" />
+      <span className="flex-1 min-w-0">{message}</span>
+      {onRetry ? <Button variant="ghost" size="sm" className="px-2 h-6 text-danger" onClick={onRetry}>{translate("重试")}</Button> : null}
+    </div>
+  );
+};
+
+export const splitAiLines = (input: string): string[] =>
+  input.split(/\r?\n/).map((line) => line.replace(BULLET, "").trim()).filter((line) => line.length > 0);
+
+interface VolumeOrder { id: string; orderIndex: number }
+type OrderedChapter = { volumeId: string | null; orderIndex: number };
+type VolumeKey = Pick<Volume, "id" | "orderIndex">;
+
+export const useErrorToast = (error: string | null | undefined, title = "加载失败"): void => {
+  const translate = useT();
+  const toast = useToast().toast;
+  const shown = useRef<string | null>(null);
+  useEffect(() => {
+    if (!error) { shown.current = null; return; }
+    if (shown.current === error) return;
+    shown.current = error;
+    toast({ tone: "error", title: translate(title), description: error });
+  }, [error, title, toast, translate]);
+};
+
+const STAT_TONES: Record<"accent" | "jade" | "gold", string> = { accent: "text-accent", jade: "text-jade", gold: "text-gold" };
+
+const TITLE_PREFIX = new RegExp("^第[\\s0-9〇零一二三四五六七八九十百千两]+[章回节]" + "[\\s·、,，.。:：\\-—]*");
+
+export const PanelCard = (props: {
+  title: ReactNode; icon?: ReactNode; description?: ReactNode; actions?: ReactNode;
+  children: ReactNode; footer?: ReactNode; className?: string; bodyClassName?: string;
+}) => (
+  <Card padded={false} className={cn("overflow-visible flex-col min-w-0 flex yf-document-section rounded-2xl", props.className)}>
+    <header className="px-4 border-line border-b gap-2 justify-between items-start flex yf-document-section-heading py-3">
+      <div className="min-w-0">
+        <h2 className="font-semibold text-[14px] gap-1.5 items-center flex text-ink">
+          {props.icon ? <span className="text-ink-3">{props.icon}</span> : null}
+          <span className="truncate">{props.title}</span>
+        </h2>
+        {props.description ? <p className={cn("mt-0.5", MUTED)}>{props.description}</p> : null}
+      </div>
+      {props.actions ? <div className="items-center shrink-0 flex gap-1">{props.actions}</div> : null}
+    </header>
+    <div className={cn("px-4 flex-1 min-w-0 py-3.5", props.bodyClassName)}>{props.children}</div>
+    {props.footer ? <footer className="px-4 border-line border-t py-2.5">{props.footer}</footer> : null}
+  </Card>
+);
+
+export const AiTextField = (props: AiTextFieldProps) => {
+  const translate = useT();
+  const controlId = useId();
+  const { label, placeholder, hint, ai = true, rows = 3 } = props;
+  return (
+    <div className={cn("min-w-0", props.className)}>
+      <div className="justify-between items-center flex mb-1.5 gap-2">
+        <label htmlFor={controlId} className="font-medium text-[13px] text-ink-2">{typeof label === "string" ? translate(label) : label}</label>
+        {ai ? (
+          <AiAssistButton feature={props.feature} novelId={props.novelId} chapterId={props.chapterId} field={props.field} value={props.value} onAdopt={(text) => props.onChange(text)} />
+        ) : null}
+      </div>
+      <Textarea id={controlId} rows={rows} value={props.value} placeholder={typeof placeholder === "string" ? translate(placeholder) : placeholder} className="min-h-0" onChange={(event) => props.onChange(event.target.value)} />
+      {hint ? <p className={cn("mt-1", MUTED)}>{typeof hint === "string" ? translate(hint) : hint}</p> : null}
+    </div>
+  );
+};
+
+function StringListRow({ index, total, value, placeholder, translate, onChange, onMove, onRemove }: {
+  index: number;
+  total: number;
+  value: string;
+  placeholder?: string;
+  translate: Translate;
+  onChange: (value: string) => void;
+  onMove: (offset: number) => void;
+  onRemove: () => void;
+}) {
+  return (
+    <div className="items-start flex gap-1">
+      <span className="text-[11px] text-center pt-2 shrink-0 w-4 text-ink-3">{index + 1}</span>
+      <Textarea rows={1} value={value} placeholder={placeholder} className="text-[13px] min-h-8" onChange={(event) => onChange(event.target.value)} />
+      <IconButton label={translate("上移")} size="sm" disabled={index === 0} onClick={() => onMove(-1)}><ArrowUp className="size-3.5" /></IconButton>
+      <IconButton label={translate("下移")} size="sm" disabled={index === total - 1} onClick={() => onMove(1)}><ArrowDown className="size-3.5" /></IconButton>
+      <IconButton label={translate("删除")} size="sm" onClick={onRemove}><Trash2 className="size-3.5" /></IconButton>
+    </div>
+  );
+}
+
+export const StringListEditor = (props: StringListEditorProps) => {
   const translate = useT();
   const [aiOpen, setAiOpen] = useState(false);
-
-  const editAt = (index: number, value: string) => {
+  const { items, onChange } = props;
+  const move = (index: number, offset: number) => {
+    const target = index + offset;
+    if (target < 0 || target >= items.length) return;
     const next = items.slice();
-    next[index] = value;
+    next[index] = items[target]; next[target] = items[index];
     onChange(next);
   };
-  const dropAt = (index: number) => onChange(items.filter((_, cursor) => cursor !== index));
-  const swapAt = (index: number, step: -1 | 1) => {
-    const targetIndex = index + step;
-    if (targetIndex < 0 || targetIndex >= items.length) return;
-    const next = items.slice();
-    [next[index], next[targetIndex]] = [next[targetIndex], next[index]];
-    onChange(next);
-  };
-
+  const emptyHint = props.emptyHint ?? translate("还没有内容，先添加一条。");
+  const addRow = () => onChange([...items, ""]);
   return (
     <div className="space-y-2">
-      {items.length === 0
-        ? <p className="border border-dashed border-line px-3 py-2.5 text-[12px] leading-relaxed text-ink-3 rounded-md">{emptyHint ?? translate("还没有内容，先添加一条。")}</p>
-        : (
-          <div className="space-y-1.5">
-            {items.map((item, index) => (
-              <div key={index} className="items-start gap-1 flex">
-                <span className="shrink-0 pt-2 text-center text-[11px] tabular-nums text-ink-3 w-4">{index + 1}</span>
-                <Textarea value={item} onChange={(event) => editAt(index, event.target.value)} placeholder={placeholder} rows={1} className="text-[13px] min-h-8" />
-                <IconButton label={translate("上移")} size="sm" disabled={index === 0} onClick={() => swapAt(index, -1)}><ArrowUp className="size-3.5" /></IconButton>
-                <IconButton label={translate("下移")} size="sm" disabled={index === items.length - 1} onClick={() => swapAt(index, 1)}><ArrowDown className="size-3.5" /></IconButton>
-                <IconButton label={translate("删除")} size="sm" onClick={() => dropAt(index)}><Trash2 className="size-3.5" /></IconButton>
-              </div>
-            ))}
-          </div>
-        )}
-
-      <div className="flex-wrap items-center gap-1.5 flex">
-        <Button variant="subtle" size="sm" icon={<Plus className="size-3.5" />} onClick={() => onChange([...items, ""])}>{addLabel ?? translate("添加一条")}</Button>
-        {ai ? (
+      {items.length === 0 ? (
+        <p className="text-[12px] py-2.5 px-3 border-line border-dashed border rounded-xl text-ink-3">{emptyHint}</p>
+      ) : (
+        <div className="space-y-1.5">
+          {items.map((item, index) => (
+            <StringListRow
+              key={index}
+              index={index}
+              total={items.length}
+              value={item}
+              placeholder={props.placeholder}
+              translate={translate}
+              onChange={(value) => onChange(items.map((row, at) => (at === index ? value : row)))}
+              onMove={(offset) => move(index, offset)}
+              onRemove={() => onChange(items.filter((_, at) => at !== index))}
+            />
+          ))}
+        </div>
+      )}
+      <div className={ROW_FLEX}>
+        <Button onClick={addRow} variant="subtle" size="sm" icon={<Plus className="size-3.5" />}>{props.addLabel ?? translate("添加一条")}</Button>
+        {props.ai ? (
           <>
-            <Button variant="ghost" size="sm" className="hover:bg-accent-soft text-accent" icon={<Sparkles className="size-3.5" />} onClick={() => setAiOpen(true)}>{translate("AI 补充")}</Button>
+            <Button variant="ghost" size="sm" className="text-accent" icon={<Sparkles className="size-3.5" />} onClick={() => setAiOpen(true)}>{translate("AI 补充")}</Button>
             <AiAssistSheet
-              open={aiOpen} onClose={() => setAiOpen(false)}
-              title={translate("AI 补充 · {field}", { field: ai.field })} feature={ai.feature} novelId={ai.novelId} chapterId={ai.chapterId}
-              instruction={`请为「${ai.field}」补充若干条内容，每行一条，用短句，不要编号，也不要解释。`}
-              targets={[{ value: "append", label: ai.field }]}
+              open={aiOpen} onClose={() => setAiOpen(false)} title={translate("AI 补充 · {field}", { field: props.ai.field })}
+              feature={props.ai.feature} novelId={props.ai.novelId} chapterId={props.ai.chapterId}
+              instruction={"请为「" + props.ai.field + "」补充若干条内容，每行一条，" + "用短句，不要编号，也不要解释。"}
+              targets={[{ value: "append", label: props.ai.field }]}
               onAdopt={(text) => onChange([...items, ...splitAiLines(text)])}
               adoptHint={translate("已追加到列表，记得点击保存。")}
             />
@@ -326,30 +256,42 @@ export function StringListEditor(props: StringListEditorProps) {
       </div>
     </div>
   );
-}
+};
 
-export function SaveBar(props: {
-  dirty: boolean;
-  saving: boolean;
-  onSave: () => void;
-  hint?: ReactNode;
-  children?: ReactNode;
-}) {
-  const { dirty, saving, onSave, hint, children } = props;
-  const translate = useT();
-  return (
-    <div className="flex-wrap items-center justify-between gap-2 flex">
-      <div className="min-w-0 items-center gap-2 text-[11.5px] text-ink-3 flex">
-        {dirty ? <Badge tone="gold">{translate("未保存")}</Badge> : <Badge tone="default">{translate("已保存")}</Badge>}
-        {hint ? <span className="truncate">{hint}</span> : null}
-        {children}
-      </div>
-      <Button
-        variant="primary" size="sm" disabled={!dirty} loading={saving} icon={<Check className="size-3.5" />} onClick={onSave}
-        className="focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
-      >
-        {translate("保存")}
-      </Button>
-    </div>
-  );
-}
+export const sortChaptersByVolume = <T extends OrderedChapter>(rows: T[], volumes: VolumeKey[]): T[] => {
+  const ranks = volumeRanks(volumes);
+  const rankOf = (row: T) => {
+    if (!row.volumeId) return -1;
+    const found = ranks.get(row.volumeId);
+    return found === undefined ? Number.MAX_SAFE_INTEGER : found;
+  };
+  return rows
+    .map((row, order) => ({ row, order, rank: rankOf(row) }))
+    .sort((a, b) => a.rank - b.rank || a.row.orderIndex - b.row.orderIndex || a.order - b.order)
+    .map((item) => item.row);
+};
+
+export const parseTags = (input: string): string[] => {
+  const seen = new Set<string>();
+  input.split(/[,，、;；\s]+/).forEach((piece) => { const clean = piece.trim(); if (clean) seen.add(clean); });
+  return Array.from(seen);
+};
+
+export const reindexChaptersByVolume = <T extends OrderedChapter>(rows: T[], volumes: VolumeOrder[]): T[] =>
+  sortChaptersByVolume(rows, volumes).map((row, index) => ({ ...row, orderIndex: index }));
+
+export const stripChapterNumber = (raw: string, translate: Translate = t): string => {
+  const source = raw || "";
+  const cleaned = source.replace(TITLE_PREFIX, "").trim();
+  if (cleaned) return cleaned;
+  return source || translate("未命名章节");
+};
+
+export const PanelSkeleton = ({ rows = 3, className }: { rows?: number; className?: string }) => (
+  <Card className={cn("rounded-2xl space-y-2.5", className)}>
+    {Array.from({ length: rows }, (_, index) => <Skeleton key={index} className={cn("h-4", index % 3 === 0 ? "w-full" : index % 3 === 1 ? "w-4/5" : "w-3/5")} />)}
+  </Card>
+);
+
+export const chapterRefLabel = (chapter: Pick<Chapter, "orderIndex" | "title">, translate: Translate = t): string =>
+  translate("第 {order} 章 · {title}", { title: stripChapterNumber(chapter.title, translate), order: chapter.orderIndex + 1 });

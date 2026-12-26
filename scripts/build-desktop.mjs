@@ -9,6 +9,7 @@ import { copyFile, mkdir } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { assertOfflineArtifacts } from "./offline-resources.mjs"
+import { emitThirdPartyNotices } from "./third-party-notices.mjs"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const outDir = path.join(root, "dist", "desktop")
@@ -29,7 +30,7 @@ await copyFile(path.join(brandDir, "icon-256.png"), path.join(resourcesDir, "ico
 await copyFile(path.join(brandDir, "icon.ico"), path.join(resourcesDir, "icon.ico"))
 await copyFile(path.join(brandDir, "tray.png"), path.join(resourcesDir, "tray.png"))
 
-await build({
+const mainBuild = await build({
   entryPoints: [path.join(root, "desktop", "main.ts")],
   outfile: path.join(outDir, "main.cjs"),
   bundle: true,
@@ -59,13 +60,14 @@ await build({
     },
   }],
   legalComments: "none",
+  metafile: true,
   logLevel: "info",
   // The desktop shell always passes staticDir; no CLI auto-run lives in server.ts.
   define: { "import.meta.url": '""' },
   banner: { js: "// yanfield desktop shell. Built by scripts/build-desktop.mjs." },
 })
 
-await build({
+const preloadBuild = await build({
   entryPoints: [path.join(root, "desktop", "preload.ts")],
   outfile: path.join(outDir, "preload.cjs"),
   bundle: true,
@@ -74,8 +76,17 @@ await build({
   target: "node22",
   external: ["electron"],
   legalComments: "none",
+  metafile: true,
   logLevel: "info",
 })
 
+await emitThirdPartyNotices({
+  target: "desktop",
+  outDir,
+  metafiles: [mainBuild.metafile, preloadBuild.metafile],
+  cwd: process.cwd(),
+  manifestPaths: [path.join(root, "dist", "standalone", "bundle-manifest.json")],
+  packageRoots: [root],
+})
 await assertOfflineArtifacts(outDir, root)
 console.log("[yanfield] built dist/desktop (main.cjs + preload.cjs + resources; offline resource gate ok)")

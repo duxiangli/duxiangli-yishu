@@ -2,6 +2,8 @@
 
 import * as React from "react";
 import { apiGet } from "@/lib/client/api";
+import { AGENT_REVIEW_READY, AGENT_UPDATED, isAgentCommitting } from "@/lib/ai/agent/client";
+import type { AgentRun } from "@/lib/ai/agent/types";
 import {
   autoReviewChange,
   chapterReviewSections,
@@ -10,16 +12,22 @@ import {
   type AgentReviewFocus,
   type AgentReviewState,
 } from "@/lib/editor/agent-review";
-import { AGENT_REVIEW_READY, AGENT_UPDATED, isAgentCommitting } from "@/lib/ai/agent/client";
-import type { AgentRun } from "@/lib/ai/agent/types";
 import type { TreeActions } from "@/lib/editor/types";
 import type { NarrowDrawerAction } from "@/lib/ui/panel-layout";
 import type { Chapter } from "@/lib/types";
 import { stashPendingCodexCard } from "./CodexPanel";
 import type { EditorLeftTab } from "./LeftPanel";
 
-// The host can remount the editor when switching DSH sessions.
+// 宿主在切换会话时可能重新挂载编辑器，去重记录需跨挂载保留。
 const seenReviewKeys = new Set<string>();
+
+type CardNavKind = "character" | "world" | "location" | "foreshadow";
+const CARD_NAV_KINDS = new Set<string>(["character", "world", "location", "foreshadow"]);
+function isCardNavKind(value: string): value is CardNavKind {
+  return CARD_NAV_KINDS.has(value);
+}
+const CHAPTER_NAV_KINDS = new Set(["chapter", "blueprint"]);
+const OUTLINE_NAV_KINDS = new Set(["outline", "volume-outline", "blueprint"]);
 
 interface UseAgentReviewOptions {
   novelId: string;
@@ -33,6 +41,19 @@ interface UseAgentReviewOptions {
   setLeftOpen: (value: boolean | ((prev: boolean) => boolean)) => void;
   dispatchNarrowDrawer: React.Dispatch<NarrowDrawerAction>;
   syncChapterRoute: (id: string | null) => void;
+}
+
+function useReviewStore() {
+  const ref = React.useRef<AgentReviewState | null>(null);
+  const [state, commit] = React.useReducer(
+    (_previous: AgentReviewState | null, next: AgentReviewState | null) => next,
+    null,
+  );
+  const write = React.useCallback((next: AgentReviewState | null) => {
+    ref.current = next;
+    commit(next);
+  }, []);
+  return { ref, state, write };
 }
 
 /**
@@ -51,129 +72,123 @@ export function useAgentReview({
   dispatchNarrowDrawer,
   syncChapterRoute,
 }: UseAgentReviewOptions) {
-  /** 审阅状态与 ref 同步：事件监听读 ref，避免 state 变化导致监听器反复重挂。 */
-  const reviewRef = React.useRef<AgentReviewState | null>(null);
-  const [review, setReviewState] = React.useState<AgentReviewState | null>(null);
-  const setReview = React.useCallback((next: AgentReviewState | null) => {
-    reviewRef.current = next;
-    setReviewState(next);
-  }, []);
-  /** 自动打开的请求在途标记，避免同一批事件重复拉取。 */
-  const openingReviewRef = React.useRef(false);
+  const reviewStore = useReviewStore();
+  const reviewRef = reviewStore.ref;
+  const review = reviewStore.state;
+  const writeReview = reviewStore.write;
+
+  const closeReview = React.useCallback(() => writeReview(null), [writeReview]);
+
+  const launchInFlightRef = React.useRef(false);
   const novelIdRef = React.useRef(novelId);
   novelIdRef.current = novelId;
 
-  /** 手动「在正文中审阅改动」与自动打开共用同一条打开序列。 */
-  const openReview = React.useCallback(async (run: AgentRun, changeId: string, onlyIfPending: boolean, focus?: AgentReviewFocus) => {
+  const launchReview = React.useCallback(async (run: AgentRun, changeId: string, onlyIfPending: boolean, focus?: AgentReviewFocus) => {
     await flush();
     await actions.refresh();
-    const latest = await apiGet<AgentRun>(`/api/ai/agent/${run.id}?novelId=${encodeURIComponent(novelId)}`);
-    const change = latest.changes.find((c) => c.id === changeId);
-    if (!change || !chapterReviewSections(change).length) return;
+    const fresh = await apiGet<AgentRun>(`/api/ai/agent/${run.id}?novelId=${encodeURIComponent(novelId)}`);
+    const candidate = fresh.changes.find((entry) => entry.id === changeId);
+    const parts = candidate ? chapterReviewSections(candidate) : [];
+    if (!candidate || parts.length === 0) return;
     if (onlyIfPending) {
-      if (change.state !== "pending") return;
-      if (change.targetId) {
-        const latestChapter = await apiGet<Chapter>(`/api/chapters/${encodeURIComponent(change.targetId)}`);
-        if (latestChapter.content !== change.before?.content) return;
-        // 仅在候选自带 updatedAt 时比对版本：早期 v2 候选的 before 只有 title/content，缺失时不得误判为已过期
-        if (change.before?.updatedAt && latestChapter.updatedAt !== change.before.updatedAt) return;
+      if (candidate.state !== "pending") return;
+      if (candidate.targetId) {
+        const storedChapter = await apiGet<Chapter>(`/api/chapters/${encodeURIComponent(candidate.targetId)}`);
+        if (storedChapter.content !== candidate.before?.content) return;
+        // 早期 v2 候选的 before 可能缺少 updatedAt，此时不做版本比对，避免误判为已过期。
+        if (candidate.before?.updatedAt && storedChapter.updatedAt !== candidate.before.updatedAt) return;
       }
       if (reviewRef.current || isAgentCommitting(run.id)) return;
     }
-    const targetChapter = chapterReviewSections(change)[0]?.chapterId;
-    if (targetChapter) {
-      setChapterId(targetChapter);
-      syncChapterRoute(targetChapter);
+    const focusChapter = parts[0]?.chapterId;
+    if (focusChapter) {
+      setChapterId(focusChapter);
+      syncChapterRoute(focusChapter);
     }
-    seenReviewKeys.add(reviewKey(latest.id, changeId));
+    seenReviewKeys.add(reviewKey(fresh.id, changeId));
     dispatchNarrowDrawer({ type: "close" });
-    setReview({ run: latest, changeId, focus });
-  }, [actions, dispatchNarrowDrawer, flush, novelId, setChapterId, setReview, syncChapterRoute]);
+    writeReview({ run: fresh, changeId, focus });
+  }, [actions, dispatchNarrowDrawer, flush, novelId, setChapterId, writeReview, syncChapterRoute]);
 
-  const openReviewRef = React.useRef(openReview);
+  const launchRef = React.useRef(launchReview);
   React.useEffect(() => {
-    openReviewRef.current = openReview;
-  });
-
-  const closeReview = React.useCallback(() => setReview(null), [setReview]);
+    launchRef.current = launchReview;
+  }, [launchReview]);
 
   React.useEffect(() => {
-    const open = (event: Event) => {
-      const value = (event as CustomEvent<{ run: AgentRun; changeId: string; focus?: AgentReviewFocus }>).detail;
-      if (value.run.novelId !== novelId) return;
-      void openReviewRef.current(value.run, value.changeId, false, value.focus).catch(() => {});
+    const onOpenRequest = (event: Event) => {
+      const request = (event as CustomEvent<{ run: AgentRun; changeId: string; focus?: AgentReviewFocus }>).detail;
+      if (request.run.novelId !== novelId) return;
+      void launchRef.current(request.run, request.changeId, false, request.focus).catch(() => undefined);
     };
-    const navigate = (event: Event) => {
-      const value = (event as CustomEvent<{ kind: string; id: string; novelId?: string }>).detail;
-      if (value.novelId && value.novelId !== novelId) return;
-      if (value.kind === "character" || value.kind === "world" || value.kind === "location" || value.kind === "foreshadow") {
-        const pending = { novelId, id: value.id, kind: value.kind } as const;
-        stashPendingCodexCard(pending);
+    const onNavigateRequest = (event: Event) => {
+      const intent = (event as CustomEvent<{ kind: string; id: string; novelId?: string }>).detail;
+      if (intent.novelId && intent.novelId !== novelId) return;
+      if (isCardNavKind(intent.kind)) {
+        const cardTarget = { novelId, id: intent.id, kind: intent.kind } as const;
+        stashPendingCodexCard(cardTarget);
         setTab("codex");
         if (isDesktop) setLeftOpen(true);
         else dispatchNarrowDrawer({ type: "open", side: "left" });
-        window.setTimeout(() => window.dispatchEvent(new CustomEvent("yanfield:open-card", { detail: pending })), 0);
+        window.setTimeout(() => window.dispatchEvent(new CustomEvent("yanfield:open-card", { detail: cardTarget })), 0);
         return;
       }
-      if (value.kind === "chapter" || value.kind === "blueprint") {
-        setReview(null);
-        // A newly applied chapter may not be in the stale directory yet. Refresh before
-        // selecting it, otherwise the missing-chapter fallback sends the author to chapter one.
+      if (CHAPTER_NAV_KINDS.has(intent.kind)) {
+        writeReview(null);
+        // 刚应用的章节可能尚未进入目录缓存；先刷新再选中，避免落到第一章。
         void flush().then(() => actions.refresh()).then(() => {
-          setChapterId(value.id);
-          syncChapterRoute(value.id);
-        }).catch(() => {});
+          setChapterId(intent.id);
+          syncChapterRoute(intent.id);
+        }).catch(() => undefined);
       }
-      if (value.kind === "outline" || value.kind === "volume-outline" || value.kind === "blueprint") {
+      if (OUTLINE_NAV_KINDS.has(intent.kind)) {
         setTab("outline");
         setLeftOpen(true);
       }
     };
-    window.addEventListener("yanfield:agent-review", open);
-    window.addEventListener("yanfield:agent-navigate", navigate);
+    window.addEventListener("yanfield:agent-review", onOpenRequest);
+    window.addEventListener("yanfield:agent-navigate", onNavigateRequest);
     return () => {
-      window.removeEventListener("yanfield:agent-review", open);
-      window.removeEventListener("yanfield:agent-navigate", navigate);
+      window.removeEventListener("yanfield:agent-review", onOpenRequest);
+      window.removeEventListener("yanfield:agent-navigate", onNavigateRequest);
     };
-  }, [novelId, flush, setChapterId, actions, setReview, setTab, setLeftOpen, isDesktop, dispatchNarrowDrawer, syncChapterRoute]);
+  }, [novelId, flush, setChapterId, actions, writeReview, setTab, setLeftOpen, isDesktop, dispatchNarrowDrawer, syncChapterRoute]);
 
-  // 助手一改完正文（任务进入 ready 且有待确认正文候选），直接把内联 diff 打开在写作区，
-  // 不再要求作者先点卡片里的「在正文中审阅改动」。已关闭/已打开过的改动不会重复弹出。
+  // 任务 ready 且存在待确认正文候选时自动打开内联 diff；已关闭或已打开过的候选不重复弹出。
   React.useEffect(() => {
-    const updated = (event: Event) => {
-      const nextRun = (event as CustomEvent<AgentRun>).detail;
-      // Applying from either the card or inline review must leave the author in the editable chapter.
-      const next = updateAgentReview(reviewRef.current, nextRun);
-      if (next !== reviewRef.current) setReview(next);
+    const onAgentUpdated = (event: Event) => {
+      const incoming = (event as CustomEvent<AgentRun>).detail;
+      const merged = updateAgentReview(reviewRef.current, incoming);
+      if (merged === reviewRef.current) return;
+      writeReview(merged);
     };
-    const ready = (event: Event) => {
-      const nextRun = (event as CustomEvent<AgentRun>).detail;
-      if (nextRun.status !== "ready" || nextRun.novelId !== novelIdRef.current) return;
-      // 不抢占已经打开的内联审阅，也不在别的作品里弹窗。
-      if (reviewRef.current || openingReviewRef.current) return;
-      const change = autoReviewChange(nextRun, seenReviewKeys, currentChapterRef.current);
-      if (!change) return;
-      openingReviewRef.current = true;
-      void openReviewRef.current(nextRun, change.id, true)
-        .catch(() => {})
+    const onAgentReady = (event: Event) => {
+      const incoming = (event as CustomEvent<AgentRun>).detail;
+      if (incoming.status !== "ready" || incoming.novelId !== novelIdRef.current) return;
+      if (reviewRef.current || launchInFlightRef.current) return;
+      const proposal = autoReviewChange(incoming, seenReviewKeys, currentChapterRef.current);
+      if (!proposal) return;
+      launchInFlightRef.current = true;
+      void launchRef.current(incoming, proposal.id, true)
+        .catch(() => undefined)
         .finally(() => {
-          openingReviewRef.current = false;
+          launchInFlightRef.current = false;
         });
     };
-    window.addEventListener(AGENT_UPDATED, updated);
-    window.addEventListener(AGENT_REVIEW_READY, ready);
+    window.addEventListener(AGENT_UPDATED, onAgentUpdated);
+    window.addEventListener(AGENT_REVIEW_READY, onAgentReady);
     return () => {
-      window.removeEventListener(AGENT_UPDATED, updated);
-      window.removeEventListener(AGENT_REVIEW_READY, ready);
+      window.removeEventListener(AGENT_UPDATED, onAgentUpdated);
+      window.removeEventListener(AGENT_REVIEW_READY, onAgentReady);
     };
-  }, [currentChapterRef, setReview]);
+  }, [currentChapterRef, writeReview]);
 
-  // 审阅绑定章节：切到别的章节就收起，避免旧稿 diff 盖住当前正文。
   React.useEffect(() => {
     if (!review) return;
-    const change = review.run.changes.find((item) => item.id === review.changeId);
-    const target = change && chapterReviewSections(change)[0]?.chapterId;
-    if (target && target !== chapterId) closeReview();
+    const activeChange = review.run.changes.find(({ id }) => id === review.changeId);
+    if (!activeChange) return;
+    const boundChapter = chapterReviewSections(activeChange)[0]?.chapterId;
+    if (boundChapter && boundChapter !== chapterId) closeReview();
   }, [chapterId, review, closeReview]);
 
   return { review, closeReview };

@@ -24,6 +24,21 @@ interface UseEditorShortcutsOptions {
   exitImmersive: () => void;
 }
 
+const PANEL_TABS: readonly EditorLeftTab[] = ["toc", "outline", "codex", "archives", "relations", "memes"];
+
+const TAB_SHORTCUTS: ReadonlyArray<readonly [string, EditorLeftTab]> = [
+  ["mod+shift+1", "toc"],
+  ["mod+shift+2", "outline"],
+  ["mod+shift+3", "codex"],
+  ["mod+shift+4", "archives"],
+  ["mod+shift+5", "relations"],
+  ["mod+shift+6", "memes"],
+];
+
+function isEditorLeftTab(value: unknown): value is EditorLeftTab {
+  return typeof value === "string" && (PANEL_TABS as readonly string[]).includes(value);
+}
+
 /**
  * 写作台快捷键绑定、保存快捷拦截、左侧页签展开及外部面板事件监听。
  */
@@ -44,12 +59,14 @@ export function useEditorShortcuts({
   toggleImmersive,
   exitImmersive,
 }: UseEditorShortcutsOptions) {
-  /** 打开左栏某个页签（桌面展开内联栏 / 窄屏打开抽屉） */
   const openLeftTab = React.useCallback(
     (next: EditorLeftTab) => {
       setTab(next);
-      if (isDesktop) setLeftOpen(true);
-      else dispatchNarrowDrawer({ type: "open", side: "left" });
+      if (isDesktop) {
+        setLeftOpen(true);
+        return;
+      }
+      dispatchNarrowDrawer({ type: "open", side: "left" });
     },
     [isDesktop, setTab, setLeftOpen, dispatchNarrowDrawer],
   );
@@ -59,104 +76,65 @@ export function useEditorShortcuts({
   }, [isDesktop, dispatchNarrowDrawer]);
 
   React.useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!isSaveShortcut(event)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      saveChapter();
+    const interceptSave = (evt: KeyboardEvent) => {
+      if (isSaveShortcut(evt)) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        saveChapter();
+      }
     };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keydown", interceptSave, true);
+    return () => window.removeEventListener("keydown", interceptSave, true);
   }, [saveChapter]);
 
-  useHotkeys(
-    {
-      // 聚焦 AI 输入框（Ctrl/Cmd+J 被浏览器占用为下载页，改用 Alt+J）
-      "alt+j": (event) => {
+  const hotkeyMap = React.useMemo(() => {
+    const map: Record<string, (event: KeyboardEvent) => void> = {};
+    const dismiss = () => {
+      if (narrowDrawer !== "none") {
+        dispatchNarrowDrawer({ type: "escape" });
+      } else if (immersive) {
+        exitImmersive();
+      }
+    };
+    const plainActions: ReadonlyArray<readonly [string, () => void]> = [
+      ["alt+j", requestAiFocus],
+      ["alt+1", toggleLeft],
+      ["alt+2", toggleRight],
+      ["alt+3", toggleImmersive],
+    ];
+    for (const [combo, run] of plainActions) {
+      map[combo] = (event) => {
         event.preventDefault();
-        requestAiFocus();
-      },
-      // 左栏 / 右栏 / 沉浸
-      "alt+1": (event) => {
+        run();
+      };
+    }
+    for (const [combo, tab] of TAB_SHORTCUTS) {
+      map[combo] = (event) => {
+        if (tab === "memes" && !memeEnabled) return;
         event.preventDefault();
-        toggleLeft();
-      },
-      "alt+2": (event) => {
-        event.preventDefault();
-        toggleRight();
-      },
-      "alt+3": (event) => {
-        event.preventDefault();
-        toggleImmersive();
-      },
-      // 直达左栏页签（浏览器保留 Ctrl/Cmd+1..9，改用 mod+shift+数字）
-      "mod+shift+1": (event) => {
-        event.preventDefault();
-        openLeftTab("toc");
-      },
-      "mod+shift+2": (event) => {
-        event.preventDefault();
-        openLeftTab("outline");
-      },
-      "mod+shift+3": (event) => {
-        event.preventDefault();
-        openLeftTab("codex");
-      },
-      "mod+shift+4": (event) => {
-        event.preventDefault();
-        openLeftTab("archives");
-      },
-      "mod+shift+5": (event) => {
-        event.preventDefault();
-        openLeftTab("relations");
-      },
-      "mod+shift+6": (event) => {
-        if (!memeEnabled) return;
-        event.preventDefault();
-        openLeftTab("memes");
-      },
-      // 命令面板
-      "mod+k": (event) => {
-        event.preventDefault();
-        setPaletteOpen((prev) => !prev);
-      },
-      // Esc 退出沉浸 / 关闭抽屉（useHotkeys 的 key 是 event.key.toLowerCase()）
-      esc: () => {
-        if (narrowDrawer !== "none") dispatchNarrowDrawer({ type: "escape" });
-        else if (immersive) exitImmersive();
-      },
-      escape: () => {
-        if (narrowDrawer !== "none") dispatchNarrowDrawer({ type: "escape" });
-        else if (immersive) exitImmersive();
-      },
-    },
-    [
-      flush,
-      requestAiFocus,
-      toggleLeft,
-      toggleRight,
-      toggleImmersive,
-      immersive,
-      exitImmersive,
-      narrowDrawer,
-      openLeftTab,
-      memeEnabled,
-      dispatchNarrowDrawer,
-      setPaletteOpen,
-    ],
-  );
+        openLeftTab(tab);
+      };
+    }
+    map["mod+k"] = (event) => {
+      event.preventDefault();
+      setPaletteOpen((open) => !open);
+    };
+    map.esc = dismiss;
+    map.escape = dismiss;
+    return map;
+  }, [requestAiFocus, toggleLeft, toggleRight, toggleImmersive, memeEnabled, openLeftTab, setPaletteOpen, narrowDrawer, immersive, dispatchNarrowDrawer, exitImmersive]);
+
+  useHotkeys(hotkeyMap, [hotkeyMap, flush]);
 
   React.useEffect(() => {
-    const openPanel = (event: Event) => {
-      const next = (event as CustomEvent<{ tab?: EditorLeftTab }>).detail?.tab;
-      if (next !== "toc" && next !== "outline" && next !== "codex" && next !== "archives" && next !== "relations" && next !== "memes") return;
-      if (next === "memes" && !memeEnabled) return;
-      openLeftTab(next);
+    const receivePanelRequest = (event: Event) => {
+      const requested = (event as CustomEvent<{ tab?: EditorLeftTab }>).detail?.tab;
+      if (!isEditorLeftTab(requested)) return;
+      if (requested === "memes" && !memeEnabled) return;
+      openLeftTab(requested);
     };
-    window.addEventListener("yanfield:editor-panel", openPanel);
-    return () => {
-      window.removeEventListener("yanfield:editor-panel", openPanel);
-    };
+    window.addEventListener("yanfield:editor-panel", receivePanelRequest);
+    return () => window.removeEventListener("yanfield:editor-panel", receivePanelRequest);
   }, [openLeftTab, memeEnabled]);
 
   return { openLeftTab, closeNarrowDrawerAfterInsert };

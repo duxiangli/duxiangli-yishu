@@ -5,6 +5,7 @@
  * 三层声明式结构，把入参合并到现有设置上，避免重复模板与漏合并。
  */
 import { ApiError } from "@/lib/api-utils";
+import { decodeGoldenSnippetsOperation, parseGoldenSnippetsArray, type GoldenSnippetsOperation } from "@/lib/golden-snippets";
 import { MAX_CONTEXT_BUDGET, MAX_OUTPUT_TOKENS } from "@/lib/types";
 import { unifyModelSettings } from "@/lib/model-settings";
 import type {
@@ -323,25 +324,18 @@ function readMemes(base: MemeConfig, incoming: unknown): MemeConfig {
 }
 
 function readGoldenSnippets(incoming: unknown): GoldenSnippet[] {
-  const malformed =
-    !Array.isArray(incoming) ||
-    incoming.length > 200 ||
-    incoming.some(
-      (entry) =>
-        !isObject(entry) ||
-        typeof entry.id !== "string" ||
-        typeof entry.tag !== "string" ||
-        typeof entry.text !== "string",
-    );
-  if (malformed) fail("goldenSnippets 格式不正确");
-  return (incoming as Array<{ id: string; tag: string; text: string; createdAt?: unknown }>)
-    .map((entry) => ({
-      id: entry.id.slice(0, 200),
-      tag: entry.tag.trim().slice(0, 100),
-      text: entry.text.trim().slice(0, 4000),
-      createdAt: typeof entry.createdAt === "string" ? entry.createdAt : new Date().toISOString(),
-    }))
-    .filter((entry) => entry.id && entry.text);
+  const parsed = parseGoldenSnippetsArray(incoming);
+  if (parsed === null) return fail("goldenSnippets 格式不正确");
+  return parsed;
+}
+
+/** 解析 POST /api/settings 的原子金句操作（add / remove），字段校验与原 PATCH 一致。 */
+export function parseGoldenSnippetsOperation(raw: unknown): GoldenSnippetsOperation {
+  const decoded = decodeGoldenSnippetsOperation(raw);
+  if ("error" in decoded) {
+    return fail(decoded.error === "format" ? "goldenSnippets 格式不正确" : "goldenSnippets 操作不合法");
+  }
+  return decoded.operation;
 }
 
 const THINKING_LEVELS = ["default", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;

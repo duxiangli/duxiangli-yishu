@@ -670,7 +670,7 @@ const h = React.createElement;
   assert.equal(yanfieldPkg.private, true);
   assert.equal(typeof yanfieldPkg.name, "string");
   assert.ok(yanfieldPkg.name.length > 0);
-  assert.match(readText("src/yanfield/app/api/system/route.ts"), /import\s*\{\s*version as appVersion\s*\}\s*from\s*"@\/package\.json"/, "/api/system 仍从 @/package.json 读取 version");
+  assert.match(readText("src/yanfield/app/api/system/route.ts"), /import\s*\{\s*version(?:\s+as\s+appVersion)?\s*\}\s*from\s*"@\/package\.json"/, "/api/system 仍从 @/package.json 读取 version");
 
   // icon.svg：本仓原创 Yishu 图标，不得含旧品牌
   const icon = readText("icon.svg");

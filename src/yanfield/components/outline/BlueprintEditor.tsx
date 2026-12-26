@@ -1,33 +1,49 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useReducer, useState } from "react";
+import * as icons from "lucide-react";
 import Link from "next/link";
-import { ArrowDown, ArrowUp, Clapperboard, ExternalLink, Plus, Sparkles, Trash2 } from "lucide-react";
-import { Badge, Button, IconButton, Input, Select, Textarea, useToast } from "@/components/ui/kit";
-import { apiPatch, notifyDataChanged, useApi, useDataChanged } from "@/lib/client/api";
-import {
-  BLUEPRINT_TENSIONS, BLUEPRINT_TENSION_LABEL,
-  type BlueprintTension, type Chapter, type ChapterBlueprint, type Foreshadow, type ScenePlan,
-} from "@/lib/types";
+import * as kit from "@/components/ui/kit";
+import { notifyDataChanged, apiPatch, useDataChanged, useApi } from "@/lib/client/api";
+import { type Translate, useLocale, useT } from "@/lib/i18n";
+import { type BlueprintTension, type Chapter, type ChapterBlueprint, type Foreshadow, type ScenePlan, BLUEPRINT_TENSIONS, BLUEPRINT_TENSION_LABEL } from "@/lib/types";
 import { formatWords, uid } from "@/lib/ui/cn";
-import { useLocale, useT, type Translate } from "@/lib/i18n";
-import { AiAssistSheet } from "./ai-assist";
-import {
-  AiTextField, InlineError, PanelSkeleton, SaveBar, StringListEditor, parseTags, splitAiLines, stripChapterNumber,
-} from "./form-kit";
+import * as assist from "./ai-assist";
+import * as fk from "./form-kit";
 
 interface BlueprintDraft {
-  goal: string;
-  pov: string;
-  conflict: string;
-  emotionalArc: string;
-  suspense: BlueprintTension;
-  twist: BlueprintTension;
-  targetWords: number;
-  plotPoints: string[];
-  hooks: string[];
-  notes: string;
   scenes: ScenePlan[];
+  notes: string;
+  hooks: string[];
+  plotPoints: string[];
+  targetWords: number;
+  twist: BlueprintTension;
+  suspense: BlueprintTension;
+  emotionalArc: string;
+  conflict: string;
+  pov: string;
+  goal: string;
+}
+
+type DraftStore = { baseline: BlueprintDraft | null; draft: BlueprintDraft | null; touched: boolean };
+type DraftEvent =
+  | { type: "sync"; baseline: BlueprintDraft }
+  | { type: "edit"; key: keyof BlueprintDraft; value: BlueprintDraft[keyof BlueprintDraft] }
+  | { type: "reset"; draft: BlueprintDraft };
+
+const INITIAL_STORE: DraftStore = { baseline: null, draft: null, touched: false };
+
+function draftReducer(store: DraftStore, event: DraftEvent): DraftStore {
+  if (event.type === "sync") {
+    const keepDraft = store.touched && store.draft;
+    return { baseline: event.baseline, draft: keepDraft ? store.draft : event.baseline, touched: store.touched && Boolean(store.draft) };
+  }
+  if (event.type === "edit") {
+    if (!store.draft) return store;
+    const nextDraft = { ...store.draft, [event.key]: event.value } as BlueprintDraft;
+    return { ...store, touched: true, draft: nextDraft };
+  }
+  return { baseline: event.draft, draft: event.draft, touched: false };
 }
 
 const STATUS_PRESENTATION: Record<Chapter["status"], { title: string; tone: "default" | "gold" | "jade" }> = {
@@ -37,119 +53,243 @@ const STATUS_PRESENTATION: Record<Chapter["status"], { title: string; tone: "def
 };
 
 const TENSION_CHOICES = BLUEPRINT_TENSIONS.map((value) => ({ value, label: BLUEPRINT_TENSION_LABEL[value] }));
-const AI_FIELDS = [
-  { value: "goal", label: "本章目标" },
-  { value: "conflict", label: "核心冲突" },
-  { value: "emotionalArc", label: "情绪曲线" },
-  { value: "plotPoints", label: "情节要点" },
-  { value: "hooks", label: "结尾钩子" },
+
+type TextFieldKey = "goal" | "conflict" | "emotionalArc" | "notes";
+type TextFieldSpec = { key: TextFieldKey; label: string; field: string };
+
+const TEXT_FIELD_SPECS: ReadonlyArray<TextFieldSpec> = [
+  { key: "goal", label: "本章目标", field: "本章目标" },
+  { key: "conflict", label: "核心冲突", field: "核心冲突" },
+  { key: "emotionalArc", label: "情绪曲线", field: "情绪曲线" },
+  { key: "notes", label: "备注", field: "本章备注" },
 ];
 
-function makeScene(): ScenePlan {
-  return { id: uid("scene_"), title: "", summary: "", purpose: "", characters: [], location: "", emotion: "" };
+const TENSION_ROW_KEYS = ["suspense", "twist"] as const;
+
+const LIST_SECTION_SPECS: ReadonlyArray<{ key: "plotPoints" | "hooks"; title: string; aiField: string }> = [
+  { key: "plotPoints", title: "情节要点", aiField: "本章情节要点" },
+  { key: "hooks", title: "结尾钩子", aiField: "本章结尾钩子" },
+];
+
+function textPlaceholder(key: TextFieldKey, tr: Translate): string {
+  switch (key) {
+    case "goal":
+      return tr("这一章结束时，读者必须知道 / 感觉到什么。");
+    case "conflict":
+      return tr("谁和谁 / 什么和什么冲突，代价是什么。");
+    case "emotionalArc":
+      return tr("从…到…：紧张 → 松弛 → 更紧。");
+    default:
+      return tr("给写作时的自己留提示（可不填）");
+  }
 }
 
-function draftFrom(blueprint: ChapterBlueprint): BlueprintDraft {
+function tensionCaption(key: (typeof TENSION_ROW_KEYS)[number], tr: Translate): string {
+  return key === "suspense" ? tr("悬念强度") : tr("转折强度");
+}
+
+function listPlaceholder(key: "plotPoints" | "hooks", tr: Translate): string {
+  return key === "plotPoints" ? tr("这一章推进了哪几件事") : tr("读者为什么会翻下一章");
+}
+
+function listEmptyHint(key: "plotPoints" | "hooks", tr: Translate): string {
+  return key === "plotPoints" ? tr("按顺序列出本章推进的情节。") : tr("至少准备一个结尾钩子。");
+}
+
+function aiTargetList(tr: Translate): Array<{ value: string; label: string }> {
+  return [
+    { value: "goal", label: tr(TEXT_FIELD_SPECS[0].label) },
+    { value: "conflict", label: tr(TEXT_FIELD_SPECS[1].label) },
+    { value: "emotionalArc", label: tr(TEXT_FIELD_SPECS[2].label) },
+    { value: "plotPoints", label: tr(LIST_SECTION_SPECS[0].title) },
+    { value: "hooks", label: tr(LIST_SECTION_SPECS[1].title) },
+  ];
+}
+
+function makeScene(): ScenePlan {
+  const blank: ScenePlan = { title: "", summary: "", purpose: "", characters: [], location: "", emotion: "", id: "" };
+  return { ...blank, id: uid("scene_") };
+}
+
+function draftFrom(source: ChapterBlueprint): BlueprintDraft {
   return {
-    goal: blueprint.goal, pov: blueprint.pov, conflict: blueprint.conflict, emotionalArc: blueprint.emotionalArc,
-    suspense: blueprint.suspense, twist: blueprint.twist, targetWords: blueprint.targetWords,
-    plotPoints: blueprint.plotPoints.slice(), hooks: blueprint.hooks.slice(), notes: blueprint.notes,
-    scenes: blueprint.scenes.map((scene) => ({ ...scene, characters: scene.characters.slice() })),
+    goal: source.goal,
+    pov: source.pov,
+    conflict: source.conflict,
+    emotionalArc: source.emotionalArc,
+    suspense: source.suspense,
+    twist: source.twist,
+    targetWords: source.targetWords,
+    plotPoints: [...source.plotPoints],
+    hooks: [...source.hooks],
+    notes: source.notes,
+    scenes: source.scenes.map((item) => ({ ...item, characters: item.characters.slice() })),
   };
 }
 
-interface SceneCardProps {
+function SceneCard({ scene, position, total, tr, locale, onPatch, onShift, onErase }: {
   scene: ScenePlan;
   position: number;
   total: number;
-  translate: Translate;
+  tr: Translate;
   locale: string;
   onPatch: (patch: Partial<ScenePlan>) => void;
   onShift: (step: -1 | 1) => void;
   onErase: () => void;
-}
-
-function SceneCard({ scene, position, total, translate, locale, onPatch, onShift, onErase }: SceneCardProps) {
+}) {
   const castText = scene.characters.join(locale === "en" ? ", " : "、");
   return (
-    <div className="rounded-md border border-line bg-surface-2 py-3 yf-document-section">
-      <div className="items-center gap-1 flex">
-        <span className="text-[11px] tabular-nums text-ink-3 shrink-0">{translate("场景 {index}", { index: position + 1 })}</span>
-        <Input value={scene.title} placeholder={translate("场景标题：地点 + 事件")} className="flex-1 text-[13px] h-8" onChange={(event) => onPatch({ title: event.target.value })} />
-        <IconButton label={translate("上移")} size="sm" disabled={position === 0} onClick={() => onShift(-1)}><ArrowUp className="size-3.5" /></IconButton>
-        <IconButton label={translate("下移")} size="sm" disabled={position === total - 1} onClick={() => onShift(1)}><ArrowDown className="size-3.5" /></IconButton>
-        <IconButton label={translate("删除场景")} size="sm" onClick={onErase}><Trash2 className="size-3.5" /></IconButton>
+    <div className="bg-surface-2 border-line border rounded-xl space-y-1.5 yf-document-section p-3">
+      <div className="items-center flex gap-1">
+        <span className="tabular-nums text-[11px] shrink-0 text-ink-3">{tr("场景 {index}", { index: position + 1 })}</span>
+        <kit.Input className="flex-1 h-8 text-[13px]" value={scene.title} placeholder={tr("场景标题：地点 + 事件")} onChange={(event) => onPatch({ title: event.target.value })} />
+        <kit.IconButton label={tr("上移")} size="sm" disabled={position === 0} onClick={() => onShift(-1)}><icons.ArrowUp className="size-3.5" /></kit.IconButton>
+        <kit.IconButton label={tr("下移")} size="sm" disabled={position === total - 1} onClick={() => onShift(1)}><icons.ArrowDown className="size-3.5" /></kit.IconButton>
+        <kit.IconButton label={tr("删除场景")} size="sm" onClick={onErase}><icons.Trash2 className="size-3.5" /></kit.IconButton>
       </div>
-      <div className="grid grid-cols-2 gap-1.5 mt-1.5">
-        <Input value={scene.location} placeholder={translate("地点")} className="text-[13px] h-8" onChange={(event) => onPatch({ location: event.target.value })} />
-        <Input value={scene.emotion} placeholder={translate("情绪")} className="text-[13px] h-8" onChange={(event) => onPatch({ emotion: event.target.value })} />
+      <div className="grid-cols-2 grid gap-1.5">
+        <kit.Input className="text-[13px] h-8" value={scene.location} placeholder={tr("地点")} onChange={(event) => onPatch({ location: event.target.value })} />
+        <kit.Input className="text-[13px] h-8" value={scene.emotion} placeholder={tr("情绪")} onChange={(event) => onPatch({ emotion: event.target.value })} />
       </div>
-      <Textarea value={scene.purpose} placeholder={translate("场景目的：为什么保留这一场")} rows={1} className="min-h-0 text-[13px] mt-1.5" onChange={(event) => onPatch({ purpose: event.target.value })} />
-      <Textarea value={scene.summary} placeholder={translate("场景里发生了什么")} rows={2} className="min-h-0 text-[13px] mt-1.5" onChange={(event) => onPatch({ summary: event.target.value })} />
-      <Input value={castText} placeholder={translate("出场角色（逗号分隔）")} className="h-8 text-[13px] mt-1.5" onChange={(event) => onPatch({ characters: parseTags(event.target.value) })} />
+      <kit.Textarea className="text-[13px] min-h-0" value={scene.purpose} placeholder={tr("场景目的：为什么保留这一场")} rows={1} onChange={(event) => onPatch({ purpose: event.target.value })} />
+      <kit.Textarea className="text-[13px] min-h-0" value={scene.summary} placeholder={tr("场景里发生了什么")} rows={2} onChange={(event) => onPatch({ summary: event.target.value })} />
+      <kit.Input className="text-[13px] h-8" value={castText} placeholder={tr("出场角色（逗号分隔）")} onChange={(event) => onPatch({ characters: fk.parseTags(event.target.value) })} />
     </div>
   );
 }
 
-export function BlueprintEditor({
-  novelId, chapter, chapters, foreshadows, onWrite, onSaved, onDirtyChange,
-}: {
-  novelId: string;
+function BlueprintHeader({ chapter, targetWords, saving, canGenerate, onWrite, onOpenAi, tr }: {
   chapter: Chapter;
-  chapters: Chapter[];
-  foreshadows: Foreshadow[];
+  targetWords: number;
+  saving: boolean;
+  canGenerate: boolean;
   onWrite: () => void;
-  onSaved?: () => void;
-  onDirtyChange?: (dirty: boolean) => void;
+  onOpenAi: () => void;
+  tr: Translate;
 }) {
-  const translate = useT();
-  const locale = useLocale();
-  const toastBox = useToast();
+  const status = STATUS_PRESENTATION[chapter.status];
+  return (
+    <header className="border-line border-b gap-2 justify-between items-center flex-wrap flex pb-2.5">
+      <div className="space-y-0.5 min-w-0">
+        <div className="items-center flex-wrap flex gap-1.5">
+          <small className="tabular-nums text-[11px] text-ink-3">{tr("第 {order} 章", { order: chapter.orderIndex + 1 })}</small>
+          <h3 className="font-semibold text-[14px] truncate text-ink">{fk.stripChapterNumber(chapter.title, tr)}</h3>
+          <kit.Badge tone={status.tone}>{tr(status.title)}</kit.Badge>
+        </div>
+        <div className="text-[11px] gap-2 items-center flex text-ink-3">
+          <small>{tr("正文 {words}", { words: formatWords(chapter.wordCount) })}</small>
+          <small>{tr("目标 {words}", { words: formatWords(targetWords) })}</small>
+          <button type="button" className="text-accent gap-0.5 items-center inline-flex hover:underline" onClick={onWrite} disabled={saving}>
+            {tr("去写作")}
+            <icons.ExternalLink className="size-3" />
+          </button>
+        </div>
+      </div>
+      <kit.Button onClick={onOpenAi} disabled={!canGenerate} icon={<icons.Sparkles className="size-3.5" />} className="text-accent text-[12px] px-2 h-7 hover:bg-accent-soft" size="sm" variant="ghost">
+        {tr("AI 生成章纲")}
+      </kit.Button>
+    </header>
+  );
+}
+
+function ForeshadowSection({ related, chapterId, novelId, titleOf, tr }: {
+  related: Foreshadow[];
+  chapterId: string;
+  novelId: string;
+  titleOf: (chapterId: string | null) => string;
+  tr: Translate;
+}) {
+  return (
+    <section className="px-3 bg-surface-2 border-line border rounded-xl space-y-1.5 yf-document-section py-2.5">
+      <header className="justify-between items-center flex gap-2">
+        <span className="font-medium text-[12px] text-ink-2">{tr("本章伏笔")}</span>
+        <Link href={`/editor/${novelId}?tab=codex`} className="text-accent text-[11.5px] gap-0.5 items-center inline-flex hover:underline">
+          {tr("在写作台「设定」里管理")}
+          <icons.ExternalLink className="size-3" />
+        </Link>
+      </header>
+      {related.length > 0 ? (
+        <ul className="space-y-1">
+          {related.map((item) => {
+            const isPlanted = item.plantedChapterId === chapterId;
+            const counterpart = isPlanted ? item.payoffChapterId : item.plantedChapterId;
+            return (
+              <li key={item.id} className="gap-1.5 items-center flex text-[12.5px]">
+                {isPlanted ? <kit.Badge tone="gold">{tr("埋")}</kit.Badge> : <kit.Badge tone="jade">{tr("收")}</kit.Badge>}
+                <span className="truncate flex-1 min-w-0 text-ink-2">{item.title}</span>
+                <span className="text-[11px] shrink-0 text-ink-3">
+                  {isPlanted ? tr("回收于 {ref}", { ref: titleOf(counterpart) }) : tr("埋设于 {ref}", { ref: titleOf(counterpart) })}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="text-ink-3 text-[12px]">{tr("本章没有关联伏笔。")}</p>
+      )}
+    </section>
+  );
+}
+
+interface BlueprintEditorProps {
+  onDirtyChange?: (dirty: boolean) => void;
+  onSaved?: () => void;
+  onWrite: () => void;
+  foreshadows: Foreshadow[];
+  chapters: Chapter[];
+  chapter: Chapter;
+  novelId: string;
+}
+
+export function BlueprintEditor(props: BlueprintEditorProps) {
+  const { novelId, chapter, chapters, foreshadows, onWrite, onSaved, onDirtyChange } = props;
   const { data, loading, error, refresh, setData } = useApi<ChapterBlueprint>(`/api/chapters/${chapter.id}/blueprint`);
-  useDataChanged(refresh, ["agent"]);
-  const [draft, setDraft] = useState<BlueprintDraft | null>(null);
+  const notify = kit.useToast();
+  const locale = useLocale();
+  const tr = useT();
+  const [store, dispatch] = useReducer(draftReducer, INITIAL_STORE);
   const [saving, setSaving] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
-  const dirtyRef = useRef(false);
-
-  const baseline = useMemo(() => (data ? draftFrom(data) : null), [data]);
-
-  useEffect(() => {
-    if (!baseline) return;
-    setDraft((previous) => (dirtyRef.current && previous ? previous : baseline));
-  }, [baseline]);
-
-  const dirty = useMemo(() => Boolean(draft && baseline && JSON.stringify(draft) !== JSON.stringify(baseline)), [draft, baseline]);
+  const draft = store.draft;
+  useDataChanged(refresh, ["agent"]);
 
   useEffect(() => {
-    dirtyRef.current = dirty;
+    if (data) dispatch({ type: "sync", baseline: draftFrom(data) });
+  }, [data]);
+
+  const dirty = Boolean(draft && store.baseline && JSON.stringify(draft) !== JSON.stringify(store.baseline));
+
+  useEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
 
+  useEffect(() => () => { onDirtyChange?.(false); }, [onDirtyChange]);
+
   const setField = <K extends keyof BlueprintDraft>(key: K, value: BlueprintDraft[K]) => {
-    setDraft((previous) => (previous ? { ...previous, [key]: value } : previous));
+    dispatch({ type: "edit", key, value });
   };
 
   const saveDraft = async () => {
     if (!draft) return;
     setSaving(true);
     try {
-      const saved = await apiPatch<ChapterBlueprint>(`/api/chapters/${chapter.id}/blueprint`, draft);
+      const endpoint = `/api/chapters/${chapter.id}/blueprint`;
+      const saved = await apiPatch<ChapterBlueprint>(endpoint, draft);
       setData(saved);
-      setDraft(draftFrom(saved));
+      dispatch({ type: "reset", draft: draftFrom(saved) });
       onSaved?.();
       notifyDataChanged("blueprint");
-      toastBox.toast({ title: translate("章纲已保存"), description: stripChapterNumber(chapter.title, translate), tone: "success" });
+      notify.toast({ tone: "success", title: tr("章纲已保存"), description: fk.stripChapterNumber(chapter.title, tr) });
     } catch (cause) {
-      toastBox.toast({ title: translate("保存章纲失败"), description: cause instanceof Error ? cause.message : String(cause), tone: "error" });
+      notify.toast({ tone: "error", title: tr("保存章纲失败"), description: cause instanceof Error ? cause.message : String(cause) });
     } finally {
       setSaving(false);
     }
   };
 
   const adoptResult = (text: string, target: string) => {
-    if (target === "plotPoints") setField("plotPoints", [...(draft?.plotPoints ?? []), ...splitAiLines(text)]);
-    else if (target === "hooks") setField("hooks", [...(draft?.hooks ?? []), ...splitAiLines(text)]);
+    if (target === "plotPoints") setField("plotPoints", [...(draft?.plotPoints ?? []), ...fk.splitAiLines(text)]);
+    else if (target === "hooks") setField("hooks", [...(draft?.hooks ?? []), ...fk.splitAiLines(text)]);
     else if (target === "emotionalArc") setField("emotionalArc", text);
     else if (target === "conflict") setField("conflict", text);
     else if (target === "goal") setField("goal", text);
@@ -170,77 +310,93 @@ export function BlueprintEditor({
   };
 
   const related = foreshadows.filter((item) => item.plantedChapterId === chapter.id || item.payoffChapterId === chapter.id);
-  const titleOf = (chapterId: string | null) => chapters.find((entry) => entry.id === chapterId)?.title ?? translate("未知章节");
-  const status = STATUS_PRESENTATION[chapter.status];
+  const titleOf = (chapterId: string | null) => chapters.find((entry) => entry.id === chapterId)?.title ?? tr("未知章节");
 
   return (
     <div className="space-y-3.5">
-      <div className="flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5 flex">
-        <div className="min-w-0">
-          <div className="flex-wrap items-center gap-1.5 flex">
-            <span className="tabular-nums text-ink-3 text-[11px]">{translate("第 {order} 章", { order: chapter.orderIndex + 1 })}</span>
-            <h3 className="text-[14px] font-semibold text-ink truncate">{stripChapterNumber(chapter.title, translate)}</h3>
-            <Badge tone={status.tone}>{translate(status.title)}</Badge>
-          </div>
-          <div className="flex items-center gap-2 text-[11px] text-ink-3 mt-0.5">
-            <span>{translate("正文 {words}", { words: formatWords(chapter.wordCount) })}</span>
-            <span aria-hidden>·</span>
-            <span>{translate("目标 {words}", { words: formatWords(draft?.targetWords ?? 0) })}</span>
-            <button type="button" className="items-center gap-0.5 text-accent hover:underline inline-flex" onClick={onWrite} disabled={saving}>
-              {translate("去写作")}<ExternalLink className="size-3" />
-            </button>
-          </div>
-        </div>
-        <Button variant="ghost" size="sm" className="px-2 text-[12px] text-accent hover:bg-accent-soft h-7" icon={<Sparkles className="size-3.5" />} disabled={!draft} onClick={() => setAiOpen(true)}>
-          {translate("AI 生成章纲")}
-        </Button>
-      </div>
+      <BlueprintHeader
+        chapter={chapter}
+        targetWords={draft?.targetWords ?? 0}
+        saving={saving}
+        canGenerate={Boolean(draft)}
+        onWrite={onWrite}
+        onOpenAi={() => setAiOpen(true)}
+        tr={tr}
+      />
 
-      {error && !data ? <InlineError message={error} onRetry={() => void refresh()} /> : null}
+      {error && !data ? <fk.InlineError message={error} onRetry={() => void refresh()} /> : null}
 
       {!draft ? (
-        loading ? <PanelSkeleton rows={4} /> : <p className="text-ink-3 text-[12.5px]">{translate("章纲加载中…")}</p>
+        loading ? <fk.PanelSkeleton rows={4} /> : <p className="text-ink-3 text-[12.5px]">{tr("章纲加载中…")}</p>
       ) : (
         <div className="space-y-4">
-          <AiTextField label="本章目标" field="本章目标" feature="outline-chapter" novelId={novelId} chapterId={chapter.id} value={draft.goal} onChange={(value) => setField("goal", value)} rows={2} placeholder={translate("这一章结束时，读者必须知道 / 感觉到什么。")} />
+          {TEXT_FIELD_SPECS.slice(0, 1).map((spec) => (
+            <fk.AiTextField
+              key={spec.key}
+              label={spec.label}
+              field={spec.field}
+              feature="outline-chapter"
+              novelId={novelId}
+              chapterId={chapter.id}
+              value={draft[spec.key]}
+              onChange={(value) => dispatch({ type: "edit", key: spec.key, value })}
+              rows={2}
+              placeholder={textPlaceholder(spec.key, tr)}
+            />
+          ))}
 
-          <div className="gap-3 sm:grid-cols-2 grid">
+          <div className="gap-3 grid sm:grid-cols-2">
             <div>
-              <div className="text-[13px] font-medium text-ink-2 mb-1.5">{translate("视角 POV")}</div>
-              <Input value={draft.pov} onChange={(event) => setField("pov", event.target.value)} placeholder={translate("例如：陆知白 / 第三人称限知")} />
+              <div className="font-medium text-[13px] mb-1.5 text-ink-2">{tr("视角 POV")}</div>
+              <kit.Input value={draft.pov} onChange={(event) => setField("pov", event.target.value)} placeholder={tr("例如：陆知白 / 第三人称限知")} />
             </div>
             <div>
-              <div className="text-[13px] font-medium text-ink-2 mb-1.5">{translate("预估字数")}</div>
-              <Input type="number" min={0} step={100} value={String(draft.targetWords)} onChange={(event) => setField("targetWords", Math.max(0, Number(event.target.value) || 0))} />
+              <div className="font-medium text-[13px] mb-1.5 text-ink-2">{tr("预估字数")}</div>
+              <kit.Input type="number" min={0} step={100} value={String(draft.targetWords)} onChange={(event) => setField("targetWords", Math.max(0, Number(event.target.value) || 0))} />
             </div>
           </div>
 
-          <div className="gap-3 sm:grid-cols-2 grid">
-            <div>
-              <div className="text-[13px] font-medium text-ink-2 mb-1.5">{translate("悬念强度")}</div>
-              <Select aria-label={translate("悬念强度")} value={draft.suspense} onChange={(event) => setField("suspense", event.target.value as BlueprintTension)} options={TENSION_CHOICES.map((choice) => ({ value: choice.value, label: translate(choice.label) }))} />
-            </div>
-            <div>
-              <div className="text-[13px] font-medium text-ink-2 mb-1.5">{translate("转折强度")}</div>
-              <Select aria-label={translate("转折强度")} value={draft.twist} onChange={(event) => setField("twist", event.target.value as BlueprintTension)} options={TENSION_CHOICES.map((choice) => ({ value: choice.value, label: translate(choice.label) }))} />
-            </div>
+          <div className="gap-3 grid sm:grid-cols-2">
+            {TENSION_ROW_KEYS.map((key) => (
+              <div key={key}>
+                <div className="font-medium text-[13px] mb-1.5 text-ink-2">{tensionCaption(key, tr)}</div>
+                <kit.Select
+                  aria-label={tensionCaption(key, tr)}
+                  value={draft[key]}
+                  onChange={(event) => setField(key, event.target.value as BlueprintTension)}
+                  options={TENSION_CHOICES.map((choice) => ({ value: choice.value, label: tr(choice.label) }))}
+                />
+              </div>
+            ))}
           </div>
 
-          <AiTextField label="核心冲突" field="核心冲突" feature="outline-chapter" novelId={novelId} chapterId={chapter.id} value={draft.conflict} onChange={(value) => setField("conflict", value)} rows={2} placeholder={translate("谁和谁 / 什么和什么冲突，代价是什么。")} />
-          <AiTextField label="情绪曲线" field="情绪曲线" feature="outline-chapter" novelId={novelId} chapterId={chapter.id} value={draft.emotionalArc} onChange={(value) => setField("emotionalArc", value)} rows={2} placeholder={translate("从…到…：紧张 → 松弛 → 更紧。")} />
+          {TEXT_FIELD_SPECS.slice(1, 3).map((spec) => (
+            <fk.AiTextField
+              key={spec.key}
+              label={spec.label}
+              field={spec.field}
+              feature="outline-chapter"
+              novelId={novelId}
+              chapterId={chapter.id}
+              value={draft[spec.key]}
+              onChange={(value) => dispatch({ type: "edit", key: spec.key, value })}
+              rows={2}
+              placeholder={textPlaceholder(spec.key, tr)}
+            />
+          ))}
 
           <div>
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <span className="items-center gap-1.5 text-[13px] font-medium text-ink-2 flex"><Clapperboard className="text-ink-3 size-3.5" />{translate("场景列表")}</span>
-              <Button variant="subtle" size="sm" icon={<Plus className="size-3.5" />} onClick={() => setField("scenes", [...draft.scenes, makeScene()])}>{translate("添加场景")}</Button>
+            <div className="justify-between items-center flex mb-1.5 gap-2">
+              <span className="font-medium text-[13px] gap-1.5 items-center flex text-ink-2"><icons.Clapperboard className="text-ink-3 size-3.5" />{tr("场景列表")}</span>
+              <kit.Button variant="subtle" size="sm" icon={<icons.Plus className="size-3.5" />} onClick={() => setField("scenes", [...draft.scenes, makeScene()])}>{tr("添加场景")}</kit.Button>
             </div>
             {draft.scenes.length === 0 ? (
-              <p className="border border-dashed border-line px-3 py-2.5 text-[12px] leading-relaxed text-ink-3 rounded-md">{translate("还没有场景。建议把本章拆成 2–5 个场景：地点、人物、发生了什么、为什么留这一场。")}</p>
+              <p className="text-[12px] py-2.5 px-3 border-line border-dashed border rounded-xl text-ink-3">{tr("还没有场景。建议把本章拆成 2–5 个场景：")}{tr("地点、人物、发生了什么，以及为什么保留这一场。")}</p>
             ) : (
               <div className="space-y-2">
                 {draft.scenes.map((scene, index) => (
                   <SceneCard
-                    key={scene.id} scene={scene} position={index} total={draft.scenes.length} translate={translate} locale={locale}
+                    key={scene.id} scene={scene} position={index} total={draft.scenes.length} tr={tr} locale={locale}
                     onPatch={(patch) => patchScene(scene.id, patch)}
                     onShift={(step) => shiftScene(index, step)}
                     onErase={() => setField("scenes", draft.scenes.filter((entry) => entry.id !== scene.id))}
@@ -250,57 +406,52 @@ export function BlueprintEditor({
             )}
           </div>
 
-          <div>
-            <div className="text-[13px] font-medium text-ink-2 mb-1.5">{translate("情节要点")}</div>
-            <StringListEditor items={draft.plotPoints} onChange={(items) => setField("plotPoints", items)} placeholder={translate("这一章推进了哪几件事")} emptyHint={translate("按顺序列出本章推进的情节。")} ai={{ feature: "outline-chapter", novelId, chapterId: chapter.id, field: "本章情节要点" }} />
-          </div>
-
-          <div>
-            <div className="text-[13px] font-medium text-ink-2 mb-1.5">{translate("结尾钩子")}</div>
-            <StringListEditor items={draft.hooks} onChange={(items) => setField("hooks", items)} placeholder={translate("读者为什么会翻下一章")} emptyHint={translate("至少准备一个结尾钩子。")} ai={{ feature: "outline-chapter", novelId, chapterId: chapter.id, field: "本章结尾钩子" }} />
-          </div>
-
-          <AiTextField label="备注" field="本章备注" feature="outline-chapter" novelId={novelId} chapterId={chapter.id} value={draft.notes} onChange={(value) => setField("notes", value)} rows={2} placeholder={translate("给写作时的自己留提示（可不填）")} />
-
-          <div className="rounded-md border border-line bg-surface-2 px-3 py-2.5 yf-document-section">
-            <div className="flex items-center justify-between gap-2 mb-1.5">
-              <span className="font-medium text-ink-2 text-[12px]">{translate("本章伏笔")}</span>
-              <Link className="items-center gap-0.5 text-[11.5px] text-accent hover:underline inline-flex" href={`/editor/${novelId}?tab=codex`}>
-                {translate("在写作台「设定」里管理")}<ExternalLink className="size-3" />
-              </Link>
+          {LIST_SECTION_SPECS.map((section) => (
+            <div key={section.key}>
+              <div className="font-medium text-[13px] mb-1.5 text-ink-2">{tr(section.title)}</div>
+              <fk.StringListEditor
+                items={draft[section.key]}
+                onChange={(items) => dispatch({ type: "edit", key: section.key, value: items })}
+                placeholder={listPlaceholder(section.key, tr)}
+                emptyHint={listEmptyHint(section.key, tr)}
+                ai={{ feature: "outline-chapter", novelId, chapterId: chapter.id, field: section.aiField }}
+              />
             </div>
-            {related.length === 0
-              ? <p className="text-ink-3 text-[12px]">{translate("本章没有关联伏笔。")}</p>
-              : (
-                <ul className="space-y-1">
-                  {related.map((item) => {
-                    const planted = item.plantedChapterId === chapter.id;
-                    return (
-                      <li key={item.id} className="items-center gap-1.5 text-[12.5px] flex">
-                        {planted ? <Badge tone="gold">{translate("埋")}</Badge> : <Badge tone="jade">{translate("收")}</Badge>}
-                        <span className="flex-1 truncate text-ink-2 min-w-0">{item.title}</span>
-                        <span className="text-[11px] text-ink-3 shrink-0">
-                          {planted ? translate("回收于 {ref}", { ref: titleOf(item.payoffChapterId) }) : translate("埋设于 {ref}", { ref: titleOf(item.plantedChapterId) })}
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-          </div>
+          ))}
+
+          {TEXT_FIELD_SPECS.slice(3).map((spec) => (
+            <fk.AiTextField
+              key={spec.key}
+              label={spec.label}
+              field={spec.field}
+              feature="outline-chapter"
+              novelId={novelId}
+              chapterId={chapter.id}
+              value={draft[spec.key]}
+              onChange={(value) => dispatch({ type: "edit", key: spec.key, value })}
+              rows={2}
+              placeholder={textPlaceholder(spec.key, tr)}
+            />
+          ))}
+
+          <ForeshadowSection related={related} chapterId={chapter.id} novelId={novelId} titleOf={titleOf} tr={tr} />
         </div>
       )}
 
-      <div className="border-line pt-2.5 border-t">
-        <SaveBar dirty={dirty} saving={saving} onSave={saveDraft} hint={translate("章纲保存后会进入写作上下文")} />
+      <div className="border-line border-t pt-2.5">
+        <fk.SaveBar dirty={dirty} saving={saving} onSave={saveDraft} hint={tr("章纲保存后会进入写作上下文")} />
       </div>
 
-      <AiAssistSheet
-        open={aiOpen} onClose={() => setAiOpen(false)} title={translate("AI 生成 · 章纲")} feature="outline-chapter"
-        novelId={novelId} chapterId={chapter.id}
-        instruction="请根据本书总纲、卷纲与本章已有正文，为下面选中的章纲字段写一段可直接使用的成稿；具体到事件、人物与场景，避免空话。"
-        targets={AI_FIELDS.map((item) => ({ ...item, label: translate(item.label) }))}
+      <assist.AiAssistSheet
         onAdopt={adoptResult}
+        targets={aiTargetList(tr)}
+        instruction={"请根据本书总纲、卷纲与本章已有正文，为下面选中的章纲字段" + "写一段可直接使用的成稿；具体到事件、人物与场景，避免空话。"}
+        chapterId={chapter.id}
+        novelId={novelId}
+        feature="outline-chapter"
+        title={tr("AI 生成 · 章纲")}
+        onClose={() => setAiOpen(false)}
+        open={aiOpen}
       />
     </div>
   );

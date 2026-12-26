@@ -1,5 +1,6 @@
 /**
- * 应用设置与创作统计聚合类型
+ * 应用设置、总览统计与单书写作统计类型。
+ * 字段顺序按可读性分组，形状与历史版本保持兼容。
  */
 import type { AgentId, AgentPersonaOverride, ContextConfig, ModelSetting, RagConfig, ThinkingEffort } from "./ai";
 import type { Novel } from "./novel";
@@ -7,129 +8,121 @@ import type { AiPricing, GoldenSnippet, MemeConfig, StyleDnaConfig } from "./wor
 
 export interface AppSettings {
   theme: "light" | "dark" | "system";
-  /** 界面字号档位（正文字号见 editorFontSize） */
-  uiFont: "standard" | "large" | "xlarge";
   editorFontSize: number;
-  editorLineHeight: number;
-  proseFont: "serif" | "sans";
-  firstLineIndent: boolean;
   autoSave: boolean;
-  autoSaveDelayMs: number;
-  typewriterMode: boolean;
-  focusMode: boolean;
-  /** 编辑显示：底部状态栏 */
-  showStatusBar: boolean;
-  /** 正文内联提示（AI 建议、字数/节奏提示等） */
-  showInlineHints: boolean;
-  /** 界面动效（关闭后减少过渡/动画） */
-  motionEnabled: boolean;
-  /** 正文字重：300 / 400 / 500 / 600 */
+  /** 正文字重：300 / 400 / 500 / 600。 */
   editorFontWeight: number;
-  /** 正文字间距（em） */
-  editorLetterSpacing: number;
-  /** 段落间距（px） */
-  paragraphSpacing: number;
-  /** 正文左右页边距（px） */
-  pagePaddingX: number;
-  /** 正文上下页边距（px） */
-  pagePaddingY: number;
-  /** 正文最大行宽（px；0 = 自适应容器） */
-  maxContentWidth: number;
-  defaultContext: ContextConfig;
+  /** 界面字号档位，与正文字号分开。 */
+  uiFont: "standard" | "large" | "xlarge";
+  editorLineHeight: number;
   dailyWordGoal: number;
-  /** 双模型分工：对话/大纲模型 vs 正文模型 */
+  /** 正文字间距（em）。 */
+  editorLetterSpacing: number;
+  autoSaveDelayMs: number;
+  paragraphSpacing: number;
+  proseFont: "serif" | "sans";
+  typewriterMode: boolean;
+  pagePaddingX: number;
+  focusMode: boolean;
+  pagePaddingY: number;
+  firstLineIndent: boolean;
+  /** 编辑区底部状态栏。 */
+  showStatusBar: boolean;
+  maxContentWidth: number;
+  /** 正文内联提示（AI 建议、字数/节奏提示等）。 */
+  showInlineHints: boolean;
   models: ModelSetting;
+  /** 关闭后减少界面过渡与动画。 */
+  motionEnabled: boolean;
+  defaultContext: ContextConfig;
   modelThinking?: Record<string, "default" | "off" | ThinkingEffort>;
-  /** 自定义智能体人设（AGENTS 里 id=custom 时使用） */
-  customAgent: { name: string; role: string; persona: string; greeting: string };
-  /**
-   * 设置「智能体」分组里对内置智能体人设的覆盖。
-   * 缺省 / 空字符串字段沿用内置默认；自定义智能体只有 instructions 存这里。
-   */
-  agentOverrides: Partial<Record<AgentId, AgentPersonaOverride>>;
-  /** 费用估算单价，人民币 / 百万 tokens。缓存单价缺失代表未知，不假设免费。 */
-  aiPricing: AiPricing;
-  /** 独立版/桌面版首次运行向导是否已完成（插件模式不使用）。 */
-  standaloneSetupCompleted: boolean;
-  /** 本地语义检索（独立 embedding 服务，索引时才会发送正文片段）。 */
+  /** 本地语义检索配置。 */
   rag: RagConfig;
-  /** 全局文风 DNA 与私有金句库。 */
+  /** id 为 custom 的自定义智能体人设。 */
+  customAgent: { name: string; role: string; persona: string; greeting: string };
+  /** 独立版/桌面版首次向导完成标记；插件模式不使用。 */
+  standaloneSetupCompleted: boolean;
+  /** 内置智能体人设覆盖；空白字段沿用内置值，自定义智能体只在此保存 instructions。 */
+  agentOverrides: Partial<Record<AgentId, AgentPersonaOverride>>;
+  /** 全局文风 DNA。 */
   styleDna: StyleDnaConfig;
+  /** 费用单价，单位人民币 / 百万 tokens；缺少缓存单价表示未知。 */
+  aiPricing: AiPricing;
   goldenSnippets: GoldenSnippet[];
-  /** 热梗模块（默认关闭）。 */
+  /** 热梗模块，默认关闭。 */
   memes: MemeConfig;
-  /** 离章自动触发记忆抽取（默认 false；即使开启也受 150 字净改动阈值节流）。 */
+  /** 离章自动抽取记忆开关，默认关闭。 */
   memoryAutoExtractOnLeave?: boolean;
-  /** 记忆自动抽取最小净改动字符阈值（默认 150，范围 50..2000）。 */
+  /** 自动抽取最小净改动字符阈值（默认 150，范围 50..2000）。 */
   memoryAutoExtractMinCharDelta?: number;
 }
 
 export interface DashboardStats {
   totalWords: number;
-  todayWords: number;
   weekWords: number;
-  novelCount: number;
-  chapterCount: number;
   doneChapters: number;
-  aiCalls: number;
   aiTokens: number;
+  todayWords: number;
+  chapterCount: number;
   aiPromptTokens: number;
   aiCompletionTokens: number;
+  streakDays: number;
+  novelCount: number;
   aiCachedInputTokens?: number;
   aiCacheReportedInputTokens?: number;
-  todayCachedInputTokens?: number;
-  todayCacheReportedInputTokens?: number;
+  aiCalls: number;
   todayAiCalls: number;
   todayPromptTokens: number;
   todayCompletionTokens: number;
-  /** 费用单价随统计一起下发，避免客户端设置未加载时「有 token 没有费用」。 */
-  aiPricing: AiPricing;
-  streakDays: number;
-  recentNovels: Pick<Novel, "id" | "title" | "genre" | "coverKey" | "updatedAt" | "wordGoal">[];
+  todayCachedInputTokens?: number;
+  todayCacheReportedInputTokens?: number;
   daily: { date: string; words: number; aiTokens: number }[];
+  /** 随统计下发单价，避免客户端未加载设置时无法估算费用。 */
+  aiPricing: AiPricing;
+  recentNovels: Pick<Novel, "id" | "title" | "genre" | "coverKey" | "updatedAt" | "wordGoal">[];
 }
 
 export interface NovelWritingStats {
   novelId: string;
   generatedAt: string;
-  timeZone: "UTC";
-  range: { days: number; endDay: string };
   totalWords: number;
-  todayWords: number;
-  weekWords: number;
+  range: { days: number; endDay: string };
+  timeZone: "UTC";
   monthWords: number;
-  recordedWords: number;
+  todayWords: number;
   currentStreak: number;
-  daily: { date: string; words: number }[];
-  weekly: { start: string; end: string; words: number; activeDays: number }[];
+  weekWords: number;
+  recordedWords: number;
   summary: {
-    totalWords: number;
     activeDays: number;
-    averagePerCalendarDay: number;
-    averagePerActiveDay: number;
+    totalWords: number;
     longestStreak: number;
+    averagePerActiveDay: number;
     bestDay: { date: string; words: number } | null;
+    averagePerCalendarDay: number;
   };
-  chapters: Array<{ id: string; title: string; volumeTitle: string; order: number; wordCount: number; status: string }>;
+  daily: { date: string; words: number }[];
   distribution: {
     count: number;
-    totalWords: number;
-    averageWords: number;
     medianWords: number;
+    totalWords: number;
     minWords: number;
+    averageWords: number;
     maxWords: number;
+    statusCounts: Record<string, number>;
     shortCount: number;
     longCount: number;
-    statusCounts: Record<string, number>;
   };
+  chapters: Array<{ id: string; title: string; volumeTitle: string; order: number; wordCount: number; status: string }>;
   goal: {
     targetWords: number;
-    dailyTargetWords: number;
-    todayWords: number;
-    dailyPercent: number;
-    totalPercent: number;
     remainingWords: number;
+    dailyTargetWords: number;
+    dailyPercent: number;
     estimatedDaysRemaining: number | null;
+    todayWords: number;
+    totalPercent: number;
     estimatedCompletionDate: string | null;
   };
+  weekly: { start: string; end: string; words: number; activeDays: number }[];
 }

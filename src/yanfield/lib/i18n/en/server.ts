@@ -558,6 +558,7 @@ export const server: Record<string, TranslateValue> = {
   "styleDna.summary 必须是字符串": "styleDna.summary has to be a string",
   "styleDna.forbiddenWords 格式不正确": "styleDna.forbiddenWords is malformed",
   "goldenSnippets 格式不正确": "goldenSnippets is malformed",
+  "goldenSnippets 操作不合法": "Invalid goldenSnippets operation",
   "闪念内容不能为空": "A spark needs some content",
   "闪念不存在": "Spark not found",
   "无法保存闪念": "Couldn't save spark",
@@ -636,4 +637,5 @@ export const server: Record<string, TranslateValue> = {
   "手动指定的模型档位不可用（不存在、未启用或缺少可用密钥），已拒绝静默切换到其他服务商": "The manually chosen model profile is unusable (missing, disabled, or lacking a working key); silent switching to another provider was refused",
   "仅本机应用可执行该操作": "Only the local app can perform this action",
   "远程明文 HTTP 页面不允许调用该操作": "Remote plain-HTTP pages can't call this action",
+  "中枢地址历史配置存在歧义，请重新保存地址与访问令牌": "The hub address has an ambiguous legacy configuration. Re-save the address and access token.",
 }

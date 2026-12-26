@@ -6,6 +6,9 @@
  *
  * 安全约束：任何函数都不得把令牌明文写进返回值里的日志字段、错误信息或控制台。
  */
+import { buildHubApiUrl, hasAmbiguousLegacyHubUrl, normalizeHubUrl } from "../src/yanfield/lib/hub-url";
+
+export { hasAmbiguousLegacyHubUrl, normalizeHubUrl };
 
 export type DesktopConnectionMode = "local" | "cloud";
 
@@ -47,31 +50,11 @@ export interface DesktopCloudSettings extends DesktopCloudPreferences {
   encryptedToken?: string;
   /** 仅在系统不支持 safeStorage 时出现（显式降级，会在设置页标注）。 */
   token?: string;
+  /** 运行期标记：原始配置含歧义历史地址（尾部 /yanfield）。仅内存态，不落盘、不含敏感信息。 */
+  legacyHubUrlAmbiguous?: boolean;
 }
 
 /* ------------------------------ 地址校验 ------------------------------ */
-
-/**
- * 只接受合法的 http:// / https:// 地址；拒绝 file:// / javascript:// 等任何其他协议，
- * 拒绝内嵌凭据与查询串，并自动规范化去掉末尾斜杠。
- */
-export function normalizeHubUrl(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 512) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-  if (!parsed.hostname) return null;
-  if (parsed.username || parsed.password) return null;
-  if (parsed.search || parsed.hash) return null;
-  const pathname = parsed.pathname.replace(/\/+$/, "");
-  return `${parsed.protocol}//${parsed.host}${pathname}`;
-}
 
 export function hubOrigin(hubUrl: string): string | null {
   const normalized = normalizeHubUrl(hubUrl);
@@ -170,14 +153,22 @@ export function parseDesktopCloudSettings(value: unknown): DesktopCloudSettings 
   if (!value || typeof value !== "object" || Array.isArray(value)) return base;
   const candidate = value as Record<string, unknown>;
 
+  const ambiguousLegacy = hasAmbiguousLegacyHubUrl(candidate.hubUrl);
   const hubUrl = normalizeHubUrl(candidate.hubUrl) ?? "";
-  // 地址不合法时强制回落本机模式，绝不带着坏地址进入云端模式。
-  const mode: DesktopConnectionMode = candidate.mode === "cloud" && hubUrl ? "cloud" : "local";
 
   const rawKeep = typeof candidate.mirrorKeepCount === "number" && Number.isFinite(candidate.mirrorKeepCount)
     ? Math.floor(candidate.mirrorKeepCount)
     : DEFAULT_MIRROR_KEEP_COUNT;
   const mirrorKeepCount = Math.min(MAX_MIRROR_KEEP_COUNT, Math.max(MIN_MIRROR_KEEP_COUNT, rawKeep));
+  const autoMirrorOnStartup = candidate.autoMirrorOnStartup !== false;
+
+  // 历史配置带 /yanfield 后缀存在歧义：强制回落本机模式并丢弃旧凭据，禁止静默迁移。
+  // 保留运行期歧义标记，供状态提示与凭据校验消费；serialize 不写该标记，故不会落盘。
+  if (ambiguousLegacy) {
+    return { mode: "local", hubUrl, autoMirrorOnStartup, mirrorKeepCount, tokenStorage: "none", legacyHubUrlAmbiguous: true };
+  }
+  // 地址不合法时强制回落本机模式，绝不带着坏地址进入云端模式。
+  const mode: DesktopConnectionMode = candidate.mode === "cloud" && hubUrl ? "cloud" : "local";
 
   const tokenStorage: CloudTokenStorage =
     candidate.tokenStorage === "os-keychain" || candidate.tokenStorage === "plaintext-fallback"
@@ -187,7 +178,7 @@ export function parseDesktopCloudSettings(value: unknown): DesktopCloudSettings 
   const settings: DesktopCloudSettings = {
     mode,
     hubUrl,
-    autoMirrorOnStartup: candidate.autoMirrorOnStartup !== false,
+    autoMirrorOnStartup,
     mirrorKeepCount,
     tokenStorage,
   };
@@ -317,10 +308,15 @@ export async function testCloudConnection(input: {
   const fetchImpl = input.fetchImpl ?? fetch;
   const timeoutMs = input.timeoutMs ?? DEFAULT_PREFLIGHT_TIMEOUT_MS;
   const headers = { authorization: `Bearer ${token}`, accept: "application/json" };
+  const healthUrl = buildHubApiUrl(hubUrl, "/api/health");
+  const authUrl = buildHubApiUrl(hubUrl, "/api/auth/status");
+  if (!healthUrl || !authUrl) {
+    return { status: "invalid-url", ok: false, message: "中枢地址不合法：仅支持 http:// 或 https:// 地址" };
+  }
 
   let health: Response;
   try {
-    health = await requestWithTimeout(`${hubUrl}/yanfield/api/health`, headers, fetchImpl, timeoutMs);
+    health = await requestWithTimeout(healthUrl, headers, fetchImpl, timeoutMs);
   } catch (error) {
     return classifyNetworkError(error) === "tls-error"
       ? { status: "tls-error", ok: false, message: "TLS 错误：证书校验失败，请检查云端中枢的 HTTPS 证书", detail: describeError(error) }
@@ -345,7 +341,7 @@ export async function testCloudConnection(input: {
 
   let authStatus: Response;
   try {
-    authStatus = await requestWithTimeout(`${hubUrl}/yanfield/api/auth/status`, headers, fetchImpl, timeoutMs);
+    authStatus = await requestWithTimeout(authUrl, headers, fetchImpl, timeoutMs);
   } catch (error) {
     return classifyNetworkError(error) === "tls-error"
       ? { status: "tls-error", ok: false, message: "TLS 错误：证书校验失败，请检查云端中枢的 HTTPS 证书", detail: describeError(error) }
